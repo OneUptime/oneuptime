@@ -180,6 +180,7 @@ const BuiltInRolesCard: FunctionComponent = (): ReactElement => {
             <div className="max-w-sm">
               <Input
                 placeholder="Filter built-in roles..."
+                isSearchOrFilter={true}
                 value={searchQuery}
                 onChange={(value: string): void => {
                   setSearchQuery(value);

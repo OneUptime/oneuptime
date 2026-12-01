@@ -1644,12 +1644,16 @@ redis: {}
 
 
 # Global HorizontalPodAutoscaler defaults applied to every stateless service
-# (app, worker, nginx, home, probes, test-server) that is not managed
+# (app, worker, nginx, home, probes, ingest, test-server) that is not managed
 # by KEDA. Each service can override any of these keys via its own
 # `<service>.autoscaling:` block (e.g. `nginx.autoscaling.maxReplicas`); keys not
 # set there inherit the values below. Note: a service that pins `replicaCount`
 # keeps that fixed count and ignores the HPA — set `replicaCount: null` to let
 # autoscaling manage replicas.
+# An HPA measures utilization against the pods' requests, so give every service
+# it scales `<service>.resources.requests` for what it targets (a `scale`
+# profile does this for you). Of these, only home ships with requests; NOTES.txt
+# warns after install and upgrade when one is missing.
 autoscaling:
   enabled: false
   minReplicas: 1
@@ -2418,9 +2422,13 @@ probes:
       maxReplicas: 100
       # Scale up when queue size exceeds this threshold per probe
       queueSizeThreshold: 10
-      # Polling interval for metrics (in seconds)
+      # Used only when minReplicas is 0: how often KEDA checks the queue to
+      # wake this probe from zero, in seconds. Above zero, the HPA reads the
+      # queue size itself.
       pollingInterval: 30
-      # Cooldown period after scaling (in seconds)
+      # Used only when minReplicas is 0: how long the queue must stay empty
+      # before KEDA scales this probe to zero, in seconds. Above zero, the
+      # scaleDown settings in keda.behavior pace scaling down.
       cooldownPeriod: 300
       # Fallback used when KEDA cannot read the metrics-api endpoint
       # (e.g. all pods are down). Prevents HPA from flapping between
@@ -2501,9 +2509,13 @@ probes:
   #   maxReplicas: 100
   #   # Scale up when queue size exceeds this threshold per probe
   #   queueSizeThreshold: 10
-  #   # Polling interval for metrics (in seconds)
+  #   # Used only when minReplicas is 0: how often KEDA checks the queue to
+  #   # wake this probe from zero, in seconds. Above zero, the HPA reads the
+  #   # queue size itself.
   #   pollingInterval: 30
-  #   # Cooldown period after scaling (in seconds)
+  #   # Used only when minReplicas is 0: how long the queue must stay empty
+  #   # before KEDA scales this probe to zero, in seconds. Above zero, the
+  #   # scaleDown settings in keda.behavior pace scaling down.
   #   cooldownPeriod: 300
   #   # Fallback used when KEDA cannot read the metrics-api endpoint
   #   # (e.g. all pods are down). Prevents HPA from flapping between
@@ -2682,15 +2694,19 @@ dnsConfig:
 logLevel: INFO
 
 # Ack mode for telemetry ClickHouse inserts (applies to every pod that
-# inserts telemetry: app, worker, telemetry-writer). Default false =
-# fire-and-forget async inserts: ClickHouse acks once a batch is accepted
-# into its async-insert buffer and owns flushing it, so insert query slots
-# free almost immediately; flush-time errors surface only in ClickHouse
-# server logs, and a ClickHouse crash between accept and flush loses that
-# buffer. Set true to make every telemetry ack wait for the durable flush
-# (end-to-end ack-after-flush) at the cost of each in-flight insert holding
-# a ClickHouse query slot until its buffer flushes.
-telemetryWaitForAsyncInsert: false
+# inserts telemetry: app, worker, telemetry-writer). Default true: an insert
+# is acknowledged once ClickHouse has written its async-insert buffer to
+# disk, so a write ClickHouse refuses (too many parts, out of memory) fails
+# the insert, which is retried - and held while ClickHouse keeps refusing -
+# instead of the rows being lost after their batch was answered 2xx. Each
+# insert waits about a second for its buffer and holds a ClickHouse query
+# slot meanwhile; a pod never has more than telemetryFanInMaxConcurrentInserts
+# of them. Every other analytics row OneUptime creates (audit log entries,
+# incident and alert metrics, API creates) follows the same mode: a create
+# resolves once its rows are stored, waiting up to about 200 ms for its buffer.
+# false = fire-and-forget: acks once the batch is in the buffer;
+# a write that fails then, or a ClickHouse crash before it, loses the rows.
+telemetryWaitForAsyncInsert: true
 
 # Enable cleanup cron jobs
 # Please do not enable this in production. This is only for development purposes.
@@ -3089,9 +3105,13 @@ app:
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.memory must also be set.
     targetMemoryUtilizationPercentage: 0
-    # Polling interval for metrics (in seconds)
+    # Used only when minReplicas is 0: how often KEDA checks the metric to
+    # wake this tier from zero, in seconds. Above zero, the HPA reads the
+    # metric itself.
     pollingInterval: 30
-    # Cooldown period after scaling (in seconds)
+    # Used only when minReplicas is 0: how long the metric must stay idle
+    # before KEDA scales this tier to zero, in seconds. Above zero, the
+    # scaleDown settings in keda.behavior pace scaling down.
     cooldownPeriod: 300
     # Also scale up while probe requests wait for a slot of the probe
     # scheduling limit: when the app pods' queue depth together
@@ -3228,9 +3248,13 @@ worker:
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.memory must also be set.
     targetMemoryUtilizationPercentage: 0
-    # Polling interval for metrics (in seconds)
+    # Used only when minReplicas is 0: how often KEDA checks the metric to
+    # wake this tier from zero, in seconds. Above zero, the HPA reads the
+    # metric itself.
     pollingInterval: 30
-    # Cooldown period after scaling (in seconds)
+    # Used only when minReplicas is 0: how long the metric must stay idle
+    # before KEDA scales this tier to zero, in seconds. Above zero, the
+    # scaleDown settings in keda.behavior pace scaling down.
     cooldownPeriod: 300
     # Fallback used when KEDA cannot read the metrics-api endpoint
     # (e.g. all worker pods are down). Prevents HPA from flapping between
@@ -3320,6 +3344,9 @@ telemetryWriter:
     # Scale on CPU/memory utilization too (0 to disable either).
     targetCPUUtilizationPercentage: 0
     targetMemoryUtilizationPercentage: 0
+    # No effect: KEDA reads these only to scale a tier to and from zero, and
+    # this tier keeps at least one replica (keda.behavior sets how fast it
+    # scales). They stay so existing values files still validate.
     pollingInterval: 30
     cooldownPeriod: 300
     # Fallback replicas when KEDA cannot read the shed-rate endpoint (e.g.
@@ -3415,6 +3442,9 @@ ingest:
     maxReplicas: 50
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
+    # No effect: KEDA reads these only to scale a tier to and from zero, and
+    # this tier keeps at least one replica (keda.behavior sets how fast it
+    # scales). They stay so existing values files still validate.
     pollingInterval: 15
     cooldownPeriod: 300
 
@@ -3516,9 +3546,13 @@ globalRunner:
     maxReplicas: 100
     # Scale up when queue size exceeds this threshold
     queueSizeThreshold: 5
-    # Polling interval for metrics (in seconds)
+    # Used only when minReplicas is 0: how often KEDA checks the metric to
+    # wake this tier from zero, in seconds. Above zero, the HPA reads the
+    # metric itself.
     pollingInterval: 30
-    # Cooldown period after scaling (in seconds)
+    # Used only when minReplicas is 0: how long the metric must stay idle
+    # before KEDA scales this tier to zero, in seconds. Above zero, the
+    # scaleDown settings in keda.behavior pace scaling down.
     cooldownPeriod: 300
     # Fallback used when KEDA cannot read the metrics-api endpoint
     # (e.g. all pods are down). Prevents HPA from flapping between

@@ -3,6 +3,8 @@ import StorageArrayConnection from "Common/Models/DatabaseModels/StorageArrayCon
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
+import StorageArrayProbeCollectors from "Common/Types/StorageArray/Collection/StorageArrayProbeCollectors";
+import StorageSystemUtil from "Common/Types/StorageArray/StorageSystemUtil";
 import ModelField, {
   FieldFooterProps,
   FormFieldCollapsibleSection,
@@ -44,7 +46,7 @@ import {
 export const STORAGE_ARRAY_CONNECTION_FORM_STEPS: Array<
   FormStep<StorageArrayConnection>
 > = [
-  { title: "Unisphere", id: "connection" },
+  { title: "Connection", id: "connection" },
   { title: "Certificate and Name", id: "certificate-and-name" },
 ];
 
@@ -55,6 +57,8 @@ export interface StorageArrayConnectionFormOptions {
   collector: StorageArrayProbeCollector;
   // The connection an edit changes: its saved password is tested when none is typed.
   storageArrayConnectionId?: ObjectID | undefined;
+  // Switching the storage platform while creating updates the form's hints and validation.
+  onPlatformChange?: ((storageSystem: string) => void) | undefined;
 }
 
 function getTestPanel(
@@ -92,7 +96,40 @@ function getConnectionFields(
   isEdit: boolean,
 ): Array<ModelField<StorageArrayConnection>> {
   const words: StorageArrayProbeCollector["words"] = options.collector.words;
-  return [
+  const collectors: ReadonlyArray<StorageArrayProbeCollector> =
+    StorageArrayProbeCollectors.getAll();
+  const fields: Array<ModelField<StorageArrayConnection>> = [];
+
+  if (!isEdit && collectors.length > 1) {
+    fields.push({
+      field: {
+        storageSystem: true,
+      },
+      title: "Platform",
+      stepId: "connection",
+      fieldType: FormFieldSchemaType.Dropdown,
+      required: true,
+      defaultValue: options.collector.storageSystem,
+      description: "The storage platform this probe reads over its REST API.",
+      dropdownOptions: collectors.map(
+        (
+          item: StorageArrayProbeCollector,
+        ): { label: string; value: string } => {
+          return {
+            label: StorageSystemUtil.getDisplayName(item.storageSystem),
+            value: item.storageSystem,
+          };
+        },
+      ),
+      onChange: (value: unknown) => {
+        if (typeof value === "string" && value) {
+          options.onPlatformChange?.(value);
+        }
+      },
+    });
+  }
+
+  fields.push(
     {
       field: {
         address: true,
@@ -166,7 +203,9 @@ function getConnectionFields(
             ),
           }),
     },
-  ];
+  );
+
+  return fields;
 }
 
 function getCertificateField(
@@ -261,7 +300,9 @@ function getFormFields(
       stepId: "certificate-and-name",
       fieldType: FormFieldSchemaType.LongText,
       required: false,
-      placeholder: "Unisphere for PowerMax of the primary datacenter",
+      placeholder:
+        options.collector.words.descriptionPlaceholder ||
+        "Storage array connection in the primary datacenter",
       collapsibleSection: advancedSection,
     },
     getIntervalField(options, "certificate-and-name", advancedSection, isEdit),

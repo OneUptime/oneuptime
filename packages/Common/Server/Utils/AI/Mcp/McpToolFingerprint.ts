@@ -1,8 +1,8 @@
 import crypto from "crypto";
 import {
   ExternalMcpToolForStatus,
-  ExternalMcpToolMarkRefusal,
-  getExternalMcpToolMarkRefusal,
+  ExternalMcpToolMarkCaution,
+  getExternalMcpToolMarkCaution,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import { JSONObject } from "../../../../Types/JSON";
 import { McpToolDescription } from "./McpClient";
@@ -113,13 +113,13 @@ export function getMcpToolFingerprint(tool: {
 /*
  * What deciding whether a tool counts as read-only reads of a tool just
  * read from its server: the server's word, the fingerprint of its
- * definition, and why it can never be marked, if it cannot.
+ * definition, and why OneUptime warns before marking it, if it does.
  */
 export function describeMcpToolForStatus(
   tool: McpToolDescription,
 ): ExternalMcpToolForStatus {
-  const markRefusal: ExternalMcpToolMarkRefusal | null =
-    getExternalMcpToolMarkRefusal({
+  const markCaution: ExternalMcpToolMarkCaution | null =
+    getExternalMcpToolMarkCaution({
       name: tool.name,
       inputSchema: tool.inputSchema,
     });
@@ -128,6 +128,6 @@ export function describeMcpToolForStatus(
     readsOnly: tool.readsOnly,
     serverMarksAsChange: tool.serverMarksAsChange === true,
     fingerprint: getMcpToolFingerprint(tool),
-    ...(markRefusal ? { markRefusal } : {}),
+    ...(markCaution ? { markCaution } : {}),
   };
 }

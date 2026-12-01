@@ -806,7 +806,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
     `${DASHBOARD}/Pages/OnCallDuty/OnCallDutySchedules.tsx`,
     "ModelTable: On-Call > Schedules",
     ["name", "SCHEDULE_TAKES_TURNS_FIELD_KEY"],
-    ["SCHEDULE_TURN_LENGTH_FIELD_KEY", "timezone", "description", "labels"],
+    ["turnLength", "timezone", "description", "labels"],
   ),
   onePage(
     `${DASHBOARD}/Pages/Runbook/Runbooks.tsx`,
@@ -975,6 +975,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
       measures: {
         open: [
           "sliType",
+          "monitors",
           "services",
           "latencyThresholdInMilliseconds",
           "requestFilter",
@@ -982,7 +983,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
         folded: [],
       },
       objective: {
-        open: ["name", "targetPercentage"],
+        open: ["name", "targetPercentage", "onCallDutyPolicies"],
         folded: [
           "description",
           "atRiskThresholdPercentage",

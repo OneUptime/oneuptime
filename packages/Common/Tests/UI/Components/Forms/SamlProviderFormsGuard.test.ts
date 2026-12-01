@@ -140,8 +140,8 @@ const SIGN_IN_STEP_FOLDED: Array<string> = [
   "signatureMethod",
   "digestMethod",
   "description",
-  "SSO_GLOBAL_SIGN_UP_FIELD_KEY",
-  "SSO_GLOBAL_REACH_FIELD_KEY",
+  "newPeopleChoice",
+  "whereSignInCountsChoice",
   "singleLogoutURL",
   "signOutOfIdentityProvider",
 ];

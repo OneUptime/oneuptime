@@ -1244,7 +1244,7 @@ describe("the Status Pages Overview: the password, the badge, the feed and archi
     );
     // ...and its route answers that as a page that does not exist.
     expect(readSource(STATUS_PAGE_API)).toMatch(
-      /if \(!seo\) \{\s*return Response\.sendErrorResponse\(\s*req,\s*res,\s*new NotFoundException\("Status Page not found"\),/,
+      /if \(!seoEntry\) \{\s*return Response\.sendErrorResponse\(\s*req,\s*res,\s*new NotFoundException\("Status Page not found"\),/,
     );
     expect(page).toContain(
       'all answer as if the page did not exist ("Status Page not found")',

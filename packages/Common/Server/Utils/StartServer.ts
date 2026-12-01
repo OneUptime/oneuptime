@@ -58,7 +58,6 @@ import {
 import mountVendorAssets from "./VendorAssets";
 import RequestTransport from "./RequestTransport";
 import StartupGate from "./StartupGate";
-import { api } from "@opentelemetry/sdk-node";
 import StatusCode from "../../Types/API/StatusCode";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import {
@@ -373,21 +372,18 @@ app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
   }
 });
 
-app.use((_req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
-  if (Telemetry.isSpanExportEnabled()) {
-    // set span status code to OK by default. If the error occurs, it will be updated in the error handler.
-    const span: api.Span | undefined = api.trace.getSpan(api.context.active());
-    if (span) {
-      span.setStatus({ code: api.SpanStatusCode.OK });
-    }
-  }
-
-  next();
-});
-
+/*
+ * Open a telemetry-context scope for the entire request. Do NOT pre-stamp
+ * SpanStatusCode.OK on the active HTTP SERVER span: in OpenTelemetry, OK is
+ * immutable once set and silently suppresses TraceContextPropagation's
+ * SpanStatusCode.ERROR for 5xx responses (leaving every 500 exported as OK).
+ */
 app.use((req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
   const requestId: string = crypto.randomUUID();
   (req as OneUptimeRequest).requestId = requestId;
+
+  const componentName: string =
+    LocalCache.getString("app", "name") || TelemetryComponent.Api;
 
   /*
    * Open a telemetry-context scope for the entire request. requestId is seeded
@@ -412,13 +408,14 @@ app.use((req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
        * Helm chart runs the worker from the same image and entrypoint as the
        * API, so worker pods also report service.name="api".
        */
-      [COMPONENT_ATTRIBUTE_KEY]:
-        LocalCache.getString("app", "name") || TelemetryComponent.Api,
+      [COMPONENT_ATTRIBUTE_KEY]: componentName,
     },
     () => {
       if (Telemetry.isSpanExportEnabled()) {
         SpanUtil.addAttributesToCurrentSpan({
           requestId: requestId,
+          [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.HttpRequest,
+          [COMPONENT_ATTRIBUTE_KEY]: componentName,
         });
       }
 

@@ -336,6 +336,7 @@ Before merging a change to `.goreleaser.yaml`, `sbom.sh`, `build-msi.sh`, the
 | --- | --- |
 | A publish job says it was skipped because a secret is not set | The `package-managers` environment lost the secret. Set it again (see [the setup](../../Scripts/PackageManagers/README.md#one-time-setup)) and re-run the job |
 | The winget job fails with HTTP 401 | `WINGET_GITHUB_TOKEN` expired or was revoked. Make a new one for the same account |
+| The winget job stops with "could not sync OneUptime/winget-pkgs's master" | The job syncs the fork with `microsoft/winget-pkgs` before it makes its branch, and GitHub refused: the fork's `master` has commits of its own (HTTP 409), or GitHub kept failing. Sync it by hand with the command the job prints, `gh repo sync OneUptime/winget-pkgs --source microsoft/winget-pkgs --branch master` (`--force` drops the fork's own commits: only this job uses the fork), then re-run the job |
 | The winget job warns that the `Needs-CLA` label stayed | The bot has not accepted the agreement yet. If the pull request still has the label, post the comment the warning gives by hand, from the account that opened the pull request |
 | The winget job warns that an older pull request was not closed | Close it by hand from the account that opened it, commenting `Superseded by #<number> (OneUptime.InfrastructureAgent <version>).` as the job does |
 | The apt-yum job's push is refused | Another run pushed the site first. Re-run the job: it starts from the site as it is now |

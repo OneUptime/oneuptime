@@ -2931,7 +2931,7 @@ describe("the agents the pages describe", () => {
      * ingest stores its word, and log operators of your own (#11228,
      * #11226, #11225).
      */
-    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.1}");
+    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.2}");
     // The swarm's own state, every minute, from the poller on a manager.
     const poller: string = source(
       "agents/DockerSwarmAgent/inventory-snapshot.sh",

@@ -19757,7 +19757,7 @@ export class PermissionHelper {
         permission: Permission.CreateForm,
         title: "Create Form",
         description:
-          "This permission can create forms in this project. Anyone with a form's link can fill it in, and each submission creates an incident, an alert or a maintenance event. Setting up a form that creates alerts also takes permission to create alerts.",
+          "This permission can create forms in this project. Anyone with a form's link can fill it in, and each submission creates an incident, an alert or a maintenance event. Setting up a form also takes permission to create the kind of record it creates.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -19776,7 +19776,7 @@ export class PermissionHelper {
         permission: Permission.EditForm,
         title: "Edit Form",
         description:
-          "This permission can edit forms in this project: their questions, what a submission creates, turning a form off, resetting its link and the form's own domains.",
+          "This permission can edit forms in this project: their questions, what a submission creates, turning a form off, resetting its link and the form's own domains. Changing what a form creates, its questions, its templates or its On Submit settings also takes permission to create the kind of record it creates.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,

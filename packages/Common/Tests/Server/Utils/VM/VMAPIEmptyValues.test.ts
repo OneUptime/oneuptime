@@ -256,8 +256,9 @@ describe("a reference to something that is not there is still left as written", 
     expect(render(storage, `{{${path}}}`)).toBe(`{{${path}}}`);
   });
 
-  test("a reference with a space in it, as written", () => {
-    expect(render({ a: null }, "{{ a.b }}")).toBe("{{ a.b }}");
+  test("leading/trailing spaces inside braces are trimmed, while a space inside the path is left as written", () => {
+    expect(render({ a: null }, "{{ a.b }}")).toBeNull();
+    expect(render({ a: null }, "{{a . b}}")).toBe("{{a . b}}");
   });
 });
 

@@ -700,9 +700,25 @@ export const CUSTOM_PATTERN_READINGS: ReadingNeeds = {
  * as written alone.
  */
 export function mayReadOtherwise(text: string): boolean {
+  let hasNonAscii: boolean = false;
+
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (code === 0x25 || code === 0x2b) {
+      return true;
+    }
+
+    if (code >= 0x0660) {
+      hasNonAscii = true;
+    }
+  }
+
+  if (!hasNonAscii) {
+    return false;
+  }
+
   return (
-    text.indexOf("%") !== -1 ||
-    text.indexOf("+") !== -1 ||
     hasDigitBeyondAscii(text) ||
     holdsFullwidthFormOfANumber(text) ||
     holdsFullwidthLettersOfAValue(text)
@@ -869,6 +885,12 @@ class ReadingsScrubRegExp implements ScrubRegExp {
       return this;
     }
 
+    for (const [keyText, keyRanges] of placed.entries()) {
+      if (keyRanges.length > 1) {
+        placed.set(keyText, mergeRanges(keyRanges));
+      }
+    }
+
     return new PlacedScrubRegExp({
       base: this,
       placed,
@@ -978,7 +1000,33 @@ class PlacedScrubRegExp implements ScrubRegExp {
     const own: Array<[number, number]> = this.base.matchRanges(text);
     const inStoredText: Array<TextRange> | undefined = this.placed.get(text);
 
-    return inStoredText ? mergeRanges([...own, ...inStoredText]) : own;
+    if (!inStoredText) {
+      return own;
+    }
+
+    if (own.length === 0) {
+      return inStoredText;
+    }
+
+    if (own.length === inStoredText.length) {
+      let same: boolean = true;
+
+      for (let index: number = 0; index < own.length; index++) {
+        if (
+          own[index]![0] !== inStoredText[index]![0] ||
+          own[index]![1] !== inStoredText[index]![1]
+        ) {
+          same = false;
+          break;
+        }
+      }
+
+      if (same) {
+        return own;
+      }
+    }
+
+    return mergeRanges([...own, ...inStoredText]);
   }
 
   public test(text: string): boolean {

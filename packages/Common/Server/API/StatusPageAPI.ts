@@ -69,6 +69,10 @@ import {
   parseStatusPageTheme,
   STATUS_PAGE_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageTheme";
+import {
+  parseStatusPageVisualTheme,
+  STATUS_PAGE_VISUAL_THEME_COLUMN,
+} from "../../Types/StatusPage/StatusPageVisualTheme";
 import Response, {
   CachedJsonResponseOptions,
   PreEncodedJsonPayload,
@@ -135,6 +139,7 @@ import StatusPageOIDC from "../../Models/DatabaseModels/StatusPageOidc";
 import StatusPageSubscriber from "../../Models/DatabaseModels/StatusPageSubscriber";
 import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
 import StatusPageResourceUptimeUtil from "../../Utils/StatusPage/ResourceUptime";
+import StatusPageGroupStatusAggregationUtil from "../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
 } from "../../Utils/StatusPage/GroupTree";
@@ -404,7 +409,7 @@ const STATUS_PAGE_SVG_BADGE_FORM: SharedForm<{ svg: string; etag: string }> = {
     };
 
     if (typeof parsed.svg !== "string" || typeof parsed.etag !== "string") {
-      throw new BadDataException("Not a status page badge");
+      throw new BadDataException("Not a status page badge.");
     }
 
     return { svg: parsed.svg, etag: parsed.etag };
@@ -422,7 +427,7 @@ const STATUS_PAGE_RSS_XML_FORM: SharedForm<{ xml: string; etag: string }> = {
     };
 
     if (typeof parsed.xml !== "string" || typeof parsed.etag !== "string") {
-      throw new BadDataException("Not a status page RSS feed");
+      throw new BadDataException("Not a status page RSS feed.");
     }
 
     return { xml: parsed.xml, etag: parsed.etag };
@@ -1229,6 +1234,7 @@ export default class StatusPageAPI extends BaseAPI<
                       },
                       select: {
                         _id: true,
+                        statusPageGroupId: true,
                         monitor: {
                           _id: true,
                           currentMonitorStatusId: true,
@@ -1259,6 +1265,8 @@ export default class StatusPageAPI extends BaseAPI<
                       color: true,
                       priority: true,
                       isOperationalState: true,
+                      isOfflineState: true,
+                      isArchived: true,
                     },
                     sort: {
                       priority: SortOrder.Ascending,
@@ -1269,6 +1277,36 @@ export default class StatusPageAPI extends BaseAPI<
                       isRoot: true,
                     },
                   });
+
+                /*
+                 * Only read status page groups when at least one resource sits
+                 * in a group: flat status pages pay no extra query, and grouped
+                 * pages honour each group's statusAggregation rule in the badge.
+                 */
+                const statusPageGroups: Array<StatusPageGroup> =
+                  statusPageResources.some((resource: StatusPageResource) => {
+                    return Boolean(resource.statusPageGroupId);
+                  })
+                    ? await StatusPageGroupService.findBy({
+                        query: {
+                          statusPageId: statusPageId,
+                        },
+                        select: {
+                          _id: true,
+                          parentStatusPageGroupId: true,
+                          statusAggregation: true,
+                          offlineThresholdPercent: true,
+                        },
+                        sort: {
+                          order: SortOrder.Ascending,
+                        },
+                        skip: 0,
+                        limit: LIMIT_PER_PROJECT,
+                        props: {
+                          isRoot: true,
+                        },
+                      })
+                    : [];
 
                 // The members of each monitor group on the page, read once.
                 const monitorGroupResources: Dictionary<
@@ -1331,6 +1369,7 @@ export default class StatusPageAPI extends BaseAPI<
                     statusPageResources,
                     monitorStatuses,
                     monitorGroupCurrentStatuses,
+                    statusPageGroups,
                     notMonitoredResourceIds,
                   });
 
@@ -2506,6 +2545,16 @@ export default class StatusPageAPI extends BaseAPI<
               statusPageGroups: statusPageGroups,
             });
 
+          const groupStatusesById: Map<string, MonitorStatus | null> =
+            StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+              statusPageGroups: statusPageGroups,
+              statusPageResources: statusPageResources,
+              monitorStatuses: monitorStatuses,
+              monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
+              statusPageGroupTreeIndex: statusPageGroupTreeIndex,
+              notMonitoredResourceIds: notMonitoredResourceIdSet,
+            });
+
           for (const group of statusPageGroups) {
             const groupUptime: StatusPageGroupUptime | undefined =
               groupUptimeByGroupId[group.id?.toString() || ""];
@@ -2545,8 +2594,8 @@ export default class StatusPageAPI extends BaseAPI<
             /*
              * A group whose resources are all not monitored has no status:
              * the page draws it as Not monitored. One with any resource that
-             * is checked takes its status from those alone - the others'
-             * currentStatus is null.
+             * is checked takes its status from those alone, rolled up using
+             * each group's statusAggregation rule across any nested sub-groups.
              */
             groupUptime.isMonitored =
               resourceUptimesInSubtree.length === 0 ||
@@ -2557,15 +2606,15 @@ export default class StatusPageAPI extends BaseAPI<
               );
 
             if (group.showCurrentStatus) {
+              const groupId: string = group.id?.toString() || "";
+              const aggregatedStatus: MonitorStatus | null = groupId
+                ? groupStatusesById.get(groupId) ?? null
+                : null;
+
               groupUptime.currentStatus = groupUptime.isMonitored
-                ? StatusPageResourceUptimeUtil.getWorstMonitorStatus({
-                    monitorStatuses: resourceUptimesInSubtree
-                      .filter((resourceUptime: ResourceUptime) => {
-                        return resourceUptime.currentStatus !== null;
-                      })
-                      .map((resourceUptime: ResourceUptime) => {
-                        return resourceUptime.currentStatus!;
-                      }),
+                ? aggregatedStatus ||
+                  StatusPageResourceUptimeUtil.getWorstMonitorStatus({
+                    monitorStatuses: [],
                   })
                 : null;
             }
@@ -5827,14 +5876,11 @@ export default class StatusPageAPI extends BaseAPI<
     const historyDays: Date = OneUptimeDate.getSomeDaysAgo(historyInDays);
 
     /*
-     * Get incidents that have monitors on this status page
-     * Note: We don't filter by incident.isVisibleOnStatusPage here because
-     * episode visibility is independent of incident visibility.
-     * An episode should show if episode.isVisibleOnStatusPage is true,
-     * regardless of whether its member incidents are visible. A private
-     * incident is another matter: it never takes its episode to a status
-     * page (includeHiddenIncidents reads hidden incidents, never private
-     * ones), and a private episode is never shown (shownEpisodes).
+     * Get incidents that have monitors on this status page and are shown by
+     * it (visible on status pages, not private, and in scope). An episode
+     * none of whose incidents this page shows is not listed on the overview
+     * or the Incidents tab (#10987), though a direct link by episodeId below
+     * still opens it.
      */
     const incidentQuery: Query<Incident> = {
       monitors: monitorsOnStatusPage as any,
@@ -5847,10 +5893,11 @@ export default class StatusPageAPI extends BaseAPI<
     if (monitorsOnStatusPage.length > 0) {
       /*
        * An episode is listed through the incidents in it that this page
-       * shows, so an incident limited to other status pages (or an unlimited
-       * one, on a page that only shows incidents limited to it) does not
-       * bring its episode here. Newest first, so that when LIMIT_PER_PROJECT
-       * cuts the list it keeps the recent episodes.
+       * shows, so an incident hidden from status pages, limited to other
+       * status pages (or an unlimited one, on a page that only shows
+       * incidents limited to it) does not bring its episode here. Newest
+       * first, so that when LIMIT_PER_PROJECT cuts the list it keeps the
+       * recent episodes.
        */
       incidents = await IncidentStatusPageScope.findIncidentsForStatusPage({
         statusPage: statusPage,
@@ -5866,7 +5913,6 @@ export default class StatusPageAPI extends BaseAPI<
         props: {
           isRoot: true,
         },
-        includeHiddenIncidents: true,
       });
     }
 
@@ -6105,14 +6151,12 @@ export default class StatusPageAPI extends BaseAPI<
     });
 
     /*
-     * Grouped, the list leaves out an episode none of whose incidents the
-     * page shows: its card would list nothing. Its own link still opens it,
-     * as a subscriber told of it may follow one.
+     * The list leaves out an episode none of whose incidents the page shows,
+     * in every mode (#10987), so the Incidents tab agrees with the
+     * overview's active episodes. Its own link still opens it, as a
+     * subscriber told of it may follow one.
      */
-    if (
-      !episodeId &&
-      StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode)
-    ) {
+    if (!episodeId) {
       episodes = episodes.filter((episode: IncidentEpisode): boolean => {
         return (
           (incidentsByEpisode.get(episode.id!.toString().toLowerCase()) || [])
@@ -6349,6 +6393,8 @@ export default class StatusPageAPI extends BaseAPI<
           color: true,
           priority: true,
           isOperationalState: true,
+          isOfflineState: true,
+          isArchived: true,
         },
         sort: {
           priority: SortOrder.Ascending,
@@ -6380,6 +6426,8 @@ export default class StatusPageAPI extends BaseAPI<
         rowAxisValues: true,
         columnAxisValues: true,
         parentStatusPageGroupId: true,
+        statusAggregation: true,
+        offlineThresholdPercent: true,
       },
       sort: {
         order: SortOrder.Ascending,
@@ -7254,9 +7302,9 @@ export default class StatusPageAPI extends BaseAPI<
 
         /*
          * What each active episode's card says of its incidents, as on the
-         * episode list (StatusPageEpisodeIncidents). Grouped by episode, an
-         * active episode none of whose incidents the page shows is not
-         * drawn: its card would list nothing.
+         * episode list (StatusPageEpisodeIncidents). An active episode none
+         * of whose incidents the page shows is not drawn in any mode
+         * (#10987), matching the Incidents tab.
          */
         if (activeEpisodes.length > 0) {
           const incidentsByEpisode: Map<
@@ -7277,19 +7325,17 @@ export default class StatusPageAPI extends BaseAPI<
                 : undefined,
           });
 
-          if (StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode)) {
-            activeEpisodes = activeEpisodes.filter(
-              (episode: IncidentEpisode): boolean => {
-                return (
-                  (
-                    incidentsByEpisode.get(
-                      episode.id!.toString().toLowerCase(),
-                    ) || []
-                  ).length > 0
-                );
-              },
-            );
-          }
+          activeEpisodes = activeEpisodes.filter(
+            (episode: IncidentEpisode): boolean => {
+              return (
+                (
+                  incidentsByEpisode.get(
+                    episode.id!.toString().toLowerCase(),
+                  ) || []
+                ).length > 0
+              );
+            },
+          );
 
           activeEpisodesJson = this.serializeEpisodesForStatusPage({
             episodes: activeEpisodes,
@@ -7723,6 +7769,7 @@ export default class StatusPageAPI extends BaseAPI<
         statusPageResources,
         monitorStatuses,
         monitorGroupCurrentStatuses,
+        statusPageGroups,
         notMonitoredResourceIds,
       });
 
@@ -8807,6 +8854,7 @@ export default class StatusPageAPI extends BaseAPI<
         defaultLanguage: true,
         enableSearchEngineIndexing: true,
         theme: true,
+        visualTheme: true,
         isArchived: true,
         isPublicStatusPage: true,
         ipWhitelist: true,
@@ -8846,6 +8894,9 @@ export default class StatusPageAPI extends BaseAPI<
          * decide what an empty column means.
          */
         [STATUS_PAGE_THEME_COLUMN]: parseStatusPageTheme(statusPage.theme),
+        [STATUS_PAGE_VISUAL_THEME_COLUMN]: parseStatusPageVisualTheme(
+          statusPage.visualTheme,
+        ),
       },
       isOpenToEveryone: StatusPageAccessRulesUtil.isOpenToEveryone(
         StatusPageAccessRulesUtil.fromStatusPage(statusPage),
@@ -8919,6 +8970,8 @@ export default class StatusPageAPI extends BaseAPI<
       enabledLanguages: true,
       // Light, Dark or System: how the page looks to its visitors.
       theme: true,
+      // Modern, Bold, Minimal or Compact: visual layout and design preset.
+      visualTheme: true,
       isArchived: true,
     };
 
@@ -8983,7 +9036,7 @@ export default class StatusPageAPI extends BaseAPI<
     if (!includeImageFiles) {
       if (item.logoFileId) {
         imageUrls["logoUrl"] =
-          `${StatusPageApiRoute.toString()}/logo/${statusPageIdStr}`;
+          StatusPageEmailLogo.getLogoRoutePath(statusPageIdStr);
       }
       if (item.darkThemeLogoFileId) {
         imageUrls["darkThemeLogoUrl"] =

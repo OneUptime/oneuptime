@@ -5,6 +5,7 @@ import {
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
+import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
@@ -32,6 +33,7 @@ const MAX_RECORDS_PER_REQUEST: number = 10000;
 router.post(
   "/probe/network-flow",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("probe", "probe-network-flow"),
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,

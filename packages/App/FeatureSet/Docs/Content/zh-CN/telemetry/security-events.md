@@ -67,7 +67,7 @@ flowchart TB
 | **风险评分** | 设置 | 实体风险是否打开案例、在多高风险时打开，以及每个实体的重要程度 |
 | **删除请求** | 设置 | 应请求删除的人，以及每次删除所做的更改 |
 
-只需设置一次的 **检测**、**人工智能**、**连接** 和 **设置** 会保持折叠，直到你打开它们。刚开始使用安全功能？[安全入门](/docs/telemetry/security-getting-started) 两次点击即可完成设置。
+只需设置一次的 **检测**、**剧本**、**人工智能**、**连接** 和 **设置** 会保持折叠，直到你打开它们。刚开始使用安全功能？[安全入门](/docs/telemetry/security-getting-started) 两次点击即可完成设置。
 
 ## 开始之前
 
@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps（Chronicle）UDM 事件（`metadata.event_type` 等） | `chronicle`、`google-secops` |
 | `google-secops-alert` | Google SecOps 检测和警报：SOAR Webhook 和检测流 | `secops-alert`、`detection` |
 | `crowdsec` | CrowdSec 的警报，即其 `http` 通知插件发送的内容（参见 [CrowdSec](/docs/integrations/crowdsec)） | `crowdsec-alert` |
+| `neuvector` | NeuVector（SUSE Security）的 JSON Webhook 和 syslog 负载：运行时威胁、事件、违规、CVE 扫描报告和合规发现（参见 [NeuVector](/docs/integrations/neuvector)） | `neuvector-webhook` |
 | `generic` | 任何其他 JSON，按常见字段名读取 | 无 |
 
 可以用 `?format=`、`x-oneuptime-security-event-format` 标头，或顶层的 `"format"` 字段指定格式。不指定时，每个事件的格式会单独判断，所以一个 Webhook 可以混合发送检测和原始事件。
@@ -268,6 +269,7 @@ Key Vault、存储账户和 Azure SQL 数据库各自保留一份自己的审计
 | Google Workspace | 登录、Google 自身的检测、管理员更改和应用授权，以及云端硬盘中的共享 | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | 其防火墙在边缘拦截、质询和记录的请求，作为 HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | 其通知插件发送的警报，作为 Detection Finding，以及对你封禁的地址的封禁 | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | 通过 JSON Webhook 推送的容器运行时警报和 CVE 扫描报告，以及通过剧本隔离容器 | [NeuVector](/docs/integrations/neuvector) |
 
 - 产品自身的警报，只要级别达到或高于 **打开案例的起始严重程度**（默认为 **高及以上**，你也可以选择其他级别或 **从未**），就会打开 [案例](/docs/telemetry/security-cases)，并按它们涉及的用户、主机或地址分组。
 - 连接按产品创建记录的时间读取记录，而不是按记录所描述活动的时间。每小时运行一次的 SIEM 规则会在它匹配的事件之后很久才创建检测，这些检测仍然会被导入。
@@ -405,7 +407,7 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 
 按地址计数的检测规则应按 `principalIp` 或 `targetIp` 计数，就像规则库中的规则那样：它们会指出执行哈希的规则所生成令牌背后的地址。某种格式自身的地址字段，例如 `openstack.audit.initiator_address` 或 `asa.src_ip`，只保存日志写下的地址，因此在清理规则隐藏了地址的地方，它会保持为空。
 
-清除或遮盖用户的规则也会以同样的方式隐藏用户：凡是事件本应指出用户的地方，**源用户** 或 **目标用户** 都会说明是某条清理规则隐藏了该用户。在安全事件读取用户的位置，执行哈希的规则会为安全事件保存该用户：请求的 `enduser.id` 或 `user.id` 、AI 调用的用户，以及日志行指出的用户，例如云审计日志的主体。因此，事件会指出令牌背后的用户，关于该用户的案例会指出该账号，剧本也可以像对待其他任何用户一样对该账号采取行动。规则留下的内容保存在 `oneuptime.principal_user_hashed_as` 或 `oneuptime.target_user_hashed_as` 中，方便你在只包含令牌的日志和追踪中找到该用户。没有保存用户的令牌，例如在令牌有密钥之前生成的令牌，仍是事件的用户：规则会把它算作一个账号，任何剧本都不会对它采取行动。
+清除或遮盖用户的规则也会以同样的方式隐藏用户：凡是事件本应指出用户的地方，**源用户** 或 **目标用户** 都会说明是某条清理规则隐藏了该用户。在安全事件读取用户的位置，执行哈希的规则会为安全事件保存该用户：请求的 `enduser.id` 或 `user.id` 、AI 调用的用户，以及日志行指出的用户，例如云审计日志的主体。因此，事件会指出令牌背后的用户，关于该用户的案例会指出该账号，剧本也可以像对待其他任何用户一样对该账号采取行动。规则留下的内容保存在 `oneuptime.principal_user_hashed_as` 或 `oneuptime.target_user_hashed_as` 中，方便你在只包含令牌的日志和追踪中找到该用户。没有保存用户的令牌，例如在令牌有密钥之前生成的令牌，仍是事件的用户：规则会把它算作一个账号，任何剧本都不会对它采取行动。如果某个案例所有事件的用户都被隐藏，它会在 **响应计划** 中说明：它不会让你暂停该账号，而是让你在身份提供商或你自己应用的日志中找到该账号，并提供 **打开清理规则**。
 
 事件面板会在 **源用户** 和 **目标用户** 中所列用户的下方说明这一点：日志显示“在日志中哈希为 …”，从链路追踪读取的用户显示“在追踪中哈希为 …”，其中 … 为令牌。令牌是一个链接，会在事件发生前一天到后一天的日志或链路追踪中，在读取该用户的字段里搜索该令牌：日志行的正文或其某个属性，或者跨度的属性，例如 `user.id` 或 AI 调用的用户。该字段记录在 `oneuptime.principal_user_hashed_field` 或 `oneuptime.target_user_hashed_field` 中。应请求删除的用户会改为显示 **已应请求删除**，事件则显示其令牌：参见[删除个人](#删除个人)。
 

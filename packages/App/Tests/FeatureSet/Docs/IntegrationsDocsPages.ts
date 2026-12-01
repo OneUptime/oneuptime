@@ -54,6 +54,9 @@ export const CLOUDFLARE: string = "integrations/cloudflare";
 // The alerts CrowdSec sends, and the bans it holds for the blocklist (#11158).
 export const CROWDSEC: string = "integrations/crowdsec";
 
+// Runtime alerts, CVE scan reports and container quarantine for NeuVector (#11811).
+export const NEUVECTOR: string = "integrations/neuvector";
+
 // Task 28c: issues opened in GitHub and GitLab, and the chat steps.
 export const GITHUB: string = "integrations/github";
 export const GITLAB: string = "integrations/gitlab";
@@ -99,6 +102,7 @@ export const INTEGRATIONS_PAGES: ReadonlyArray<IntegrationsDocsPageEntry> = [
   { page: GOOGLE_WORKSPACE, navTitle: "Google Workspace" },
   { page: CLOUDFLARE, navTitle: "Cloudflare" },
   { page: CROWDSEC, navTitle: "CrowdSec" },
+  { page: NEUVECTOR, navTitle: "NeuVector" },
   { page: GITHUB, navTitle: "GitHub" },
   { page: GITLAB, navTitle: "GitLab" },
   { page: DISCORD, navTitle: "Discord" },
@@ -135,6 +139,7 @@ export const SECURITY_CONNECTION_PAGES: ReadonlyArray<string> = [
   GOOGLE_WORKSPACE,
   CLOUDFLARE,
   CROWDSEC,
+  NEUVECTOR,
 ];
 
 // The pages of a workflow that opens an issue for every incident.
@@ -1001,6 +1006,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Security event storage",
       "Alerts received",
     ],
+    // Server test check names and brand name kept as written (#11811).
+    [NEUVECTOR]: ["NeuVector", "Background workers"],
     // The button that inserts a value into a step's setting: a symbol.
     [DISCORD]: ["{ }"],
     [TELEGRAM]: ["{ }"],
@@ -1362,6 +1369,12 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Grow back.",
     "Move past a single minute.",
   ],
+  [NEUVECTOR]: [
+    "Containers and pods only:",
+    "Pod container resolution:",
+    "Ambiguity protection:",
+    "Protected Entities:",
+  ],
   [GITHUB]: ["GitHub Enterprise Server.", "Assign it.", "Only some incidents."],
   [GITLAB]: [
     "A GitLab of your own.",
@@ -1480,6 +1493,7 @@ export const PRODUCT_NAMES: ReadonlyArray<string> = [
   "Okta",
   "Cloudflare WAF",
   "Cloudflare",
+  "NeuVector",
   "incident.io",
   "UptimeRobot",
   "Atlassian Statuspage",

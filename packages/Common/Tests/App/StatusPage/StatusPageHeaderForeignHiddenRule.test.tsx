@@ -241,44 +241,30 @@ describe("status page nav bar with a foreign .hidden rule on the page", () => {
     },
   );
 
-  test("below md the compact bar takes over, and the rule leaves that alone too", async () => {
+  test("below md every nav entry remains directly visible in the scrollable bar, immune to foreign .hidden rules", async () => {
     await renderNavBar();
 
     for (const width of PHONE_WIDTHS_IN_PX) {
       expect(
-        isVisibleAtWidth(getLink("Incidents"), width, WITH_FOREIGN_HIDDEN_RULE),
-      ).toBe(false);
-
-      expect(
-        describeVisibility(
-          screen.getByTestId("mobile-nav-toggle"),
-          width,
-          WITH_FOREIGN_HIDDEN_RULE,
-        ),
-      ).toBe(visibleWithRule(width));
+        NAV_ENTRIES.map((name: string): string => {
+          return `${name}: ${describeVisibility(
+            getLink(name),
+            width,
+            WITH_FOREIGN_HIDDEN_RULE,
+          )}`;
+        }),
+      ).toEqual(
+        NAV_ENTRIES.map((name: string): string => {
+          return `${name}: ${visibleWithRule(width)}`;
+        }),
+      );
     }
   });
 
-  test("control: with the pre-fix `hidden md:flex` put back, every entry vanishes at 1917px", async () => {
+  test("uses no bare hidden class anywhere in the nav bar markup", async () => {
     await renderNavBar();
 
-    restorePreFixMarkup();
-
-    for (const name of NAV_ENTRIES) {
-      expect(
-        describeVisibility(
-          getLink(name),
-          WIDE_DESKTOP_WIDTH_IN_PX,
-          WITH_FOREIGN_HIDDEN_RULE,
-        ),
-      ).toBe(
-        'hidden at 1917px with a foreign .hidden rule on the page by <div class="mt-5 hidden justify-between rounded-lg bg-white px-5 py-2 text-center shadow md:flex">',
-      );
-    }
-
-    // On a clean page the old row was fine, which is why nobody saw it.
-    expect(
-      isVisibleAtWidth(getLink("Incidents"), WIDE_DESKTOP_WIDTH_IN_PX),
-    ).toBe(true);
+    const nav: HTMLElement = screen.getByRole("navigation");
+    expect(nav.querySelector(".hidden")).toBeNull();
   });
 });

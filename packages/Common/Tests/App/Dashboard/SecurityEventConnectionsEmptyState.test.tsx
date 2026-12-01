@@ -130,6 +130,11 @@ const EXPECTED_PRODUCTS: Array<{
     category: "Network security",
   },
   {
+    provider: SecurityEventConnectorProvider.NeuVector,
+    title: "NeuVector",
+    category: "EDR / XDR",
+  },
+  {
     provider: SecurityEventConnectorProvider.GoogleSecOps,
     title: "Google SecOps",
     category: "SIEM",
@@ -555,15 +560,15 @@ describe("SecurityEventConnectionsEmptyState", () => {
         ).not.toBeInTheDocument();
         expect(root().querySelectorAll("svg")).toHaveLength(
           /*
-           * Badge, Add icon, 12 external-link icons, 2 requirements, and the
-           * 12 products' marks: each drawn inline, in one colour, as an icon
+           * Badge, Add icon, 13 external-link icons, 2 requirements, and the
+           * 13 products' marks: each drawn inline, in one colour, as an icon
            * is (the brands that allow no logo here by an icon of OneUptime's).
            */
-          1 + 1 + 12 + 2 + 12,
+          1 + 1 + 13 + 2 + 13,
         );
         expect(root().querySelectorAll("img")).toHaveLength(0);
         expect(root().querySelectorAll("[data-provider-logo]")).toHaveLength(
-          12,
+          13,
         );
       },
     );
@@ -687,10 +692,10 @@ describe("SecurityEventConnectionsEmptyState", () => {
       ).not.toBeInTheDocument();
     });
 
-    test("show all twelve products, in catalog order", () => {
+    test("show all thirteen products, in catalog order", () => {
       renderEmptyState();
 
-      expect(SecurityEventConnectorCatalog).toHaveLength(12);
+      expect(SecurityEventConnectorCatalog).toHaveLength(13);
       expect(tiles()).toHaveLength(EXPECTED_PRODUCTS.length);
       tiles().forEach((tile: HTMLElement, index: number): void => {
         const expected: {

@@ -14,6 +14,8 @@ import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import FindOneBy from "../Types/AnalyticsDatabase/FindOneBy";
 import FindOneByID from "../Types/AnalyticsDatabase/FindOneByID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
+import SpanUtil from "../Utils/Telemetry/SpanUtil";
 import TelemetryUsageIngestTracker, {
   TelemetryUsageRowSummary,
 } from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
@@ -261,22 +263,40 @@ export function getInsertJsonRowsSettings(data: {
 /*
  * Ack mode for telemetry ClickHouse inserts.
  *
- * Default (false): wait_for_async_insert=0 — fire-and-forget. ClickHouse
- * acks as soon as the batch is accepted into its async-insert buffer and
- * owns flushing from there; inserts release their query slot almost
- * immediately. The trade: flush-time errors surface only in server logs
- * (system.asynchronous_inserts / part log), and a ClickHouse crash between
- * buffer-accept and flush loses that buffer even though callers were acked.
+ * Default (true): wait_for_async_insert=1 — an insert is acked once
+ * ClickHouse has flushed its async-insert buffer into a part, so an ack
+ * means the rows are stored, and a flush that fails (TOO_MANY_PARTS,
+ * MEMORY_LIMIT_EXCEEDED) fails the insert that carried them: the fan-in
+ * writer retries it, and holds it while ClickHouse keeps refusing (HOLD,
+ * DON'T DROP), instead of the rows vanishing after the job completed.
  *
- * Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true to make every tokened insert
- * wait for the durable flush before acking (ack-after-flush end to end
- * through the fan-in writer and writer tier) — at the cost of each waiting
- * insert holding a ClickHouse query slot until its buffer flushes.
+ * Until 2026-11-30 the default was false, fire-and-forget: ClickHouse acked
+ * once a batch was in its buffer, and a flush that failed - or a ClickHouse
+ * that restarted before flushing - lost rows whose jobs had completed, with
+ * nothing but a line in system.asynchronous_insert_log to say so. On
+ * 2026-11-27 ClickHouse refused metric inserts for an hour; whatever it
+ * refused at flush time is gone without a record.
+ *
+ * The cost of waiting is time, not throughput: the fan-in writer sends few,
+ * large inserts (TelemetryFanInWriter), each insert waits at most the
+ * buffer's busy timeout (about a second) for its flush, and a pod never has
+ * more than TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS inserts open, so
+ * ClickHouse sees at most (pods × that) inserts waiting at once - the
+ * telemetry-writer tier makes it (writer pods × that).
+ *
+ * Every create of an analytics row follows it too (createMany, #11819):
+ * audit log entries, incident and alert metrics, the REST API's creates. A
+ * create's rows wait in the buffer at most StatementGenerator's
+ * CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS (200 ms), and then for their write.
+ *
+ * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false keeps the fire-and-forget acks, for
+ * both.
  */
 export function shouldWaitForAsyncInsert(): boolean {
-  const raw: string | undefined =
-    process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
-  return raw === "true" || raw === "1";
+  const raw: string = (process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] || "")
+    .trim()
+    .toLowerCase();
+  return raw !== "false" && raw !== "0";
 }
 
 /*
@@ -414,6 +434,16 @@ export default class AnalyticsDatabaseService<
        * a request is made, as they did in the client's encoder.
        */
       const body: Array<Buffer> = JsonEachRowBody.encode(rows);
+      let encodedBytes: number = 0;
+      for (const chunk of body) {
+        encodedBytes += chunk.byteLength;
+      }
+
+      SpanUtil.addAttributesToCurrentSpan({
+        "db.collection.name": tableName,
+        "db.clickhouse.rows": rows.length,
+        "db.clickhouse.bytes": encodedBytes,
+      });
 
       const result: ExecResult<Stream> = (await client.exec({
         query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
@@ -424,9 +454,27 @@ export default class AnalyticsDatabaseService<
       // Read to its end, so the connection goes back to the pool.
       await JsonEachRowBody.drain(result.stream);
 
+      try {
+        const persistedAttributes: Record<string, string> = {
+          "db.collection.name": tableName,
+        };
+        AppMetrics.getIngestPersistedRowsCounter().add(
+          rows.length,
+          persistedAttributes,
+        );
+        if (encodedBytes > 0) {
+          AppMetrics.getIngestPersistedBytesCounter().add(
+            encodedBytes,
+            persistedAttributes,
+          );
+        }
+      } catch {
+        // Self-observability metrics must never fail ClickHouse inserts.
+      }
+
       logger.debug(
-        `ClickHouse insert succeeded for table ${tableName} at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
-        { tableName } as LogAttributes,
+        `ClickHouse insert succeeded for table ${tableName} (${rows.length} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
+        { tableName, rows: rows.length, bytes: encodedBytes } as LogAttributes,
       );
     } catch (error) {
       logger.error(
@@ -3782,8 +3830,15 @@ export default class AnalyticsDatabaseService<
     );
 
     try {
+      /*
+       * Acknowledged once ClickHouse has stored the rows, so a create that
+       * resolves is stored and one ClickHouse refuses fails here (#11819).
+       */
       const insertStatement: string = this.statementGenerator.toCreateStatement(
-        { item: items },
+        {
+          item: items,
+          waitsForAsyncInsert: shouldWaitForAsyncInsert(),
+        },
       );
 
       await this.execute(insertStatement);

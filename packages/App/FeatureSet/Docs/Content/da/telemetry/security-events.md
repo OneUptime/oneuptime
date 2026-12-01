@@ -67,7 +67,7 @@ flowchart TB
 | **Risikoscoring** | Indstillinger | Om en entitets risiko åbner en sag, ved hvilken risiko, og hvor meget hver entitet betyder |
 | **Sletteanmodninger** | Indstillinger | Personer, der er slettet efter anmodning, og hvad hver sletning ændrede |
 
-**Detektioner**, **AI**, **Forbindelser** og **Indstillinger**, som sættes op én gang, forbliver foldet sammen, indtil du åbner dem. Ny i sikkerhed? [Kom godt i gang med sikkerhed](/docs/telemetry/security-getting-started) sætter det op med to klik.
+**Detektioner**, **Playbooks**, **AI**, **Forbindelser** og **Indstillinger**, som sættes op én gang, forbliver foldet sammen, indtil du åbner dem. Ny i sikkerhed? [Kom godt i gang med sikkerhed](/docs/telemetry/security-getting-started) sætter det op med to klik.
 
 ## Før du begynder
 
@@ -130,6 +130,7 @@ Endpointet svarer `200`, når begivenhederne står i kø. En begivenhed uden tid
 | `udm` | UDM-begivenheder fra Google SecOps (Chronicle) (`metadata.event_type` osv.) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Detektioner og advarsler fra Google SecOps: SOAR-webhooks og detektionsstrømmen | `secops-alert`, `detection` |
 | `crowdsec` | Advarsler fra CrowdSec, sådan som dens `http`-notifikationsplugin sender dem (se [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-webhook- og syslog-payloads fra NeuVector (SUSE Security): runtime-trusler, hændelser, overtrædelser, CVE-scanningsrapporter og compliance-fund (se [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Al anden JSON, læst ud fra almindelige feltnavne | Ingen |
 
 Angiv formatet med `?format=`, med headeren `x-oneuptime-security-event-format` eller med et felt `"format"` på øverste niveau. Udelader du det, bestemmes hver begivenheds format for sig, så én webhook kan blande detektioner med rå begivenheder.
@@ -268,6 +269,7 @@ Den gemmes som en informativ hændelse, `oneuptime-probe-traffic`, der navngiver
 | Google Workspace | Logins, Googles egne fund, administratorændringer og app-adgang, og deling i Drev | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Det, som dens firewall blokerede, udfordrede og loggede ved edge, som HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | De advarsler, dens notifikationsplugin sender, som Detection Findings, og bandlysning af de adresser, du blokerer | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container-runtime-advarsler og CVE-scanningsrapporter sendt via JSON-webhook samt karantæne af containere fra playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - Produktets egne advarsler på eller over **Åbn sager fra** (**Høj og højere**, medmindre du vælger et andet niveau, eller **Aldrig**) åbner [sager](/docs/telemetry/security-cases), grupperet efter den bruger, vært eller adresse, de handler om.
 - En forbindelse læser poster efter det tidspunkt, produktet oprettede dem, ikke efter tidspunktet for den aktivitet, de beskriver. En SIEM-regel, der kører hver time, opretter detektioner længe efter de begivenheder, den matchede, og de importeres alligevel.
@@ -405,7 +407,7 @@ En regel, der hasher, gemmer adressen til Sikkerhedsbegivenheder, så begivenhed
 
 En detektionsregel, der tæller pr. adresse, bør tælle pr. `principalIp` eller `targetIp`, som navngiver adressen bag tokenet fra en regel, der hasher, sådan som regelbibliotekets regler gør. Et formats eget adressefelt, såsom `openstack.audit.initiator_address` eller `asa.src_ip`, indeholder kun en adresse, der stod i loggen, så det forbliver tomt, overalt hvor en scrub-regel skjulte en.
 
-En regel, der sletter eller maskerer en bruger, skjuler den på samme måde: Hvor begivenheden ville navngive brugeren, siger **Kildebruger** eller **Målbruger**, at en scrub-regel skjulte den. Hvor Sikkerhedsbegivenheder læser en bruger, gemmer en regel, der hasher, brugeren til den: en requests `enduser.id` eller `user.id`, et AI-kalds bruger og en bruger, som en loglinje navngiver, såsom en cloud-auditlogs principal. Så begivenheden navngiver brugeren bag tokenet, en sag om brugeren navngiver kontoen, og en playbook kan handle på den som på enhver anden bruger. Det, reglen efterlod, står i `oneuptime.principal_user_hashed_as` eller `oneuptime.target_user_hashed_as`, så du kan finde brugeren i dine logs og traces, som kun indeholder tokenet. Et token, som der ikke er gemt nogen bruger for, såsom et, der blev lavet, før tokens havde en nøgle, forbliver begivenhedens bruger: Regler tæller det som én konto, og ingen playbook handler på det.
+En regel, der sletter eller maskerer en bruger, skjuler den på samme måde: Hvor begivenheden ville navngive brugeren, siger **Kildebruger** eller **Målbruger**, at en scrub-regel skjulte den. Hvor Sikkerhedsbegivenheder læser en bruger, gemmer en regel, der hasher, brugeren til den: en requests `enduser.id` eller `user.id`, et AI-kalds bruger og en bruger, som en loglinje navngiver, såsom en cloud-auditlogs principal. Så begivenheden navngiver brugeren bag tokenet, en sag om brugeren navngiver kontoen, og en playbook kan handle på den som på enhver anden bruger. Det, reglen efterlod, står i `oneuptime.principal_user_hashed_as` eller `oneuptime.target_user_hashed_as`, så du kan finde brugeren i dine logs og traces, som kun indeholder tokenet. Et token, som der ikke er gemt nogen bruger for, såsom et, der blev lavet, før tokens havde en nøgle, forbliver begivenhedens bruger: Regler tæller det som én konto, og ingen playbook handler på det. En sag, hvis begivenheder alle fik deres bruger skjult, siger det i sin **Responsplan**: I stedet for at suspendere kontoen beder den dig finde den i din identitetsudbyders eller din egen apps logs, med **Åbn scrub-regler**.
 
 Hændelsens panel siger det under den bruger, den nævner i **Kildebruger** og **Målbruger**: »Hashet i dine protokoller som …«, eller »Hashet i dine spor som …« for en bruger læst fra dine traces, hvor … er tokenet. Tokenet er et link, der søger efter det i dine logs eller traces, fra en dag før hændelsen til en dag efter, i det felt, brugeren blev læst fra: en loglinjes brødtekst eller en af dens attributter, eller en spans attribut, såsom `user.id` eller et AI-kalds bruger. Det felt står i `oneuptime.principal_user_hashed_field` eller `oneuptime.target_user_hashed_field`. En bruger, der er slettet efter anmodning, viser i stedet **Slettet efter anmodning**, og hændelsen viser vedkommendes token: se [Slet en person](#slet-en-person).
 

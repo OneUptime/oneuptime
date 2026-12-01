@@ -16,6 +16,7 @@ import EscalationRuleReach, {
   PolicyReachOfPerson,
 } from "Common/Server/Utils/OnCall/EscalationRuleReach";
 import OnCallHandoffPosts from "Common/Server/Utils/OnCall/OnCallHandoffPosts";
+import DatabaseConfig from "Common/Server/DatabaseConfig";
 import ProjectMembership from "Common/Server/Utils/TeamMember/ProjectMembership";
 import URL from "Common/Types/API/URL";
 import { EmailEnvelope } from "Common/Types/Email/EmailMessage";
@@ -497,5 +498,29 @@ describe("the hand-off emails", () => {
         "&lt;img src&#x3D;&quot;https://evil.test/schedule.png&quot;&gt;",
       );
     }
+  });
+
+  test("UserNextOnOnCallRoster uses a plain-case headline and offers Get Cover pre-filled for the upcoming shift", async () => {
+    jest
+      .spyOn(DatabaseConfig, "getDashboardUrl")
+      .mockResolvedValue(URL.fromString("https://oneuptime.test/dashboard"));
+
+    await handoff(attachments());
+
+    const nextEmail: EmailEnvelope = emailTo(
+      BOB,
+      CHECKOUT,
+      EmailTemplateType.UserNextOnOnCallRoster,
+    );
+    const html: string = render(nextEmail);
+
+    expect(html).toContain("You are next on-call for Checkout");
+    expect(html).not.toContain("NEXT ON-CALL");
+    expect(html).toContain("Get Cover");
+    expect(nextEmail.vars["getCoverLink"]).toBe(
+      `https://oneuptime.test/dashboard/${PROJECT_ID.toString()}/on-call-duty/user-overrides?coverStartsAt=${encodeURIComponent(
+        TOMORROW.toISOString(),
+      )}&coverEndsAt=${encodeURIComponent(DAY_AFTER.toISOString())}`,
+    );
   });
 });

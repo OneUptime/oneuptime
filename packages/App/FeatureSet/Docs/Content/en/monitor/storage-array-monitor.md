@@ -6,6 +6,10 @@ It also works with Dell PowerStore (`dell.powerstore`), from Dell's `powerstore_
 
 It also works with Dell PowerScale (`dell.powerscale`), from Dell's `powerscale_*` series.
 
+It also works with HPE 3PAR / Primera / Alletra (`hpe.3par`), from OneUptime's `hpewsapi_*` series read over HPE's Web Services API.
+
+It also works with HPE Alletra 6000 / Nimble (`hpe.nimble`), from OneUptime's `hpenimble_*` series read over the Nimble OS REST API.
+
 :::cards
 - [Create the monitor](#create-a-storage-array-monitor): Six steps in the dashboard.
 - [Templates](#pre-built-alert-templates): Ready-made alerts, one incident per volume, host, appliance or component.
@@ -17,7 +21,7 @@ It also works with Dell PowerScale (`dell.powerscale`), from Dell's `powerscale_
 
 The OneUptime Storage Array Agent runs on a machine that can reach the array's management interface. It reads the array's metrics with a read-only API token (a PowerScale's over SNMP, with a read-only community or SNMPv3 user), labels them with the array's name, `storage.array.name`, and its platform, `storage.system`, and sends them to OneUptime over OTLP. The first data registers the array.
 
-A Dell PowerMax (`dell.powermax`) needs no agent: a OneUptime probe logs in to Unisphere for PowerMax with a read-only account every 5 minutes and sends every array it manages the same way, named after its Symmetrix ID until you rename it ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+A Dell PowerMax (`dell.powermax`) needs no agent: a OneUptime probe logs in to Unisphere for PowerMax with a read-only account every 5 minutes and sends every array it manages the same way, named after its Symmetrix ID until you rename it ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). HPE 3PAR / Primera / Alletra (`hpe.3par`) over WSAPI with a `browse` user ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)) and HPE Alletra 6000 / Nimble (`hpe.nimble`) over the Nimble OS REST API with a `guest` user ([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) work the same way.
 
 A storage array monitor is tied to one array. Every minute it runs its query over that array's metrics and compares the result with its criteria.
 
@@ -39,7 +43,7 @@ flowchart TB
 
 - **Install the Storage Array Agent** where it can reach the array over HTTPS, with the API token of a user that has the array's **readonly** role. The [Storage Array Agent guide](/docs/telemetry/storage-arrays) covers the user, the token and the install, through `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, and the array's address and token (`PURE_FA_ENDPOINT` and `PURE_FA_API_TOKEN`, or `PURE_FB_ENDPOINT` and `PURE_FB_API_TOKEN`), or for ONTAP the cluster's address and a read-only REST user (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` and `NETAPP_ONTAP_PASSWORD`).
 - **Check the array is registered.** It appears under **Products → Infrastructure → Storage Arrays → All Storage Arrays**, named after the agent's `STORAGE_ARRAY_NAME`, about a minute after the first scrape.
-- **For a Dell PowerMax**, connect the Unisphere for PowerMax that manages it under **Products → Infrastructure → Storage Arrays → Connections** instead, as [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) explains.
+- **For a Dell PowerMax, HPE 3PAR / Primera / Alletra or HPE Alletra 6000 / Nimble**, connect the server or array under **Products → Infrastructure → Storage Arrays → Connections** instead, as [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax), [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) and [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble) explain.
 
 ## Create a storage array monitor
 
@@ -81,10 +85,10 @@ Click **Create Monitor**. OneUptime opens the monitor's page and evaluates it ev
 | Field | Tab | What it does |
 | --- | --- | --- |
 | **Storage Array** | All | Required. Scopes every query to `resource.storage.array.name`, so two arrays that both have a volume called `vol-01` never mix. |
-| **Volume** | Custom Metric, Advanced | One volume: on a FlashArray by the `name` label, such as `vol-db-01` (a volume in a pod or a volume group is named `pod::volume` or `group/volume`); on ONTAP by the `volume` label, which two SVMs can share; on a PowerMax by the `volume` label, its device ID such as `00847`. |
-| **Host** | Custom Metric, Advanced | FlashArray only. One host as the array knows it, by the `host` label, such as `esxi-01`. |
+| **Volume** | Custom Metric, Advanced | One volume: on a FlashArray by the `name` label, such as `vol-db-01` (a volume in a pod or a volume group is named `pod::volume` or `group/volume`); on ONTAP by the `volume` label, which two SVMs can share; on a PowerMax by the `volume` label, its device ID such as `00847`; on HPE 3PAR / Primera / Alletra and HPE Alletra 6000 / Nimble by the `volume` label. |
+| **Host** | Custom Metric, Advanced | FlashArray, HPE 3PAR / Primera / Alletra and HPE Alletra 6000 / Nimble. One host or initiator group as the array knows it, by the `host` label, such as `esxi-01`. |
 | **Pod** | Custom Metric, Advanced | FlashArray only. One ActiveCluster or ActiveDR pod, by the `name` label, or `local_pod` on replica link series. |
-| **Hardware Component** | Custom Metric, Advanced | One hardware component, such as `CH0.BAY1` or `CT0`: the `component_name` label on a FlashArray, `name` on a FlashBlade, on ONTAP the label its series names it by (`node`, `disk`, `shelf` or `port`), and `component` on a PowerMax, a director such as `FA-1D` or a port such as `FA-1D:4`. On a PowerScale, a node by its `node` label, such as `ps-prod-2`. |
+| **Hardware Component** | Custom Metric, Advanced | One hardware component, such as `CH0.BAY1` or `CT0`: the `component_name` label on a FlashArray, `name` on a FlashBlade, on ONTAP the label its series names it by (`node`, `disk`, `shelf` or `port`), and `component` on a PowerMax (a director such as `FA-1D` or a port such as `FA-1D:4`), HPE 3PAR / Primera / Alletra (a node, physical drive or `node:slot:port` port) and HPE Alletra 6000 / Nimble (a controller, physical drive, shelf or port). On a PowerScale, a node by its `node` label, such as `ps-prod-2`. |
 | **File System** | Custom Metric, Advanced | FlashBlade and PowerScale. One file system by the `name` label on a FlashBlade; one quota by the `quota` label on a PowerScale, such as `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Advanced | FlashBlade only. One object store bucket, by the `name` label. |
 | **Storage Array Metric** | Custom Metric | One metric from the [catalog](#collected-metrics). The form adds the label filter that gives it its meaning, and groups it by the object it describes, so each volume, host or component is judged on its own. |
@@ -138,7 +142,7 @@ A state as a number fires when every reading of the window is below 1, and recov
 
 ## Pre-built Alert Templates
 
-OneUptime ships 93 templates — 12 for FlashArray, 8 for FlashBlade, 16 for PowerStore, 31 for ONTAP, 13 for PowerMax and 13 for PowerScale — and the **What to alert on** list offers the ones for the array's platform. Each builds a complete monitor: the metric query, its label filters, a group-by on the object's own label, a criteria that fires and one that recovers. Thresholds are starting points you can edit.
+OneUptime ships 122 templates — 12 for FlashArray, 8 for FlashBlade, 16 for PowerStore, 31 for ONTAP, 13 for PowerMax, 13 for PowerScale, 15 for 3PAR / Primera / Alletra and 14 for Alletra 6000 / Nimble — and the **What to alert on** list offers the ones for the array's platform. Each builds a complete monitor: the metric query, its label filters, a group-by on the object's own label, a criteria that fires and one that recovers. Thresholds are starting points you can edit.
 
 A criteria fires only when the condition holds for **every** value in its window, except an ONTAP EMS template's: Harvest exports an event for one poll, so one reading is enough. A monitor that fired on a capacity, latency, lag or ratio threshold recovers only 10% past it, so a value hovering at the threshold does not flap. The alert, hardware and connectivity templates fire once a state has shown for their whole 5-minute window, and recover about 5 minutes after it clears.
 
@@ -275,6 +279,45 @@ A PowerStore's own alerts arrive as logs, so their templates are **Logs** monito
 | Quota Full | Capacity | Critical | `powerscale_quota_used_percent`, Max per `quota`, past 5 minutes | ≥ 100 — writes under the quota's path fail at a hard limit. One incident per quota; recovers at < 90 |
 | High Protocol Latency | Performance | Warning | `powerscale_protocol_latency_microseconds`, Max per `protocol`, past 10 minutes | > 20000 µs (20 ms) on the slowest node. One incident per protocol; recovers at ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Template | Category | Severity | Watches | Fires when |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Availability | Critical | `hpewsapi_array_info`, Count, past 10 minutes | No data for the whole window — the probe stopped collecting the array: its connection fails (its page under **Connections** says why), the probe is disconnected, or WSAPI stopped answering; recovers when data arrives again |
+| Critical HPE Array Alert | Array Health | Critical | `hpewsapi_alert_open` filtered to `severity=critical`, Max per `description`, past 10 minutes | > 0 — the array has an open unacknowledged Fatal, Critical or Major alert. One incident per alert; recovers when the alert is fixed or acknowledged |
+| Warning HPE Array Alert | Array Health | Warning | `hpewsapi_alert_open` filtered to `severity=warning`, Max per `description`, past 10 minutes | > 0 — the array has an open unacknowledged Minor or Degraded alert. One incident per alert; recovers when the alert is fixed or acknowledged |
+| Controller Node Offline | Hardware | Critical | `hpewsapi_node_offline`, Max per `component`, past 10 minutes | > 0 — a controller node is offline, degraded or failed, removing cache redundancy and host paths on that node. One incident per controller node; recovers when the node is online again |
+| Physical Drive Failed or Degraded | Hardware | Critical | `hpewsapi_disk_unhealthy`, Max per `component`, past 10 minutes | > 0 — a physical drive is degraded or failed. One incident per drive; recovers when the drive returns to normal |
+| Port Down | Hardware | Warning | `hpewsapi_port_offline`, Max per `component`, past 10 minutes | > 0 — a configured host, disk or Remote Copy port is not ready. Free ports are ignored. One incident per port; recovers when the port is ready again |
+| CPG Degraded or Failed | Array Health | Critical | `hpewsapi_cpg_not_normal`, Max per `cpg`, past 10 minutes | > 0 — a Common Provisioning Group is degraded or failed. One incident per CPG; recovers when it reports normal |
+| Array Capacity Above 80% | Capacity | Warning | `hpewsapi_array_capacity_used_percent`, Max, past 15 minutes | > 80 — the array is filling up across its drive tiers; recovers at ≤ 72 |
+| Array Capacity Above 90% | Capacity | Critical | `hpewsapi_array_capacity_used_percent`, Max, past 15 minutes | > 90 — thin volumes stop accepting writes when free chunklets run out; recovers at ≤ 81 |
+| Failed Physical Capacity Detected | Hardware | Critical | `hpewsapi_array_capacity_failed_bytes`, Max, past 10 minutes | > 0 — the array reports unavailable capacity from failed drives or chunklets; recovers at ≤ 0 |
+| CPG Growth Limit Above 80% | Capacity | Warning | `hpewsapi_cpg_capacity_used_percent`, Max per `cpg`, past 15 minutes | > 80 — a Common Provisioning Group has used more than 80% of its growth limit. One incident per CPG; recovers at ≤ 72 |
+| Remote Copy Group Not Replicating | Replication | Critical | `hpewsapi_rcg_not_healthy`, Max per `rcg`, past 10 minutes | > 0 — a Remote Copy group is stopped, failsafe, logging, not synced or stale. One incident per group; recovers when replication is healthy |
+| High Read Latency | Performance | Warning | `hpewsapi_array_latency_usec` filtered to `operation=read`, Avg, past 15 minutes | > 5000 µs (5 ms) — host reads average more than 5 ms across the array; recovers at ≤ 4500 |
+| High Write Latency | Performance | Warning | `hpewsapi_array_latency_usec` filtered to `operation=write`, Avg, past 15 minutes | > 5000 µs (5 ms) — host writes average more than 5 ms across the array; recovers at ≤ 4500 |
+| High Controller CPU Utilization | Performance | Warning | `hpewsapi_array_cpu_busy_percent`, Avg, past 15 minutes | > 85 — peak controller node CPU utilization stays above 85% busy; recovers at ≤ 76.5 |
+
+### Alletra 6000 / Nimble
+
+| Template | Category | Severity | Watches | Fires when |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Availability | Critical | `hpenimble_array_info`, Count, past 10 minutes | No data for the whole window — the probe stopped collecting the array group: its connection fails (its page under **Connections** says why), the probe is disconnected, or port 5392 stopped answering; recovers when data arrives again |
+| Critical Nimble Alarm | Array Health | Critical | `hpenimble_alarm_open` filtered to `severity=critical`, Max per `description`, past 10 minutes | > 0 — the array group has an open unacknowledged critical alarm. One incident per alarm; recovers when the alarm is acknowledged or closed |
+| Warning Nimble Alarm | Array Health | Warning | `hpenimble_alarm_open` filtered to `severity=warning`, Max per `description`, past 10 minutes | > 0 — the array group has an open unacknowledged warning alarm. One incident per alarm; recovers when the alarm is acknowledged or closed |
+| Controller Unhealthy | Hardware | Critical | `hpenimble_controller_unhealthy`, Max per `component`, past 10 minutes | > 0 — a controller reports a degraded or failed state, power supply, fan, thermal or NVDIMM condition. One incident per controller; recovers when healthy again |
+| Controller Temperature Above 65 °C | Hardware | Warning | `hpenimble_controller_temperature_celsius`, Max per `component`, past 10 minutes | > 65 — a controller temperature sensor stays above 65 °C; recovers at ≤ 58.5 |
+| Physical Drive Failed or Degraded | Hardware | Critical | `hpenimble_disk_unhealthy`, Max per `component`, past 10 minutes | > 0 — a physical SSD or HDD is failed, faulty or degraded. One incident per drive; recovers when replaced or healthy |
+| Drive Shelf Unhealthy | Hardware | Critical | `hpenimble_shelf_unhealthy`, Max per `component`, past 10 minutes | > 0 — a head or expansion drive shelf reports a PSU, fan, thermal or enclosure fault. One incident per shelf; recovers when healthy |
+| Network or FC Port Down | Hardware | Warning | `hpenimble_port_offline`, Max per `component`, past 10 minutes | > 0 — a configured Ethernet interface or Fibre Channel port has lost link. Unconfigured ports are ignored. One incident per port; recovers when link is up |
+| Array Capacity Above 80% | Capacity | Warning | `hpenimble_array_capacity_used_percent`, Max, past 15 minutes | > 80 — usable storage capacity across the group exceeds 80%; recovers at ≤ 72 |
+| Array Capacity Above 90% | Capacity | Critical | `hpenimble_array_capacity_used_percent`, Max, past 15 minutes | > 90 — usable storage capacity across the group exceeds 90%; recovers at ≤ 81 |
+| Pool Capacity Above 85% | Capacity | Warning | `hpenimble_pool_capacity_used_percent`, Max per `pool`, past 15 minutes | > 85 — a storage pool exceeds 85% usable capacity. One incident per pool; recovers at ≤ 76.5 |
+| Replication Partner Unhealthy | Replication | Critical | `hpenimble_partner_unhealthy`, Max per `partner`, past 10 minutes | > 0 — a replication partner is unreachable, paused or reporting a sync error. One incident per partner; recovers when reachable and syncing |
+| High Read Latency | Performance | Warning | `hpenimble_array_latency_usec` filtered to `operation=read`, Avg, past 15 minutes | > 10000 µs (10 ms) — array read latency averages more than 10 ms over 15 minutes; recovers at ≤ 9000 |
+| High Write Latency | Performance | Warning | `hpenimble_array_latency_usec` filtered to `operation=write`, Avg, past 15 minutes | > 10000 µs (10 ms) — array write latency averages more than 10 ms over 15 minutes; recovers at ≤ 9000 |
+
 **Severity** is the label the picker shows. The incident and alert a template creates start on your project's most severe incident and alert severity; change them in the criteria.
 
 - **Array Stopped Reporting** counts the platform's identity series (`purefa_info` or `purefb_info`, which every endpoint the agent scrapes exports on every scrape, or `powermax_array_info`, which every PowerMax collection writes); a PowerScale's is `powerscale_cluster_health`, which the agent's poll of the cluster sends every minute. When data stops, the other templates have nothing to compare and keep their last status, so this is the one that tells you.
@@ -305,6 +348,10 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1 while Unisphere collects 5-minute performance data for the array, 0 while it does not. With it off, OneUptime still lists the array's inventory and alerts, but charts no performance. Turn it on in Unisphere at Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | The health OneFS reports for the cluster: 0 is OK, 1 needs attention, 2 is down and 3 is invalid. Take the maximum to see any change |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | How many of the cluster's nodes are offline; the `offline_nodes` label lists their logical node numbers |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | One series per open unacknowledged alert the array reports over WSAPI (value 1), Minor or worse, labeled `severity`, `component`, `message_code` and `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1 when System Reporter high-resolution performance data was read from the array, 0 when unavailable or returning no samples |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | One series per Common Provisioning Group whose state is degraded or failed (value 1), by its `cpg` label |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | One series per open unacknowledged alarm reported over the Nimble OS REST API (value 1), warning or critical, labeled `severity`, `category`, `object_name` and `description` |
 
 ### Capacity
 
@@ -346,6 +393,27 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | The size of `/ifs` across the cluster |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | Each quota's usage as a share of its hard limit, or of its soft limit when it has no hard one (the `limit` label says which) — group by `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | What each quota holds, as OneFS counts it against the quota |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Share of the array's total usable capacity currently allocated, in percent |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Total capacity of the array across all drive tiers, in bytes |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Allocated capacity across volumes, CPGs and system metadata, in bytes |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Unallocated free capacity remaining on the array, in bytes |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Physical capacity unavailable due to failed drives or chunklets, in bytes |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Combined deduplication and compression ratio reported by the array |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Thin provisioning and zero-detection compaction ratio reported by the array |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Share of each Common Provisioning Group's growth limit (or allocated pool size) currently used, by its `cpg` label |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Space used in each Common Provisioning Group across user, snapshot and admin allocations, by its `cpg` label |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Total space allocated to each Common Provisioning Group, by its `cpg` label |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Share of usable capacity currently consumed by compressed volumes and snapshots across the group, in percent |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Total usable storage capacity of the array group, in bytes |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Physical capacity consumed by compressed volumes and snapshots across the group, in bytes |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | Remaining usable capacity available for new writes across the group, in bytes |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Compressed physical capacity consumed by snapshots across the group, in bytes |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Combined deduplication and compression data reduction ratio across the group |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | Inline compression ratio across the group |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | Inline deduplication ratio across the group |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Share of each storage pool's usable capacity currently consumed, by its `pool` label |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Total usable capacity of each storage pool, by its `pool` label |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Physical capacity consumed in each storage pool, by its `pool` label |
 
 ### Performance
 
@@ -413,6 +481,19 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Operations per second per protocol on each node; the maximum is the busiest node |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Bytes per second clients send over each protocol on each node: writes and requests |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Bytes per second sent to clients over each protocol on each node: reads and replies |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | IOPS-weighted average host read service time across the array, in microseconds, from System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | IOPS-weighted average host write service time across the array, in microseconds, from System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Total host read operations per second across the array, from System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Total host write operations per second across the array, from System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per second hosts read from the array, from System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per second hosts write to the array, from System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Peak controller node CPU utilization across the array, in percent, from System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | IOPS-weighted average read latency across the array over the last 5 minutes, in microseconds |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | IOPS-weighted average write latency across the array over the last 5 minutes, in microseconds |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Total read I/O operations per second across the array over the last 5 minutes |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Total write I/O operations per second across the array over the last 5 minutes |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Total read bandwidth across the array over the last 5 minutes, in bytes per second |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Total write bandwidth across the array over the last 5 minutes, in bytes per second |
 
 ### Volumes
 
@@ -481,6 +562,23 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Average time an I/O takes for each volume, in microseconds, by its volume label. Unisphere reports it only for volumes of storage groups registered for real-time collection |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | Host I/Os per second for each volume, by its volume label, for volumes of storage groups registered for real-time collection |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | The capacity each volume uses, in bytes, by its volume label |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Average read service time for each virtual volume, in microseconds, by its `volume` label |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Average write service time for each virtual volume, in microseconds, by its `volume` label |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Read I/Os per second for each virtual volume, by its `volume` label |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Write I/Os per second for each virtual volume, by its `volume` label |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per second read from each virtual volume, by its `volume` label |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per second written to each virtual volume, by its `volume` label |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Space used by each virtual volume across user, snapshot and admin space, by its `volume` label |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | Provisioned size of each volume, by its `volume` label |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Compressed physical space consumed by each volume and its snapshots, by its `volume` label |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Compressed space consumed by snapshots for each volume, by its `volume` label |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Effective data reduction ratio for each volume, by its `volume` label |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 5-minute average read latency for each volume, in microseconds, by its `volume` label |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 5-minute average write latency for each volume, in microseconds, by its `volume` label |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 5-minute average read IOPS for each volume, by its `volume` label |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 5-minute average write IOPS for each volume, by its `volume` label |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 5-minute average read bandwidth for each volume, in bytes per second, by its `volume` label |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 5-minute average write bandwidth for each volume, in bytes per second, by its `volume` label |
 
 ### Hosts
 
@@ -491,6 +589,8 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `purefa_host_performance_latency_usec`    | `dimension=usec_per_write_op` | FlashArray | `µs`    | Average write latency each host sees                                                                                                           |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec`     | FlashArray | `ops/s` | Read operations per second of each host                                                                                                        |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec`    | FlashArray | `ops/s` | Write operations per second of each host                                                                                                       |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Number of active Fibre Channel and iSCSI initiator paths logged in for each host, by its `host` label |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | Number of Fibre Channel or iSCSI initiators registered in each initiator group, by its `host` label |
 
 ### Replication
 
@@ -511,6 +611,8 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | How far each asynchronous SRDF group's remote copy is behind, in seconds, by its srdf_group label. A failover now would lose the writes of that long |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Bytes per second each SRDF group sends to its remote array, by its srdf_group label |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Average time a replicated write takes to reach the remote array for each SRDF group, in microseconds, by its srdf_group label |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | One series per Remote Copy group whose state is stopped, failsafe or logging, or whose sync status is not synced or stale (value 1), by its `rcg` label |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | One series per replication partner that is unreachable, paused or reporting a sync error (value 1), by its `partner` label |
 
 ### Hardware
 
@@ -580,6 +682,21 @@ The agent sends everything the array exports, and a probe everything it reads of
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | Each temperature sensor's reading on each node; the maximum per node is its hottest sensor |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | Each fan's speed on each node; the minimum finds a fan slowing down |
 | `powerscale_interface_status` | — | PowerScale | — | Each node port's state: 1 is up, 2 is down, 7 is down below the port (no link); `admin_status` is 1 for a port meant to be up |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | One series per controller node that is offline, degraded or failed (value 1), by its `component` label |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | CPU busy utilization for each controller node, in percent, by its `component` label |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | One series per physical drive whose state is degraded or failed (value 1), by its `component` label |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Temperature reported for each physical drive, in degrees Celsius, by its `component` label |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | One series per configured host, disk or Remote Copy port whose link state is not ready (value 1), by its `component` label (free ports ignored) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Busy utilization for each controller port, in percent, by its `component` label |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Total I/O operations per second through each controller port, by its `component` label |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per second read through each controller port, by its `component` label |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per second written through each controller port, by its `component` label |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | One series per controller whose state, power, fan, thermal or NVDIMM battery status is degraded or failed (value 1), by its `component` label |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Highest temperature sensor reading on each controller, in degrees Celsius, by its `component` label |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | One series per physical SSD or HDD whose state or RAID status is failed, faulty or degraded (value 1), by its `component` label |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Temperature reported for each physical drive, in degrees Celsius, by its `component` label |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | One series per drive shelf whose enclosure, power, fan or temperature status is degraded or failed (value 1), by its `component` label |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | One series per configured Ethernet interface or Fibre Channel port whose link is down (value 1), by its `component` label (unconfigured ports ignored) |
 
 ### File Systems
 

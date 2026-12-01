@@ -25,7 +25,7 @@ import {
   getVMwareNativeInstallCommand,
   getVMwareNativeUpgradeCommand,
 } from "../../../FeatureSet/Dashboard/src/Pages/VMware/Utils/DocumentationMarkdown";
-import { VMWARE_AGENT_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import { VMWARE_AGENT_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import { parseSystemdEnvironmentFile } from "Common/Tests/App/Dashboard/SystemdEnvironmentFile";
 import { detailsBody, tabPanel } from "./DocsPageShape";
 import { describe, expect, it } from "@jest/globals";
@@ -896,7 +896,7 @@ describe("VMware docs", (): void => {
           /image: otel\/opentelemetry-collector-contrib:(\d+\.\d+\.\d+)/,
         ) as RegExpMatchArray
       )[1] as string;
-      expect(pin).toBe(VMWARE_AGENT_VERSION);
+      expect(pin).toBe(VMWARE_AGENT_COLLECTOR_VERSION);
 
       // The install, and the upgrade again: both download the pin.
       const markdown: string = readPage(TELEMETRY_PAGE);

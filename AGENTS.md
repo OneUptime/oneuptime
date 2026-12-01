@@ -6,6 +6,7 @@
 ## Writing code
 
 - Put every import at the top of the file. Don't worry about circular dependencies.
+- Always use worktrees.
 
 ### Keep OneUptime simple to use
 
@@ -20,7 +21,7 @@ Before you change a database model or write a migration, read the migration guid
 
 ## After you make a change
 
-- Lint only the files you changed, by passing their paths to `npx eslint --fix` from the repository root. Never run `npm run lint`, `npm run fix-lint` or `npm run fix`: they lint the whole project.
+- Lint only the files you changed with `npm run fix-lint:changed` from the repository root (it lints and fixes every file that differs from `origin/main`, one ESLint process per TypeScript project; for specific paths, run `node Scripts/Lint/LintByProject.js --fix -- <paths>`). Never run `npm run lint`, `npm run fix-lint` or `npm run fix`: they lint the whole project.
 - Run `npm run compile` in every package you changed.
 - Commit often, in small commits of logically related changes with messages that say why: they make a bug easier to trace and cost less when a session is interrupted.
 

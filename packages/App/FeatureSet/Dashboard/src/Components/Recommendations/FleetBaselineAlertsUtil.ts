@@ -1,5 +1,6 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Dictionary from "Common/Types/Dictionary";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import { MonitorRecommendationCreatePlanItem } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import MonitorRecommendationSeverityMapper from "Common/Types/Monitor/Recommendation/MonitorRecommendationSeverityMapper";
@@ -26,6 +27,10 @@ import {
   loadMonitorRecommendationProjectSetup,
 } from "./MonitorRecommendationProjectSetup";
 import { notifyRecommendationsChanged } from "./RecommendationsChanged";
+import {
+  MONITOR_CONSENT_ERROR,
+  isMonitorBatchConsentRequired,
+} from "../Billing/PayAsYouGo";
 
 /*
  * Pure and orchestration helpers backing 1-click fleet-scoped baseline alerts
@@ -200,6 +205,7 @@ export async function enableMissingFleetBaselineAlerts(data: {
   onCallPolicyIds?: Array<ObjectID> | undefined;
   notificationSettings?: MonitorRecommendationNotificationSettings | undefined;
   selectedRecommendationIds?: Array<string> | undefined;
+  hasAcknowledgedBilling?: boolean | undefined;
   translator: Translator;
   onProgress?:
     | ((progress: MonitorRecommendationCreateProgress) => void)
@@ -270,6 +276,17 @@ export async function enableMissingFleetBaselineAlerts(data: {
       failedCount: 0,
       isComplete: true,
     };
+  }
+
+  if (
+    !data.hasAcknowledgedBilling &&
+    isMonitorBatchConsentRequired(
+      plan.map((item: MonitorRecommendationCreatePlanItem): MonitorType => {
+        return item.monitor.monitorType as MonitorType;
+      }),
+    )
+  ) {
+    throw new Error(MONITOR_CONSENT_ERROR);
   }
 
   const finalProgress: MonitorRecommendationCreateProgress =

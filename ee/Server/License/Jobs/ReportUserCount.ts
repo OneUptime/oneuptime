@@ -21,6 +21,8 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import EnterpriseLicenseSyncUtil, {
   EnterpriseLicenseSyncResult,
 } from "../EnterpriseLicenseSync";
@@ -31,6 +33,24 @@ import LicenseStore from "../LicenseStore";
 
 export const REPORT_USER_COUNT_JOB_NAME: string =
   "EnterpriseLicense:ReportUserCount";
+
+function recordLicenseSyncMetric(
+  outcome: "error" | "downgrade_refused" | "empty" | "success",
+): void {
+  if (
+    typeof Telemetry.isMetricsEnabled !== "function" ||
+    !Telemetry.isMetricsEnabled() ||
+    typeof AppMetrics.getLicenseSyncCounter !== "function"
+  ) {
+    return;
+  }
+
+  try {
+    AppMetrics.getLicenseSyncCounter().add(1, { outcome });
+  } catch {
+    // Ignore metrics errors.
+  }
+}
 
 type GetUserEmailHashesFunction = () => Promise<Array<string>>;
 
@@ -185,8 +205,9 @@ export const reportUserCount: () => Promise<void> =
     const userEmailHashes: Array<string> = await getUserEmailHashes();
     const masterAdminEmails: Array<string> = await getMasterAdminEmails();
 
-    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-      await API.post<JSONObject>({
+    let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+    try {
+      response = await API.post<JSONObject>({
         url: EnterpriseLicenseUserCountReportUrl,
         data: {
           licenseKey: licenseKey,
@@ -212,6 +233,10 @@ export const reportUserCount: () => Promise<void> =
           sameServerRedirectsOnly: true,
         },
       });
+    } catch (err) {
+      recordLicenseSyncMetric("error");
+      throw err;
+    }
 
     if (!response.isSuccess()) {
       const message: string =
@@ -219,6 +244,7 @@ export const reportUserCount: () => Promise<void> =
           ? response.message || "Unknown error"
           : "Unknown error";
 
+      recordLicenseSyncMetric("error");
       logger.error(
         `EnterpriseLicense:ReportUserCount: Failed to report user count to ${EnterpriseLicenseUserCountReportUrl.toString()}: ${message}`,
       );
@@ -272,6 +298,9 @@ export const reportUserCount: () => Promise<void> =
     }
 
     if (Object.keys(guarded.update).length === 0) {
+      recordLicenseSyncMetric(
+        guarded.downgrade ? "downgrade_refused" : "empty",
+      );
       logger.error(
         "EnterpriseLicense:ReportUserCount: The license server returned nothing this build could store. Keeping the previously stored license state.",
       );
@@ -289,6 +318,10 @@ export const reportUserCount: () => Promise<void> =
 
     // This process sees the new license at once; other processes within the cache TTL.
     await licenseProvider.refresh();
+
+    recordLicenseSyncMetric(
+      guarded.downgrade ? "downgrade_refused" : "success",
+    );
 
     const aggregatedUserCount: number | null | undefined = guarded.update
       .enterpriseLicenseCurrentUserCount as number | null | undefined;

@@ -5,6 +5,7 @@ import MonitorCustomField from "../../../Models/DatabaseModels/MonitorCustomFiel
 import OnCallDutyPolicyCustomField from "../../../Models/DatabaseModels/OnCallDutyPolicyCustomField";
 import ScheduledMaintenanceCustomField from "../../../Models/DatabaseModels/ScheduledMaintenanceCustomField";
 import SecurityCaseCustomField from "../../../Models/DatabaseModels/SecurityCaseCustomField";
+import ServiceCustomField from "../../../Models/DatabaseModels/ServiceCustomField";
 import StatusPageCustomField from "../../../Models/DatabaseModels/StatusPageCustomField";
 import TeamCustomField from "../../../Models/DatabaseModels/TeamCustomField";
 import TeamMemberCustomField from "../../../Models/DatabaseModels/TeamMemberCustomField";
@@ -13,6 +14,7 @@ import { MigrationName1779790539196 } from "../../../Server/Infrastructure/Postg
 import { AddInventoryItemArchiveAndCustomFields1786900000000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1786900000000-AddInventoryItemArchiveAndCustomFields";
 import { WidenCustomFieldDropdownOptions1791500000000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1791500000000-WidenCustomFieldDropdownOptions";
 import { AddSecurityCaseCustomFieldsNoteTemplatesAndNumbering1808871270000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1808871270000-AddSecurityCaseCustomFieldsNoteTemplatesAndNumbering";
+import { AddServiceCatalogMetadataAndCustomFields1809188140000 } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188140000-AddServiceCatalogMetadataAndCustomFields";
 import SchemaMigrations from "../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import DatabaseModels from "../../../Models/DatabaseModels/Index";
 import ColumnType from "../../../Types/Database/ColumnType";
@@ -100,6 +102,11 @@ const CREATED_WIDE_MODELS: Array<CreatedWideModel> = [
     modelClass: SecurityCaseCustomField,
     createdBy:
       AddSecurityCaseCustomFieldsNoteTemplatesAndNumbering1808871270000,
+  },
+  {
+    tableName: "ServiceCustomField",
+    modelClass: ServiceCustomField,
+    createdBy: AddServiceCatalogMetadataAndCustomFields1809188140000,
   },
 ];
 

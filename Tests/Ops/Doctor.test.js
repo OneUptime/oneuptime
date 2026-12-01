@@ -395,6 +395,27 @@ describe("config.env", () => {
     expect(findings[0].message).toContain("HOST in config.env is empty");
   });
 
+  test.each(["yes", "1", "on", "TRUE", "True"])(
+    "PROVISION_SSL=%s warns that OneUptime reads it as false (#10207)",
+    (value) => {
+      const findings = configFindings(
+        settingsOf([
+          "HOST=oneuptime.example.com",
+          "HTTP_PROTOCOL=https",
+          `PROVISION_SSL=${value}`,
+        ]),
+        {},
+      );
+
+      expect(findings).toEqual([
+        finding(
+          "warn",
+          `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
+        ),
+      ]);
+    },
+  );
+
   test("PROVISION_SSL with an IP address, and without HTTP_PROTOCOL=https, are each named", () => {
     const messages = configFindings(
       settingsOf([
@@ -1446,6 +1467,9 @@ describe("the certificate, when PROVISION_SSL is on", () => {
 
       expect(result.certificates).toEqual([]);
       expect(result.output).not.toContain("does not answer over HTTPS");
+      expect(result.output).toContain(
+        `PROVISION_SSL in config.env is ${value}, which OneUptime reads as false`,
+      );
       expect(result.code).toBe(0);
     },
   );

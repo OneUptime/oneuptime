@@ -32,9 +32,9 @@ const DECORATOR_READ: RegExp = /\.ownedThrough\b/g;
  */
 const ALLOWED: Record<string, { count: number; reason: string }> = {
   "Types/Database/Permissions/OwnedScopePermission.ts": {
-    count: 2,
+    count: 1,
     reason:
-      "getOwnedThrough itself reads the decorator, and hasOwners - the gate of isLimitedToOwnedRecords and of the columns kept to owners - reads it beside the owner table write it asks about separately (owners are read through their resource).",
+      "getModelOwnershipShape caches the decorator once for getOwnedThrough and hasOwners (owners are read through their resource).",
   },
   "Types/Database/Permissions/ReadPermission.ts": {
     count: 1,

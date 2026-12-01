@@ -50,7 +50,7 @@ const ServiceSettings: FunctionComponent<
             column: "telemetryServiceName",
             title: "Service Name (service.name)",
             description:
-              "Matches OpenTelemetry service.name. Leave blank without telemetry. Changing this makes telemetry with the old name create a new service.",
+              "Matches OpenTelemetry service.name. Leave blank without telemetry. If changed, telemetry that still reports the old name creates a new service.",
             placeholder: "checkout-api",
             required: false,
           },
@@ -118,19 +118,30 @@ const ServiceSettings: FunctionComponent<
         }}
       />
       <CardModelDetail<Service>
-        name="Service Catalog"
+        name="Operational Metadata"
         cardProps={{
-          title: "Service Catalog",
+          title: "Operational Metadata",
           description:
             "Operational metadata for this service: criticality tier, lifecycle stage, default on-call policy, repository and runbook links.",
         }}
         isEditable={true}
-        editButtonText="Edit Catalog Details"
+        editButtonText="Edit Operational Metadata"
+        formSteps={[
+          {
+            title: "Classification",
+            id: "classification",
+          },
+          {
+            title: "Links",
+            id: "links",
+          },
+        ]}
         formFields={[
           {
             field: {
               serviceTier: true,
             },
+            stepId: "classification",
             title: "Service Tier",
             description: "Business criticality tier of this service.",
             fieldType: FormFieldSchemaType.Dropdown,
@@ -143,6 +154,7 @@ const ServiceSettings: FunctionComponent<
             field: {
               lifecycle: true,
             },
+            stepId: "classification",
             title: "Lifecycle",
             description: "Current operational stage of this service.",
             fieldType: FormFieldSchemaType.Dropdown,
@@ -155,6 +167,7 @@ const ServiceSettings: FunctionComponent<
             field: {
               defaultOnCallDutyPolicy: true,
             },
+            stepId: "classification",
             title: "Default On-Call Policy",
             description:
               "On-call policy primarily responsible for this service.",
@@ -171,6 +184,7 @@ const ServiceSettings: FunctionComponent<
             field: {
               repositoryUrl: true,
             },
+            stepId: "links",
             title: "Repository URL",
             description: "Link to this service's source code repository.",
             fieldType: FormFieldSchemaType.URL,
@@ -181,6 +195,7 @@ const ServiceSettings: FunctionComponent<
             field: {
               runbookUrl: true,
             },
+            stepId: "links",
             title: "Primary Runbook URL",
             description: "Link to this service's operational runbook.",
             fieldType: FormFieldSchemaType.URL,

@@ -279,3 +279,117 @@ describe("it fails open: whenever Valkey cannot answer, every invitation is emai
     ).resolves.toBeUndefined();
   });
 });
+
+describe("private status page invitation email window (#10259)", () => {
+  const PAGE_A: ObjectID = new ObjectID("10259aaa-0000-4000-8000-000000000001");
+  const PAGE_B: ObjectID = new ObjectID("10259aaa-0000-4000-8000-000000000002");
+  const ADDRESS: string = "reader@example.com";
+
+  test("claims once per hour per status page and canonicalized address, and never stores raw email in Redis keys", async () => {
+    const first: InvitationEmailWindowClaim =
+      await InvitationEmailWindow.claimForStatusPage({
+        statusPageId: PAGE_A,
+        email: ADDRESS,
+      });
+    expect(first.isClaimed).toBe(true);
+
+    // Same address in different case or with +tag hits the same window.
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_A,
+          email: "Reader+tag@Example.COM",
+        })
+      ).isClaimed,
+    ).toBe(false);
+
+    // Another status page has its own window.
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_B,
+          email: ADDRESS,
+        })
+      ).isClaimed,
+    ).toBe(true);
+
+    // Redis keys never carry raw email addresses.
+    for (const key of redis.keys()) {
+      expect(key).not.toContain("@");
+      expect(key).not.toContain("reader");
+    }
+
+    // After an hour, the window expires and the next invite claims again.
+    now += HOUR_IN_MS;
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_A,
+          email: ADDRESS,
+        })
+      ).isClaimed,
+    ).toBe(true);
+  });
+
+  test("endForStatusPage closes the window early and renewForStatusPage extends it", async () => {
+    await InvitationEmailWindow.claimForStatusPage({
+      statusPageId: PAGE_A,
+      email: ADDRESS,
+    });
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_A,
+          email: ADDRESS,
+        })
+      ).isClaimed,
+    ).toBe(false);
+
+    await InvitationEmailWindow.endForStatusPage({
+      statusPageId: PAGE_A,
+      email: ADDRESS,
+    });
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_A,
+          email: ADDRESS,
+        })
+      ).isClaimed,
+    ).toBe(true);
+
+    now += HOUR_IN_MS - 1000;
+    await InvitationEmailWindow.renewForStatusPage({
+      statusPageId: PAGE_A,
+      email: ADDRESS,
+    });
+    now += 2000;
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_A,
+          email: ADDRESS,
+        })
+      ).isClaimed,
+    ).toBe(false);
+  });
+
+  test("release closes a claimed status page window when nothing was sent", async () => {
+    const claimResult: InvitationEmailWindowClaim =
+      await InvitationEmailWindow.claimForStatusPage({
+        statusPageId: PAGE_A,
+        email: ADDRESS,
+      });
+
+    await claimResult.release();
+
+    expect(
+      (
+        await InvitationEmailWindow.claimForStatusPage({
+          statusPageId: PAGE_A,
+          email: ADDRESS,
+        })
+      ).isClaimed,
+    ).toBe(true);
+  });
+});

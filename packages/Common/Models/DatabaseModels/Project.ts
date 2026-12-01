@@ -75,6 +75,17 @@ const TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
   update: [],
 };
 
+/*
+ * Signal shares set by a project's own Owners and Admins to split the
+ * project's total (or admin-set) daily budget by signal (issue #11838).
+ * Never exceeds the project's total or admin per-signal budget.
+ */
+const PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
+  create: [],
+  read: TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS.read,
+  update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+};
+
 @EnableDocumentation({
   isMasterAdminApiDocs: true,
 })
@@ -3985,6 +3996,49 @@ export default class Project extends TenantModel {
   public startIncidentsDeclaredByHandAcknowledged?: boolean = undefined;
 
   /*
+   * Whether an open incident someone declares by hand must pick at least one
+   * on-call policy (Incidents -> Settings -> Fields & Workflow -> On-Call
+   * Policy, issue #11488; Common/Types/Incident/IncidentOnCallPolicyRequirement).
+   * Off for every project, existing and new, so nothing blocks existing flows
+   * until an owner or admin turns it on. Turning it on needs at least one
+   * active (unarchived) on-call policy in the project. On, an incident
+   * declared in the dashboard, Slack or Microsoft Teams that starts open
+   * (pages on-call) must select at least one on-call policy (or use a
+   * template that sets one); recording an already acknowledged or resolved
+   * incident leaves it optional, and incidents created by monitors, rules,
+   * the API and workflows are not affected.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require On-Call Policy When Declaring Incident",
+    description:
+      "Whether anyone declaring an open incident in the dashboard, Slack or Microsoft Teams must select at least one on-call policy. When enabled, open incidents declared by hand are refused unless at least one on-call policy is picked (or set by the template). Incidents that start acknowledged or resolved, and incidents created by monitors, rules, the API and workflows, are not affected. Off by default. Turning it on needs at least one active on-call policy.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireOnCallPolicyWhenDeclaringIncident?: boolean = undefined;
+
+  /*
    * The layout every network topology map in the project opens on (issue
    * #5378): one of the ids in Types/NetworkDevice/NetworkTopologyLayout. A
    * Project Owner or Admin sets it from the map itself (Map options ->
@@ -6173,6 +6227,43 @@ export default class Project extends TenantModel {
   public defaultTelemetryRetentionInDays?: number = undefined;
 
   /*
+   * Per-project exception to the server-wide Maximum Telemetry Retention
+   * (GlobalConfig.maxTelemetryRetentionInDays, issue #11838). Set only by
+   * master admins (Admin Dashboard > Projects > a project). Empty inherits
+   * the server-wide maximum; 0 lifts it for this project; a positive integer
+   * sets this project's own maximum in days.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Maximum Telemetry Retention (Days)",
+    description:
+      "Set by the instance admin. The longest this project may keep telemetry (logs, traces, metrics, profiles and security events), in days. Empty: the server-wide maximum. 0: no limit for this project.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxTelemetryRetentionInDays?: number = undefined;
+
+  /*
    * Whether the project's telemetry usage is published as metrics of its
    * own (issue #6355): oneuptime.telemetry.usage.bytes, every 5 minutes,
    * per signal and per service or resource, counted as the telemetry
@@ -6586,15 +6677,47 @@ export default class Project extends TenantModel {
   public disableDashboardRecording?: boolean = undefined;
 
   /*
-   * Telemetry ingestion budgets for this project, per signal
-   * (TelemetryIngestionBudget): set by the master admin only (Admin
-   * Dashboard > Projects > the project > Ingestion Budgets), so `create` and
-   * `update` are empty - the project's own admins can see the budget they
-   * are held to but cannot raise it. Empty is the instance default
-   * (GlobalConfig), 0 is no limit for this project. Read by the ingest path
-   * through TelemetryIngestionBudgetSettings' one-minute cache, which
-   * ProjectService clears on this server when one changes.
+   * Telemetry ingestion budgets for this project, across all signals combined
+   * (total) and per signal (TelemetryIngestionBudget): set by the master
+   * admin only (Admin Dashboard > Projects > the project > Ingestion
+   * Budgets), so `create` and `update` are empty - the project's own admins
+   * can see the budget they are held to but cannot raise it. Empty is the
+   * instance default (GlobalConfig), 0 is no limit for this project. Read by
+   * the ingest path through TelemetryIngestionBudgetSettings' one-minute
+   * cache, which ProjectService clears on this server when one changes.
    */
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most telemetry across all signals combined this project may send in a budget day, in GB, counted decompressed as it arrives; once used up telemetry is refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send telemetry across all signals combined, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalIngestionRateLimitInMBPerSecond?: number = undefined;
+
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
   @TableColumn({
     required: false,
@@ -6756,6 +6879,94 @@ export default class Project extends TenantModel {
   public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
 
   /*
+   * Per-signal daily budget shares set by Project Owners and Project Admins
+   * on Project Settings > Telemetry & APM > Usage (issue #11838): subdivides
+   * the project's total (and any admin per-signal) daily budget so one noisy
+   * signal cannot consume the rest. Never exceeds the project's effective
+   * ceiling; held to it if the instance admin lowers the ceiling later.
+   * Leave empty for no signal limit of the project's own.
+   */
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Logs Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most logs this project may send in a budget day, in GB, within the project's total and admin-set logs budgets. Leave empty for no limit of its own.",
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectLogsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Traces Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most traces this project may send in a budget day, in GB, within the project's total and admin-set traces budgets. Leave empty for no limit of its own.",
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectTracesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Metrics Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most metrics this project may send in a budget day, in GB, within the project's total and admin-set metrics budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectMetricsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Profiles Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most profiles this project may send in a budget day, in GB, within the project's total and admin-set profiles budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectProfilesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Security Events Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Admins. The most security events this project may send in a budget day, in GB, within the project's total and admin-set security events budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectSecurityEventsDailyIngestionBudgetInGB?: number = undefined;
+
+  /*
    * What the project came to do (issue #6803): the goals its owner ticked
    * when Home asked "What do you want to do first?", as ProjectGoal values
    * (Types/WelcomeChecklist/ProjectGoal). Null: never answered. Empty: the
@@ -6867,6 +7078,36 @@ export default class Project extends TenantModel {
     unique: false,
   })
   public productSettings?: JSONObject = undefined;
+
+  /*
+   * Guided member onboarding configuration (issue #11797,
+   * Types/MemberOnboarding/MemberOnboarding): whether newly joined members are
+   * taken straight to guided onboarding on first entry, whether each step
+   * (phone, chat workspace, test page, custom team instructions) is required,
+   * optional or off, and the project's custom onboarding instructions.
+   *
+   * Internal: read and written through MemberOnboardingAPI, which enforces
+   * project permissions and validates markdown & link schemes.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.JSON,
+    title: "Member Onboarding Config",
+    description:
+      "Project settings for guided member onboarding: step requirements, automatic open on join, and custom team instructions. Managed through MemberOnboardingAPI.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public memberOnboardingConfig?: JSONObject = undefined;
 
   /*
    * KEPT FOR THE RELEASE BEFORE, AND READ BY NOTHING HERE.

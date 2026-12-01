@@ -20,7 +20,11 @@ import TelemetryIngestionBudgetCounter, {
   TelemetryIngestionBudgetNoticeKind,
 } from "../../../../Server/Utils/Telemetry/TelemetryIngestionBudgetCounter";
 import ObjectID from "../../../../Types/ObjectID";
-import { TelemetryIngestionBudgetScope } from "../../../../Types/Telemetry/TelemetryIngestionBudget";
+import {
+  TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
+  TelemetryIngestionBudgetScope,
+} from "../../../../Types/Telemetry/TelemetryIngestionBudget";
+import TelemetryIngestAttributionCounter from "../../../../Server/Utils/Telemetry/TelemetryIngestAttributionCounter";
 
 /*
  * The ingestion budget counters against a REAL Valkey: the one Lua script
@@ -955,5 +959,137 @@ describe("notices, reads and failures", () => {
         signalSlug: "logs",
       }),
     ).toBe("telemetry:budget:rate:project:p:logs");
+  });
+});
+
+describe("combined project total budget + per-signal share in one atomic Lua round trip (issue #11838)", () => {
+  test("charges total and signal together, refuses other signals once total exhausts, and isolates signal share exhaustion", async () => {
+    const projectId: string = ObjectID.generate().toString();
+    writtenPatterns.push(`*${projectId}*`);
+
+    const totalScope: TelemetryIngestionBudgetCounterScope = {
+      scope: TelemetryIngestionBudgetScope.Project,
+      scopeId: projectId,
+      signalSlug: TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
+      dailyBudgetBytes: 1000,
+      warningBytes: 800,
+      rateLimitBytesPerSecond: null,
+    };
+    const logsShareScope: TelemetryIngestionBudgetCounterScope = {
+      scope: TelemetryIngestionBudgetScope.Project,
+      scopeId: projectId,
+      dailyBudgetBytes: 600,
+      warningBytes: 480,
+      rateLimitBytesPerSecond: null,
+    };
+
+    // 1. Logs sends 600 bytes -> admitted; logs share now exhausted, total at 600/1000.
+    const logsFirst: TelemetryIngestionBudgetCounterDecision = await consume({
+      projectId: projectId,
+      signalSlug: "logs",
+      bytes: 600,
+      scopes: [totalScope, logsShareScope],
+    });
+    expect(logsFirst.outcome).toBe(
+      TelemetryIngestionBudgetCounterOutcome.Admitted,
+    );
+
+    // 2. Logs sends 100 more bytes -> refused on scope index 1 (logs share), total untouched at 600!
+    const logsSecond: TelemetryIngestionBudgetCounterDecision = await consume({
+      projectId: projectId,
+      signalSlug: "logs",
+      bytes: 100,
+      scopes: [totalScope, logsShareScope],
+    });
+    expect(logsSecond.outcome).toBe(
+      TelemetryIngestionBudgetCounterOutcome.DailyBudgetExhausted,
+    );
+    expect(logsSecond.scopeIndex).toBe(1);
+    expect(
+      (await readDay(totalScope, TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG))
+        .usedBytes,
+    ).toBe(600);
+
+    // 3. Traces (no signal share, only totalScope) sends 400 bytes -> admitted, total now 1000/1000!
+    const tracesFirst: TelemetryIngestionBudgetCounterDecision = await consume({
+      projectId: projectId,
+      signalSlug: "traces",
+      bytes: 400,
+      scopes: [totalScope],
+    });
+    expect(tracesFirst.outcome).toBe(
+      TelemetryIngestionBudgetCounterOutcome.Admitted,
+    );
+
+    // 4. Metrics sends 10 bytes -> refused on scope index 0 (total budget exhausted)!
+    const metricsRefused: TelemetryIngestionBudgetCounterDecision =
+      await consume({
+        projectId: projectId,
+        signalSlug: "metrics",
+        bytes: 10,
+        scopes: [totalScope],
+      });
+    expect(metricsRefused.outcome).toBe(
+      TelemetryIngestionBudgetCounterOutcome.DailyBudgetExhausted,
+    );
+    expect(metricsRefused.scopeIndex).toBe(0);
+
+    // 5. Reconciling compressed delta updates BOTH total and logs counters atomically.
+    await TelemetryIngestionBudgetCounter.reconcile({
+      signalSlug: "logs",
+      dayId: DAY_ID,
+      deltaBytes: 50,
+      nowMs: NOW,
+      scopes: [totalScope, logsShareScope],
+    });
+    expect(
+      (await readDay(totalScope, TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG))
+        .usedBytes,
+    ).toBe(1050);
+    expect((await readDay(logsShareScope, "logs")).usedBytes).toBe(650);
+
+    // 6. Team/label drop refunds BOTH total and logs counters!
+    const teamId: string = ObjectID.generate().toString();
+    writtenPatterns.push(`*${teamId}*`);
+    await TelemetryIngestAttributionCounter.settle({
+      projectId: projectId,
+      signalSlug: "logs",
+      dayId: DAY_ID,
+      dayTtlSeconds: TTL_SECONDS,
+      nowMs: NOW,
+      scopes: [
+        {
+          scope: TelemetryIngestionBudgetScope.Team,
+          scopeId: teamId,
+          admittedBytes: 0,
+          droppedBytes: 150,
+          droppedRequests: 1,
+          dailyBudgetBytes: 100,
+          warningBytes: 80,
+        },
+      ],
+      refund: {
+        bytes: 150,
+        scopes: [
+          {
+            scope: TelemetryIngestionBudgetScope.Project,
+            scopeId: projectId,
+            signalSlug: TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
+          },
+          {
+            scope: TelemetryIngestionBudgetScope.Project,
+            scopeId: projectId,
+          },
+        ],
+      },
+      usage: [],
+    });
+
+    // 150 bytes refunded from both total (1050 -> 900) and logs (650 -> 500).
+    expect(
+      (await readDay(totalScope, TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG))
+        .usedBytes,
+    ).toBe(900);
+    expect((await readDay(logsShareScope, "logs")).usedBytes).toBe(500);
   });
 });

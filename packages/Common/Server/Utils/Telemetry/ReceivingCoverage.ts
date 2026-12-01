@@ -1,6 +1,9 @@
 import InstanceReceivingPeriodService, {
   ReceivingLedgerRead,
 } from "../../Services/InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService, {
+  IngestLossPeriod,
+} from "../../Services/InstanceIngestLossPeriodService";
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
 import TelemetryIngestBacklog from "./TelemetryIngestBacklog";
 import logger from "../Logger";
@@ -17,13 +20,19 @@ import ReceivingGapsUtil, {
  * What every verdict that rests on silence asks before it holds silence
  * against a resource: when was OneUptime itself not receiving (issue #2825)?
  *
- * Two sources:
+ * Three sources:
  *
  *   - The instance's receiving ledger (InstanceReceivingPeriod), written by
  *     every process that takes ingress traffic: restarts, upgrades and
  *     unreachable datastores, each followed by a short reconnect grace.
- *   - The Telemetry queue, live: while it is more than a minute behind, the
- *     data of the time since its oldest waiting job may not be readable yet.
+ *   - The ingest-loss ledger (InstanceIngestLossPeriod, written by
+ *     TelemetryIngestLoss): stretches of time whose data OneUptime accepted
+ *     and then could not store. Read as time it was not receiving - it could
+ *     not store data, NotReceiving says - so a lost batch never reads as a
+ *     resource gone silent (2026-11-27).
+ *   - The ingest queues, live: while they are more than a minute behind, the
+ *     data of the time since their oldest unstored batch may not be
+ *     readable yet (TelemetryIngestBacklog).
  *
  * And four questions the verdicts ask of them:
  *
@@ -329,18 +338,29 @@ export default class ReceivingCoverage {
         return ReceivingGapsUtil.clip(cached.gaps, data.startsAt, data.endsAt);
       }
 
-      const read: ReceivingLedgerRead =
-        await InstanceReceivingPeriodService.readLedger({
+      const [read, lossPeriods]: [
+        ReceivingLedgerRead,
+        Array<IngestLossPeriod>,
+      ] = await Promise.all([
+        InstanceReceivingPeriodService.readLedger({
           startsAt: data.startsAt,
           endsAt: data.endsAt,
-        });
+        }),
+        this.readLossPeriods({
+          startsAt: data.startsAt,
+          endsAt: data.endsAt,
+        }),
+      ]);
 
       return ReceivingGapsUtil.clip(
-        ReceivingGapsUtil.gapsFromPeriods({
-          periods: read.periods,
-          latestReceivingAt: read.latestReceivingAt,
-          now: read.now,
-        }),
+        this.withLossGaps(
+          ReceivingGapsUtil.gapsFromPeriods({
+            periods: read.periods,
+            latestReceivingAt: read.latestReceivingAt,
+            now: read.now,
+          }),
+          lossPeriods,
+        ),
         data.startsAt,
         data.endsAt,
       );
@@ -368,20 +388,31 @@ export default class ReceivingCoverage {
         const horizonStartMs: number =
           nowMs - RECEIVING_LEDGER_CACHE_HORIZON_MS;
 
-        const read: ReceivingLedgerRead =
-          await InstanceReceivingPeriodService.readLedger({
+        const [read, lossPeriods]: [
+          ReceivingLedgerRead,
+          Array<IngestLossPeriod>,
+        ] = await Promise.all([
+          InstanceReceivingPeriodService.readLedger({
             startsAt: new Date(horizonStartMs),
             endsAt: now,
-          });
+          }),
+          this.readLossPeriods({
+            startsAt: new Date(horizonStartMs),
+            endsAt: now,
+          }),
+        ]);
 
         const fresh: CachedLedgerGaps = {
           readAtMs: nowMs,
           horizonStartMs,
-          gaps: ReceivingGapsUtil.gapsFromPeriods({
-            periods: read.periods,
-            latestReceivingAt: read.latestReceivingAt,
-            now: read.now,
-          }),
+          gaps: this.withLossGaps(
+            ReceivingGapsUtil.gapsFromPeriods({
+              periods: read.periods,
+              latestReceivingAt: read.latestReceivingAt,
+              now: read.now,
+            }),
+            lossPeriods,
+          ),
         };
 
         this.ledgerCache = fresh;
@@ -392,6 +423,48 @@ export default class ReceivingCoverage {
     }
 
     return await this.ledgerRead;
+  }
+
+  /*
+   * The ingest-loss ledger's stretches in [startsAt, endsAt]. Never throws:
+   * a ledger that cannot be read (its table not migrated yet, during an
+   * upgrade) adds no gap, as before it existed.
+   */
+  private static async readLossPeriods(data: {
+    startsAt: Date;
+    endsAt: Date;
+  }): Promise<Array<IngestLossPeriod>> {
+    try {
+      return await InstanceIngestLossPeriodService.readLossPeriods(data);
+    } catch (err) {
+      this.logError("Could not read when this instance lost telemetry", err);
+      return [];
+    }
+  }
+
+  /*
+   * The receiving ledger's gaps with the ingest-loss ledger's stretches
+   * added, as time OneUptime was not receiving: it could not store the data
+   * it received then.
+   */
+  public static withLossGaps(
+    gaps: Array<ReceivingGap>,
+    lossPeriods: Array<IngestLossPeriod>,
+  ): Array<ReceivingGap> {
+    if (lossPeriods.length === 0) {
+      return gaps;
+    }
+
+    return ReceivingGapsUtil.normalize([
+      ...gaps,
+      ...lossPeriods.map((period: IngestLossPeriod): ReceivingGap => {
+        return {
+          startsAt: period.startedAt,
+          endsAt: period.lastLostAt,
+          reason: ReceivingGapReason.NotReceiving,
+        };
+      }),
+    ]);
   }
 
   private static async getBacklogGap(now: Date): Promise<ReceivingGap | null> {
@@ -431,7 +504,7 @@ export default class ReceivingCoverage {
 
         try {
           oldestWaitingSince =
-            await TelemetryIngestBacklog.getOldestWaitingSince();
+            await TelemetryIngestBacklog.getOldestWaitingSince(now);
         } catch (err) {
           this.logError("Could not read how far behind ingest is", err);
         }

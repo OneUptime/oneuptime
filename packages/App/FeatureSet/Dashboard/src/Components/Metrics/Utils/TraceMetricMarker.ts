@@ -1,6 +1,10 @@
 import OneUptimeDate from "Common/Types/Date";
 import Route from "Common/Types/API/Route";
 import ChartTimeReferenceLineProps from "Common/UI/Components/Charts/Types/TimeReferenceLineProps";
+import {
+  Translator,
+  getGlobalTranslator,
+} from "Common/UI/Utils/TranslateTemplate";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 
@@ -48,8 +52,10 @@ export function parseTraceMarkerFromQuery(
 
 export function buildTraceTimeReferenceLine(data: {
   marker: TraceMarkerContext;
+  translator?: Translator | undefined;
   onOpenTrace?: ((route: Route) => void) | undefined;
 }): ChartTimeReferenceLineProps {
+  const translator: Translator = data.translator || getGlobalTranslator();
   const shortId: string | null = data.marker.traceId
     ? data.marker.traceId.length > 12
       ? data.marker.traceId.slice(0, 12)
@@ -64,9 +70,13 @@ export function buildTraceTimeReferenceLine(data: {
 
   return {
     date: data.marker.traceTime,
-    label: shortId ? `Trace ${shortId}` : "Trace timestamp",
+    label: shortId
+      ? translator.translateTemplate("Trace {{shortId}}", { shortId })
+      : translator.translateTemplate("Trace timestamp"),
     subtitle: data.marker.traceId
-      ? `Trace ID: ${data.marker.traceId}`
+      ? translator.translateTemplate("Trace ID: {{traceId}}", {
+          traceId: data.marker.traceId,
+        })
       : undefined,
     color: "#6366f1",
     strokeDasharray: "4 3",

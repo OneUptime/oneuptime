@@ -1,4 +1,5 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import logger from "../Logger";
 import ObjectID from "../../../Types/ObjectID";
 import ProbePendingWorkUtil, {
@@ -28,7 +29,8 @@ interface LocalHintEntry {
 }
 
 export default class ProbePendingWorkHints {
-  private static localCache: Map<string, LocalHintEntry> = new Map();
+  private static localCache: OldestKeyMap<string, LocalHintEntry> =
+    new OldestKeyMap();
 
   public static clearLocalCache(): void {
     ProbePendingWorkHints.localCache.clear();
@@ -74,9 +76,8 @@ export default class ProbePendingWorkHints {
       }
 
       if (ProbePendingWorkHints.localCache.size >= MAX_LOCAL_CACHE_ENTRIES) {
-        const oldestKey: string | undefined = ProbePendingWorkHints.localCache
-          .keys()
-          .next().value;
+        const oldestKey: string | undefined =
+          ProbePendingWorkHints.localCache.oldestKey();
         if (oldestKey !== undefined) {
           ProbePendingWorkHints.localCache.delete(oldestKey);
         }

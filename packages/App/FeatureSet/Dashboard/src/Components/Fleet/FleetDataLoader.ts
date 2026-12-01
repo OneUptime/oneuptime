@@ -49,6 +49,7 @@ import ProductKey from "Common/Types/Product/ProductKey";
 import AiResourceType from "Common/Types/ResourceAiAgent/AiResourceType";
 import { AppVersion } from "Common/UI/Config";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { AgentVersionStatus } from "Common/Utils/AgentVersionUtil";
 
@@ -977,6 +978,10 @@ export async function loadProjectFleet(data: {
     safeFetch(
       isEnabled(ProductKey.Monitors),
       async (): Promise<Array<FleetItem>> => {
+        const canReadReportedVersion: boolean = PermissionGate.canReadColumn(
+          new Probe(),
+          "reportedVersion",
+        );
         const result: ListResult<Probe> = await ModelAPI.getList<Probe>({
           modelType: Probe,
           query: { projectId: data.projectId, isGlobalProbe: false },
@@ -984,9 +989,8 @@ export async function loadProjectFleet(data: {
             _id: true,
             name: true,
             connectionStatus: true,
-            reportedVersion: true,
+            ...(canReadReportedVersion ? { reportedVersion: true } : {}),
             lastAlive: true,
-            isGlobalProbe: true,
           },
           limit: FLEET_SOURCE_LIMIT,
           skip: 0,
@@ -1001,7 +1005,7 @@ export async function loadProjectFleet(data: {
             const id: string = row._id!.toString();
             const release: ProbeReleaseComparison =
               ProbeReportedVersionUtil.getReleaseStatus({
-                isGlobalProbe: Boolean(row.isGlobalProbe),
+                isGlobalProbe: false,
                 reportedVersion: row.reportedVersion || null,
                 lastAlive: row.lastAlive || null,
                 serverVersion: serverVersion,

@@ -1,10 +1,15 @@
-import HomeRoutes from "./Routes";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
+/*
+ * StartServer MUST be imported before ./Routes so its global middleware stack
+ * (TraceContextPropagation, HttpMetricsMiddleware, TelemetryContext, CORS) is
+ * mounted on Express BEFORE BlogAPI registers /blog* routes at import time.
+ */
 import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
+import HomeRoutes from "./Routes";
 import "ejs";
 
 const APP_NAME: string = "home";

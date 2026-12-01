@@ -514,6 +514,7 @@
     "Google Workspace": "Google Workspace",
     "Cloudflare": "Cloudflare",
     "CrowdSec": "CrowdSec",
+    "NeuVector": "NeuVector",
     "Global SSO": "Глобальный SSO",
     "Import and Export Label Rules": "Импорт и экспорт правил меток",
     "Run Rules on Existing Resources": "Применение правил к существующим ресурсам"

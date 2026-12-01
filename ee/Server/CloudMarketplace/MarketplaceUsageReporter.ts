@@ -26,6 +26,8 @@ import TelemetryUsageBillingService from "Common/Server/Services/TelemetryUsageB
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import ActiveMonitorLimit from "Common/Server/Utils/Billing/ActiveMonitorLimit";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import MarketplaceAdapter, {
   MarketplaceStatus,
   MarketplaceUsageHour,
@@ -706,11 +708,34 @@ export default class MarketplaceUsageReporter {
     }
   }
 
+  private static recordUsageReportMetric(
+    provider: string,
+    outcome: "expired" | "accepted" | "retry" | "failed",
+  ): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getMarketplaceUsageReportCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getMarketplaceUsageReportCounter().add(1, {
+        "marketplace.provider": provider || "unknown",
+        outcome,
+      });
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
   private static async send(
     purchase: MarketplaceSubscription,
     report: MarketplaceUsageReport,
     adapter: MarketplaceAdapter,
   ): Promise<void> {
+    const provider: string = String(purchase.marketplace || "unknown");
     const ageInHours: number =
       (OneUptimeDate.getCurrentDate().getTime() - report.periodEnd!.getTime()) /
       (60 * 60 * 1000);
@@ -721,6 +746,7 @@ export default class MarketplaceUsageReporter {
         report,
         "Not accepted before the marketplace's 24-hour deadline.",
       );
+      MarketplaceUsageReporter.recordUsageReportMetric(provider, "expired");
       return;
     }
 
@@ -752,6 +778,7 @@ export default class MarketplaceUsageReporter {
         },
         props: { isRoot: true },
       });
+      MarketplaceUsageReporter.recordUsageReportMetric(provider, "accepted");
       return;
     }
 
@@ -764,6 +791,7 @@ export default class MarketplaceUsageReporter {
         },
         props: { isRoot: true },
       });
+      MarketplaceUsageReporter.recordUsageReportMetric(provider, "retry");
       return;
     }
 
@@ -773,6 +801,7 @@ export default class MarketplaceUsageReporter {
       result.error || "Refused by the marketplace.",
       attempts,
     );
+    MarketplaceUsageReporter.recordUsageReportMetric(provider, "failed");
 
     if (result.isPurchaseInactive) {
       await MarketplaceUsageReporter.refreshStatus(purchase, adapter);

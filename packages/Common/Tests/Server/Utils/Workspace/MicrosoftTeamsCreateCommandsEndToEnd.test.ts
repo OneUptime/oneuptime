@@ -1614,8 +1614,11 @@ beforeEach(() => {
    * WorkspaceIncidentDeclaredByHand.test and the card tests pin it.
    */
   jest
-    .spyOn(WorkspaceIncidentDeclaredByHand, "readIsOn")
-    .mockResolvedValue(false);
+    .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+    .mockResolvedValue({
+      isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
+    });
   stubTenantAndInstallCapture(projectId);
   stubSenderCheck(projectId);
   stubDashboardUrl();

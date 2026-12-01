@@ -84,6 +84,13 @@ export function getUpstreamDataset(
     };
   }
 
+  if (engine === "athena" && edge.upstreamSchema) {
+    return {
+      namespace: "awsathena://",
+      name: `${edge.upstreamSchema}.${edge.upstreamTable}`,
+    };
+  }
+
   return null;
 }
 

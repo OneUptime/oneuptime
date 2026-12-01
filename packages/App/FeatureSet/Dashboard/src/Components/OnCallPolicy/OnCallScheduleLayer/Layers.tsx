@@ -1405,27 +1405,49 @@ const Layers: FunctionComponent<ComponentProps> = (
               });
             }
           } else {
-            // Re-position any newly added layer that was moved above existing layers.
-            for (let idx: number = 0; idx < keptLayerIds.length; idx++) {
-              const id: string = keptLayerIds[idx]!;
-              const createdId: string | undefined = createdIdByDraftId.get(id);
+            // Re-position any newly added layer that was moved above existing layers via atomic list move.
+            const existingKeptIds: Array<string> = keptLayerIds.filter(
+              (id: string): boolean => {
+                return !createdIdByDraftId.has(id);
+              },
+            );
+            const appendedCreatedIds: Array<string> = addedKeptLayerIds
+              .map((id: string): string | undefined => {
+                return createdIdByDraftId.get(id);
+              })
+              .filter((id: string | undefined): id is string => {
+                return Boolean(id);
+              });
+            const currentIds: Array<string> = [
+              ...existingKeptIds,
+              ...appendedCreatedIds,
+            ];
+            const desiredIds: Array<string> = keptLayerIds
+              .map((id: string): string => {
+                return createdIdByDraftId.get(id) || id;
+              })
+              .filter((id: string): boolean => {
+                return currentIds.includes(id);
+              });
 
-              if (!createdId) {
+            for (let idx: number = 0; idx < desiredIds.length; idx++) {
+              const targetId: string = desiredIds[idx]!;
+              const occupantId: string | undefined = currentIds[idx];
+
+              if (!occupantId || occupantId === targetId) {
                 continue;
               }
 
-              const targetOrder: number = idx + 1;
-              const appendedOrder: number =
-                existingKeptCount + addedKeptLayerIds.indexOf(id) + 1;
+              await ModelAPI.moveInList<OnCallDutyPolicyScheduleLayer>({
+                modelType: OnCallDutyPolicyScheduleLayer,
+                id: new ObjectID(targetId),
+                placeOfId: new ObjectID(occupantId),
+              });
 
-              if (targetOrder !== appendedOrder) {
-                await ModelAPI.updateById<OnCallDutyPolicyScheduleLayer>({
-                  modelType: OnCallDutyPolicyScheduleLayer,
-                  id: new ObjectID(createdId),
-                  data: {
-                    order: targetOrder,
-                  },
-                });
+              const fromIdx: number = currentIds.indexOf(targetId);
+              if (fromIdx !== -1) {
+                currentIds.splice(fromIdx, 1);
+                currentIds.splice(idx, 0, targetId);
               }
             }
           }

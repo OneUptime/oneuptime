@@ -117,8 +117,8 @@ Alle fire styrer hva som lagres i telemetrien din. Velg etter om du vil forkaste
 
 | Verktøy | Hva det gjør | Bruk det når |
 | --- | --- | --- |
-| [Droppfilter](/docs/telemetry/drop-filters-and-scrub-rules) | Forkaster matchende logger, metrikker eller spor ved inntak før de lagres eller faktureres. | Støyende helsesjekker eller feilsøkingstelemetri kaster bort lagring og budsjett. |
-| [Skrubberegel](/docs/telemetry/drop-filters-and-scrub-rules) | Maskerer eller hasher sensitive felt i logger, spor eller metrikker ved inntak. | Du kjenner de eksakte nøklene eller mønstrene, som tokens eller e-poster, som skal skjules ved ankomst. |
+| [Droppfilter](/docs/telemetry/drop-filters-and-scrub-rules) | Forkaster matchende logger, målinger eller spor ved inntak før de lagres eller faktureres. | Støyende helsesjekker eller feilsøkingstelemetri kaster bort lagring og budsjett. |
+| [Skrubberegel](/docs/telemetry/drop-filters-and-scrub-rules) | Maskerer eller hasher sensitive felt i logger, spor eller målinger ved inntak. | Du kjenner de eksakte nøklene eller mønstrene, som tokens eller e-poster, som skal skjules ved ankomst. |
 | [Loggpipeline](/docs/telemetry/log-pipelines) | Parser, beriker, gir nytt navn til og kartlegger loggattributter med ordnede prosessorer. | Rå logglinjer trenger strukturerte felt, alvorlighetsgrad eller normalisering. |
 | [Scrub It](/docs/data-security/telemetry) | Datasikkerhets automatiske oppdagelse av PII og hemmeligheter i telemetristrømmer med policykontroll og funn. | Du vil ha løpende oppdagelse av sensitive data og etterlevelsesmaskering i all telemetri. |
 
@@ -130,7 +130,7 @@ OneUptime har seks AI-funksjoner for ulike oppgaver: stille spørsmål, undersø
 
 | Funksjon | Hva den gjør | Bruk den når |
 | --- | --- | --- |
-| [Ask AI](/docs/ai/ask-ai) | Interaktiv chat over prosjektets logger, metrikker, spor, hendelser og monitorer med kildehenvisninger. | Du vil ha raske svar og spørringer over live driftsdata. |
+| [Ask AI](/docs/ai/ask-ai) | Interaktiv chat over prosjektets logger, målinger, spor, hendelser og monitorer med kildehenvisninger. | Du vil ha raske svar og spørringer over live driftsdata. |
 | [OneUptime AI](/docs/ai/ai-sre) | Undersøker nye hendelser og varsler automatisk i telemetrien og legger funn på tidslinjen. | Du vil ha automatisk rotårsaksanalyse hver gang noe varsler. |
 | [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Autonome agenter som diagnostiserer og løser infrastrukturproblemer med dine runbooks og Runners. | Du vil ha veiledede eller automatiske driftsrettelser på verter og klynger. |
 | [Code](/docs/ai/ai-agent) | Kobler til koderepositoriene dine, diagnostiserer feil fra unntak eller hendelser og åpner pull requests. | Du vil at AI skal spore feil til kodelinjer og foreslå rettelser. |

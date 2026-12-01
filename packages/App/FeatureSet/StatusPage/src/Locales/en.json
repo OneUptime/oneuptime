@@ -62,7 +62,17 @@
     "noResourcesTitle": "Nothing to show yet",
     "noResourcesDescription": "This page isn't showing any services yet.",
     "noResourcesPreviewDescription": "Visitors see this until you add resources.",
-    "noResourcesPreviewLink": "Add resources in the Dashboard"
+    "noResourcesPreviewLink": "Add resources in the Dashboard",
+    "heroOneServiceOperational": "1 service operating normally",
+    "heroAllServicesOperational": "All {{count}} services operating normally",
+    "heroImpactedOfTotal": "{{impacted}} of {{total}} services impacted",
+    "heroOneActiveIncident": "1 active incident",
+    "heroActiveIncidentsCount": "{{count}} active incidents",
+    "heroOneOngoingMaintenance": "1 ongoing maintenance",
+    "heroOngoingMaintenanceCount": "{{count}} ongoing maintenances",
+    "heroOneServiceImpacted": "1 service impacted",
+    "heroServicesImpactedCount": "{{count}} services impacted",
+    "heroLastDays": "Last {{days}} days"
   },
   "eventItem": {
     "affectedResources": "Affected resources",

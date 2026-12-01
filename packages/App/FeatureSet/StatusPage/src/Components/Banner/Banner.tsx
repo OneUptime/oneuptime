@@ -16,19 +16,23 @@ const Banner: FunctionComponent<ComponentProps> = (
   }
 
   /*
-   * The image used to size itself, so it occupied nothing until the blob
-   * decoded and then pushed the header, nav and all the content down by up to
-   * 320px — the biggest layout shift on the page, on every load. Give it a
-   * container with a fixed height and let object-cover fill it. Cover images
-   * shorter than the clamp are now cropped to the banner rather than rendering
-   * at their own height.
+   * Fixed responsive height prevents layout shift while decoding, and keeps
+   * the overall status hero visible above the fold on both phones and laptops
+   * when a customer uploads a cover banner alongside their logo.
    */
   return (
-    <div className="mb-5 mt-5 h-48 w-full overflow-hidden rounded-lg bg-gray-100 md:h-64 lg:h-80">
+    <div
+      data-testid="status-page-cover-banner"
+      className="status-page-cover-banner relative mt-5 aspect-[16/5] min-h-[104px] w-full overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm sm:mt-6 sm:aspect-auto sm:h-44 md:h-52"
+    >
       <Image
-        className="h-full w-full object-cover"
+        className="h-full w-full object-cover object-center"
         file={props.file}
         alt={props.alt || ""}
+      />
+      <div
+        aria-hidden="true"
+        className="status-page-cover-scrim pointer-events-none absolute inset-0"
       />
     </div>
   );

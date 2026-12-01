@@ -1871,11 +1871,14 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER,
     );
 
-    await this.addNotificationSettingIfNotExists(
-      userId,
-      projectId,
-      NotificationSettingEventType.SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER,
-    );
+    /*
+     * SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER starts off for new members
+     * (#11840): on weekly or multi-day rotations it fires days or weeks early
+     * at the preceding handoff. New members instead get a default 24-hour
+     * shift reminder (UserOnCallShiftReminderService.addDefaultReminderForUser)
+     * delivered through SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS below, and can
+     * still opt in to "You are up next on-call" under Notification Settings.
+     */
 
     await this.addNotificationSettingIfNotExists(
       userId,

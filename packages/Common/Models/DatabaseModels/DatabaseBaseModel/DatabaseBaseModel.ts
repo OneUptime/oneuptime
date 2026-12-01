@@ -127,8 +127,17 @@ const mergedColumnAccessControlCache: WeakMap<
   CachedMergedColumnAccessControl
 > = new WeakMap();
 
-const DEFAULT_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = [
-  "_id",
+const DEFAULT_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = ["_id"];
+
+/*
+ * Timestamp columns mirror the table's access control except the SSO marker
+ * (#11705): a session awaiting its project's SSO sign-in reads only what sends
+ * it to sign in (the project's id, name, slug and sign-in rules), not when the
+ * project was created or last changed. Where the table named the SSO marker
+ * for API keys too, Project API Key stands in its place so every member and
+ * API key keeps the exact same read access.
+ */
+const TIMESTAMP_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = [
   "createdAt",
   "deletedAt",
   "updatedAt",
@@ -149,6 +158,32 @@ function buildMergedColumnAccessControl(
 
   for (const key of DEFAULT_ACCESS_CONTROL_COLUMNS) {
     dictionary[key] = defaultAcl;
+  }
+
+  const timestampReadPermissions: Array<Permission> =
+    Array.isArray(model.readRecordPermissions) &&
+    model.readRecordPermissions.includes(Permission.UnAuthorizedSsoUser)
+      ? Array.from(
+          new Set<Permission>(
+            model.readRecordPermissions.map(
+              (permission: Permission): Permission => {
+                return permission === Permission.UnAuthorizedSsoUser
+                  ? Permission.ProjectApiKey
+                  : permission;
+              },
+            ),
+          ),
+        )
+      : model.readRecordPermissions;
+
+  const timestampAcl: ColumnAccessControl = {
+    read: timestampReadPermissions,
+    create: model.createRecordPermissions,
+    update: model.updateRecordPermissions,
+  };
+
+  for (const key of TIMESTAMP_ACCESS_CONTROL_COLUMNS) {
+    dictionary[key] = timestampAcl;
   }
 
   /*

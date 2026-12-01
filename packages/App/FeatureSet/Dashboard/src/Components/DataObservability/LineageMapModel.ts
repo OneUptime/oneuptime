@@ -174,11 +174,16 @@ export function doesLineageMapNodeMatch(
     return true;
   }
 
-  return [node.name, node.database, node.tool, node.jobNamespace].some(
-    (value: string | null | undefined): boolean => {
-      return Boolean(value) && normalize(value as string).includes(words);
-    },
-  );
+  return [
+    node.name,
+    node.database,
+    node.tool,
+    node.jobNamespace,
+    node.sourceType,
+    node.workspace,
+  ].some((value: string | null | undefined): boolean => {
+    return Boolean(value) && normalize(value as string).includes(words);
+  });
 }
 
 function keepEdges(

@@ -5837,9 +5837,9 @@ function createNetworkDashboardConfig(): DashboardViewConfig {
 
 function createLogsOverviewDashboardConfig(): DashboardViewConfig {
   const components: Array<DashboardBaseComponent> = [
-    // Row 0: Section header
+    // Row 0: Opening title (matches catalog name)
     createTextComponent({
-      text: "Log Volume & Error Trends",
+      text: "Logs Overview Dashboard",
       top: 0,
       left: 0,
       width: 12,
@@ -5942,9 +5942,9 @@ function createLogsOverviewDashboardConfig(): DashboardViewConfig {
 
 function createTracesApmDashboardConfig(): DashboardViewConfig {
   const components: Array<DashboardBaseComponent> = [
-    // Row 0: Section header
+    // Row 0: Opening title (matches catalog name)
     createTextComponent({
-      text: "Request Throughput & Errors",
+      text: "APM & Traces Dashboard",
       top: 0,
       left: 0,
       width: 12,
@@ -6081,9 +6081,9 @@ function createTracesApmDashboardConfig(): DashboardViewConfig {
 
 function createExceptionsDashboardConfig(): DashboardViewConfig {
   const components: Array<DashboardBaseComponent> = [
-    // Row 0: Section header
+    // Row 0: Opening title (matches catalog name)
     createTextComponent({
-      text: "Error & Exception Trends",
+      text: "Exceptions & Errors Dashboard",
       top: 0,
       left: 0,
       width: 12,

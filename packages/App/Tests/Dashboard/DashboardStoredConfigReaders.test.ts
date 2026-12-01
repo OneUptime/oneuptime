@@ -86,6 +86,11 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "reader",
     why: "reads a dashboard to append a chart to it",
   },
+  "App/FeatureSet/Dashboard/src/Components/Telemetry/AddTelemetryToDashboardModal.tsx":
+    {
+      role: "reader",
+      why: "reads a dashboard to append a telemetry widget to it",
+    },
   "Common/Server/Services/DashboardService.ts": {
     role: "reader",
     why: "decides on create whether the config sent has any widget; gives a create its template's widgets (applyTemplate); and answers the query for the dashboards whose stored layout names a record (getQueryForLayoutsNaming, for Used By)",
@@ -172,6 +177,14 @@ const KNOWN_FILES: Record<string, KnownFile> = {
   "Common/Types/DataSource/DataSourceQueryConfig.ts": {
     role: "other",
     why: "names where its queries are stored",
+  },
+  "App/FeatureSet/Dashboard/src/Pages/Dashboards/Dashboards.tsx": {
+    role: "other",
+    why: "passes dashboardViewConfig: true to DuplicateModelModal's fieldsToDuplicate without reading the config",
+  },
+  "Common/Server/Utils/Dashboard/DashboardReadCache.ts": {
+    role: "other",
+    why: "caches the raw dashboardViewConfig snapshot in Redis for DashboardAPI to read through its sanitizer",
   },
   "Common/Types/Dashboard/DashboardTimeRange.ts": {
     role: "other",
@@ -346,6 +359,8 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
       [ADD_TO_DASHBOARD]: [
         "StoredDashboardViewConfig.read(fullDashboard.dashboardViewConfig",
       ],
+      "App/FeatureSet/Dashboard/src/Components/Telemetry/AddTelemetryToDashboardModal.tsx":
+        ["StoredDashboardViewConfig.read(fullDashboard.dashboardViewConfig"],
       [DASHBOARD_SERVICE]: [
         "StoredDashboardViewConfig.read(createBy.data.dashboardViewConfig)",
       ],
@@ -443,6 +458,10 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
     const code: string = codeOf(DASHBOARD_API)
       .split(
         "PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig)",
+      )
+      .join("")
+      .split(
+        "PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig,)",
       )
       .join("")
       .split(

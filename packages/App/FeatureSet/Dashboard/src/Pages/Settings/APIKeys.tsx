@@ -279,6 +279,7 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
         showViewIdButton={false}
         isCreateable={true}
         isViewable={true}
+        rowSwitch={{ column: "isEnabled" }}
         cardProps={{
           title: "API Keys",
           titleGlossaryTerm: GlossaryTerm.APIKey,

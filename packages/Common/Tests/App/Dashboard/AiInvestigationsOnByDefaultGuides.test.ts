@@ -160,10 +160,11 @@ describe("the Kubernetes guide", () => {
   });
 
   /*
-   * The flag restates the chart's default: an install with it is the same
-   * install as one without it, and the schema takes the value.
+   * The chart's lightweight default leaves aiAgent.enabled false unless the
+   * user opts in (the Dashboard guide explicitly passes --set
+   * aiAgent.enabled=true), and the schema accepts boolean values.
    */
-  test("restates the chart's default, which the schema accepts", () => {
+  test("matches the chart's lightweight default and boolean schema", () => {
     const chart: string = path.join(
       REPO_ROOT,
       "HelmChart/Public/kubernetes-agent",
@@ -179,7 +180,7 @@ describe("the Kubernetes guide", () => {
       fs.readFileSync(path.join(chart, "values.schema.json"), "utf8"),
     );
 
-    expect(values.aiAgent.enabled).toBe(true);
+    expect(values.aiAgent.enabled).toBe(false);
     expect(schema.properties.aiAgent.properties.enabled.type).toBe("boolean");
   });
 

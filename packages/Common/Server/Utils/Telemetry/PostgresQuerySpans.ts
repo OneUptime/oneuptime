@@ -44,34 +44,63 @@ export interface QueryRunnerClass {
   prototype: { query: WrappedQueryFunction };
 }
 
-interface PostgresConnectionOptions {
+interface PostgresConnectionCredentials {
   host?: unknown;
   port?: unknown;
   database?: unknown;
   url?: unknown;
 }
 
-// Where a runner's statements go, from its data source's options.
-export function getPostgresServer(options: unknown): DatabaseServer {
+interface PostgresConnectionOptions extends PostgresConnectionCredentials {
+  replication?:
+    | {
+        master?: PostgresConnectionCredentials | undefined;
+        slaves?: Array<PostgresConnectionCredentials> | undefined;
+      }
+    | undefined;
+}
+
+// Where a runner's statements go, from its data source's options and mode.
+export function getPostgresServer(
+  options: unknown,
+  mode?: string | undefined,
+): DatabaseServer {
   const connectionOptions: PostgresConnectionOptions = (options ||
     {}) as PostgresConnectionOptions;
 
-  let address: string | undefined =
-    typeof connectionOptions.host === "string" && connectionOptions.host
-      ? connectionOptions.host
-      : undefined;
-  let port: number | undefined =
-    typeof connectionOptions.port === "number"
-      ? connectionOptions.port
-      : undefined;
-  let namespace: string | undefined =
-    typeof connectionOptions.database === "string" && connectionOptions.database
-      ? connectionOptions.database
-      : undefined;
+  const replicatedTarget: PostgresConnectionCredentials | undefined =
+    mode === "slave"
+      ? connectionOptions.replication?.slaves?.[0]
+      : connectionOptions.replication?.master;
 
-  if (typeof connectionOptions.url === "string" && connectionOptions.url) {
+  const source: PostgresConnectionCredentials =
+    replicatedTarget || connectionOptions;
+
+  let address: string | undefined =
+    typeof source.host === "string" && source.host
+      ? source.host
+      : typeof connectionOptions.host === "string" && connectionOptions.host
+        ? connectionOptions.host
+        : undefined;
+  let port: number | undefined =
+    typeof source.port === "number"
+      ? source.port
+      : typeof connectionOptions.port === "number"
+        ? connectionOptions.port
+        : undefined;
+  let namespace: string | undefined =
+    typeof source.database === "string" && source.database
+      ? source.database
+      : typeof connectionOptions.database === "string" &&
+          connectionOptions.database
+        ? connectionOptions.database
+        : undefined;
+
+  const rawUrl: unknown = source.url ?? connectionOptions.url;
+
+  if (typeof rawUrl === "string" && rawUrl) {
     try {
-      const url: URL = new URL(connectionOptions.url);
+      const url: URL = new URL(rawUrl);
       address = address || url.hostname || undefined;
       port = port || (url.port ? Number(url.port) : undefined);
       namespace = namespace || url.pathname.replace(/^\//, "") || undefined;
@@ -90,15 +119,25 @@ export function getPostgresServer(options: unknown): DatabaseServer {
 export function describePostgresStatement(
   options: unknown,
   query: string,
+  mode?: string | undefined,
 ): DatabaseCall {
   const summary: StatementSummary = summarizeStatement(query);
+  const connectionOptions: PostgresConnectionOptions = (options ||
+    {}) as PostgresConnectionOptions;
+  const hasReplica: boolean = Boolean(
+    connectionOptions.replication?.slaves &&
+      connectionOptions.replication.slaves.length > 0,
+  );
+  const poolRole: string | undefined =
+    mode === "slave" ? "replica" : hasReplica ? "primary" : undefined;
 
   return {
     system: DatabaseSystemName.Postgres,
-    server: getPostgresServer(options),
+    server: getPostgresServer(options, mode),
     operation: summary.operation,
     collection: summary.collection,
     queryText: typeof query === "string" ? query : undefined,
+    ...(poolRole ? { poolRole } : {}),
   };
 }
 
@@ -127,10 +166,17 @@ export default class PostgresQuerySpans {
     ): Promise<unknown> {
       return traceDatabaseCall(
         () => {
+          const runner: {
+            driver?: { options?: unknown };
+            mode?: string | undefined;
+          } = this as unknown as {
+            driver?: { options?: unknown };
+            mode?: string | undefined;
+          };
           return describePostgresStatement(
-            (this as unknown as { driver?: { options?: unknown } }).driver
-              ?.options,
+            runner.driver?.options,
             statement,
+            runner.mode,
           );
         },
         () => {

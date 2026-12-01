@@ -25,6 +25,8 @@ flowchart TB
 
 - **Drie niveaus.** De standaard van de instantie geldt voor elk project. De instantiebeheerder kan één project in plaats daarvan een eigen budget geven, of helemaal geen limiet. Het budget van een sleutel is alleen een onderverdeling van dat van zijn project: het kan kleiner zijn, nooit groter.
 - **Vijf signalen.** Logboeken, traces, metrieken, profielen en beveiligingsgebeurtenissen hebben elk een eigen budget. Sessieherhalingen hebben eigen limieten: zie [Sessieherhaling](/docs/telemetry/session-replay).
+- **Optioneel gecombineerd totaalbudget.** Een instantiebeheerder kan één dagbudget en snelheidslimiet voor alle signalen samen instellen via **Standaard totaalbudget** of **Totaalbudget voor dit project** (getoond als de rij **Alle signalen** en gepubliceerd onder `signal` `total`).
+- **Signaalverdeling door projectbeheerders.** Projecteigenaren en projectbeheerders kunnen afzonderlijke signalen binnen het dagbudget van het project begrenzen onder **Signaalbudgetten** op de gebruikspagina, zodat één druk signaal niet het hele budget opgebruikt.
 - **Bytes worden gedecomprimeerd geteld.** Een verzoek telt de grootte van zijn body na decompressie, dus comprimeren verandert niet wat het telt. Een GB is 1024³ bytes, en een MB 1024² bytes.
 - **Wat binnenkomt telt, niet wat wordt opgeslagen.** Telemetrie die een [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) later verwijdert, telt toch mee, dus een budget kan meer aangeven dan de pagina [Telemetriegebruik](/docs/telemetry/usage), die telt wat is opgeslagen.
 - **Het laatste verzoek wordt in zijn geheel opgeslagen.** Een verzoek dat binnenkomt terwijl een budget nog ruimte heeft, wordt volledig opgeslagen, dus een opgebruikt budget kan iets boven 100% uitkomen.

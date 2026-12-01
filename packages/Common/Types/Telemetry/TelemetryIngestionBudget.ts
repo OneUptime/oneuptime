@@ -95,6 +95,9 @@ export const getTelemetryIngestionBudgetSignalFromSlug: (
   return null;
 };
 
+// The slug used in Valkey keys and metric `signal` attribute for a project's total across all signals.
+export const TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG: string = "total";
+
 export const getTelemetryIngestionBudgetSignalWords: (
   signal: TelemetryIngestionBudgetSignal,
 ) => string = (signal: TelemetryIngestionBudgetSignal): string => {
@@ -156,6 +159,56 @@ export const TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES: ReadonlyArray<string> = [
   ...TELEMETRY_INGESTION_BUDGET_DAILY_COLUMN_NAMES,
   ...TELEMETRY_INGESTION_BUDGET_RATE_COLUMN_NAMES,
 ];
+
+/*
+ * Total across-all-signals budget and rate columns on GlobalConfig (instance
+ * default) and Project (per-project override, master admin only).
+ */
+export const TELEMETRY_INGESTION_BUDGET_TOTAL_DAILY_COLUMN: string =
+  "totalDailyIngestionBudgetInGB";
+export const TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN: string =
+  "totalIngestionRateLimitInMBPerSecond";
+export const TELEMETRY_INGESTION_BUDGET_TOTAL_COLUMN_NAMES: ReadonlyArray<string> =
+  [
+    TELEMETRY_INGESTION_BUDGET_TOTAL_DAILY_COLUMN,
+    TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN,
+  ];
+
+/*
+ * Per-signal daily budget share columns on Project, written by Project Owners
+ * and Project Admins to split the project's total or admin-set budgets by
+ * signal (issue #11838).
+ */
+export const TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMNS: Record<
+  TelemetryIngestionBudgetSignal,
+  string
+> = {
+  [ProductType.Logs]: "projectLogsDailyIngestionBudgetInGB",
+  [ProductType.Traces]: "projectTracesDailyIngestionBudgetInGB",
+  [ProductType.Metrics]: "projectMetricsDailyIngestionBudgetInGB",
+  [ProductType.Profiles]: "projectProfilesDailyIngestionBudgetInGB",
+  [ProductType.SecurityEvents]: "projectSecurityEventsDailyIngestionBudgetInGB",
+};
+
+export const TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES: ReadonlyArray<string> =
+  TELEMETRY_INGESTION_BUDGET_SIGNALS.map(
+    (signal: TelemetryIngestionBudgetSignal): string => {
+      return TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMNS[signal];
+    },
+  );
+
+export const TELEMETRY_INGESTION_BUDGET_INSTANCE_COLUMN_NAMES: ReadonlyArray<string> =
+  [
+    ...TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+    ...TELEMETRY_INGESTION_BUDGET_TOTAL_COLUMN_NAMES,
+  ];
+
+export const TELEMETRY_INGESTION_BUDGET_PROJECT_ALL_COLUMN_NAMES: ReadonlyArray<string> =
+  [
+    ...TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+    ...TELEMETRY_INGESTION_BUDGET_TOTAL_COLUMN_NAMES,
+    ...TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES,
+  ];
 
 /*
  * The instance-wide settings beside the default budgets: when the budget day
@@ -294,6 +347,103 @@ export const readTelemetryIngestionBudgetStoredSettings: (
   return settings;
 };
 
+export type TelemetryIngestionBudgetProjectSignalShares = Record<
+  TelemetryIngestionBudgetSignal,
+  number | null
+>;
+
+export const getEmptyTelemetryIngestionBudgetTotalLimits: () => TelemetryIngestionBudgetStoredLimits =
+  (): TelemetryIngestionBudgetStoredLimits => {
+    return {
+      dailyBudgetInGB: null,
+      rateLimitInMBPerSecond: null,
+    };
+  };
+
+export const getEmptyTelemetryIngestionBudgetProjectSignalShares: () => TelemetryIngestionBudgetProjectSignalShares =
+  (): TelemetryIngestionBudgetProjectSignalShares => {
+    const shares: Partial<TelemetryIngestionBudgetProjectSignalShares> = {};
+
+    for (const signal of TELEMETRY_INGESTION_BUDGET_SIGNALS) {
+      shares[signal] = null;
+    }
+
+    return shares as TelemetryIngestionBudgetProjectSignalShares;
+  };
+
+export const readTelemetryIngestionBudgetStoredTotalLimits: (
+  row: unknown,
+) => TelemetryIngestionBudgetStoredLimits = (
+  row: unknown,
+): TelemetryIngestionBudgetStoredLimits => {
+  if (!row || typeof row !== "object") {
+    return getEmptyTelemetryIngestionBudgetTotalLimits();
+  }
+
+  const record: Record<string, unknown> = row as Record<string, unknown>;
+
+  return {
+    dailyBudgetInGB: readTelemetryIngestionBudgetStoredValue(
+      record[TELEMETRY_INGESTION_BUDGET_TOTAL_DAILY_COLUMN],
+    ),
+    rateLimitInMBPerSecond: readTelemetryIngestionBudgetStoredValue(
+      record[TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN],
+    ),
+  };
+};
+
+export const readTelemetryIngestionBudgetProjectSignalShares: (
+  row: unknown,
+) => TelemetryIngestionBudgetProjectSignalShares = (
+  row: unknown,
+): TelemetryIngestionBudgetProjectSignalShares => {
+  const shares: TelemetryIngestionBudgetProjectSignalShares =
+    getEmptyTelemetryIngestionBudgetProjectSignalShares();
+
+  if (!row || typeof row !== "object") {
+    return shares;
+  }
+
+  const record: Record<string, unknown> = row as Record<string, unknown>;
+
+  for (const signal of TELEMETRY_INGESTION_BUDGET_SIGNALS) {
+    const value: number | null = readTelemetryIngestionBudgetStoredValue(
+      record[TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMNS[signal]],
+    );
+
+    shares[signal] = value !== null && value > 0 ? value : null;
+  }
+
+  return shares;
+};
+
+export const hasAnyTelemetryIngestionBudgetTotalSetting: (
+  total: TelemetryIngestionBudgetStoredLimits | null | undefined,
+) => boolean = (
+  total: TelemetryIngestionBudgetStoredLimits | null | undefined,
+): boolean => {
+  return Boolean(
+    total &&
+      (total.dailyBudgetInGB !== null || total.rateLimitInMBPerSecond !== null),
+  );
+};
+
+export const hasAnyTelemetryIngestionBudgetProjectSignalShare: (
+  shares: TelemetryIngestionBudgetProjectSignalShares | null | undefined,
+) => boolean = (
+  shares: TelemetryIngestionBudgetProjectSignalShares | null | undefined,
+): boolean => {
+  if (!shares) {
+    return false;
+  }
+
+  return TELEMETRY_INGESTION_BUDGET_SIGNALS.some(
+    (signal: TelemetryIngestionBudgetSignal): boolean => {
+      return shares[signal] !== null && shares[signal]! > 0;
+    },
+  );
+};
+
 // Whether any signal of these settings has a limit set (0 counts as set).
 export const hasAnyTelemetryIngestionBudgetSetting: (
   settings: TelemetryIngestionBudgetStoredSettings | null,
@@ -342,6 +492,8 @@ export const isTelemetryIngestionTeamLabelBudgetScope: (
 export enum TelemetryIngestionBudgetLimitSource {
   Instance = "instance",
   Project = "project",
+  // A per-signal share set by Project Owners or Project Admins (#11838).
+  ProjectShare = "project-share",
   IngestionKey = "ingestion-key",
   Team = "team",
   Label = "label",
@@ -367,9 +519,38 @@ export interface TelemetryIngestionBudgetResolved {
   project: TelemetryIngestionBudgetResolvedScope;
   // null when the request came with no ingestion key, or the key sets nothing.
   ingestionKey: TelemetryIngestionBudgetResolvedScope | null;
+  /*
+   * Total budget across all signals combined (issue #11838). Populated by
+   * resolveTelemetryIngestionBudget; no limit when neither instance nor
+   * project sets a total.
+   */
+  projectTotal?: TelemetryIngestionBudgetResolvedScope | undefined;
+  /*
+   * The instance/project admin's own per-signal daily budget before applying
+   * a tighter project-admin signal share, so callers can know the admin cap.
+   */
+  adminProjectDailyBudget?: TelemetryIngestionBudgetLimit | undefined;
 }
 
 const NO_LIMIT: TelemetryIngestionBudgetLimit = { bytes: null, source: null };
+
+export const getTighterTelemetryIngestionBudgetLimit: (
+  first: TelemetryIngestionBudgetLimit,
+  second: TelemetryIngestionBudgetLimit,
+) => TelemetryIngestionBudgetLimit = (
+  first: TelemetryIngestionBudgetLimit,
+  second: TelemetryIngestionBudgetLimit,
+): TelemetryIngestionBudgetLimit => {
+  if (first.bytes === null) {
+    return second;
+  }
+
+  if (second.bytes === null) {
+    return first;
+  }
+
+  return first.bytes <= second.bytes ? first : second;
+};
 
 /*
  * A project's limit for one signal and kind: its own override when the
@@ -408,6 +589,77 @@ const resolveProjectLimit: (data: {
   return NO_LIMIT;
 };
 
+// A project's total across-all-signals daily budget and rate limit.
+export const resolveTelemetryIngestionTotalBudget: (data: {
+  instance: TelemetryIngestionBudgetStoredLimits | null | undefined;
+  project: TelemetryIngestionBudgetStoredLimits | null | undefined;
+}) => TelemetryIngestionBudgetResolvedScope = (data: {
+  instance: TelemetryIngestionBudgetStoredLimits | null | undefined;
+  project: TelemetryIngestionBudgetStoredLimits | null | undefined;
+}): TelemetryIngestionBudgetResolvedScope => {
+  return {
+    dailyBudget: resolveProjectLimit({
+      override: data.project?.dailyBudgetInGB ?? null,
+      instanceDefault: data.instance?.dailyBudgetInGB ?? null,
+      toBytes: telemetryIngestionBudgetGBToBytes,
+    }),
+    rateLimit: resolveProjectLimit({
+      override: data.project?.rateLimitInMBPerSecond ?? null,
+      instanceDefault: data.instance?.rateLimitInMBPerSecond ?? null,
+      toBytes: telemetryIngestionBudgetMBToBytes,
+    }),
+  };
+};
+
+/*
+ * Resolves a project-admin signal share against the admin's per-signal cap
+ * and the project's total cap:
+ *   - Admin per-signal limit <= share -> admin limit wins.
+ *   - Total budget < share -> held to the total budget (e.g. if admin lowered
+ *     total afterwards).
+ *   - Otherwise -> the project admin's share applies.
+ */
+const resolveProjectSignalDailyBudget: (data: {
+  adminSignalDaily: TelemetryIngestionBudgetLimit;
+  projectTotalDaily: TelemetryIngestionBudgetLimit;
+  projectShareInGB: number | null;
+}) => TelemetryIngestionBudgetLimit = (data: {
+  adminSignalDaily: TelemetryIngestionBudgetLimit;
+  projectTotalDaily: TelemetryIngestionBudgetLimit;
+  projectShareInGB: number | null;
+}): TelemetryIngestionBudgetLimit => {
+  if (data.projectShareInGB === null) {
+    return data.adminSignalDaily;
+  }
+
+  const shareBytes: number = telemetryIngestionBudgetGBToBytes(
+    data.projectShareInGB,
+  );
+
+  if (shareBytes <= 0) {
+    return data.adminSignalDaily;
+  }
+
+  if (
+    data.adminSignalDaily.bytes !== null &&
+    data.adminSignalDaily.bytes <= shareBytes
+  ) {
+    return data.adminSignalDaily;
+  }
+
+  if (
+    data.projectTotalDaily.bytes !== null &&
+    data.projectTotalDaily.bytes < shareBytes
+  ) {
+    return data.projectTotalDaily;
+  }
+
+  return {
+    bytes: shareBytes,
+    source: TelemetryIngestionBudgetLimitSource.ProjectShare,
+  };
+};
+
 /*
  * A key's limit: its own, held to the project's. A key budget saved above the
  * project's is refused when it is saved, but the project's can be lowered
@@ -443,17 +695,29 @@ const resolveKeyLimit: (data: {
   };
 };
 
-// The limits in force for one signal, from the three levels' stored values.
+// The limits in force for one signal, from the levels' stored values.
 export const resolveTelemetryIngestionBudget: (data: {
   signal: TelemetryIngestionBudgetSignal;
   instance: TelemetryIngestionBudgetStoredSettings | null;
   project: TelemetryIngestionBudgetStoredSettings | null;
   ingestionKey: TelemetryIngestionBudgetStoredSettings | null;
+  instanceTotal?: TelemetryIngestionBudgetStoredLimits | null | undefined;
+  projectTotal?: TelemetryIngestionBudgetStoredLimits | null | undefined;
+  projectSignalShares?:
+    | TelemetryIngestionBudgetProjectSignalShares
+    | null
+    | undefined;
 }) => TelemetryIngestionBudgetResolved = (data: {
   signal: TelemetryIngestionBudgetSignal;
   instance: TelemetryIngestionBudgetStoredSettings | null;
   project: TelemetryIngestionBudgetStoredSettings | null;
   ingestionKey: TelemetryIngestionBudgetStoredSettings | null;
+  instanceTotal?: TelemetryIngestionBudgetStoredLimits | null | undefined;
+  projectTotal?: TelemetryIngestionBudgetStoredLimits | null | undefined;
+  projectSignalShares?:
+    | TelemetryIngestionBudgetProjectSignalShares
+    | null
+    | undefined;
 }): TelemetryIngestionBudgetResolved => {
   const instance: TelemetryIngestionBudgetStoredLimits | null = data.instance
     ? data.instance[data.signal]
@@ -465,11 +729,23 @@ export const resolveTelemetryIngestionBudget: (data: {
     ? data.ingestionKey[data.signal]
     : null;
 
+  const totalScope: TelemetryIngestionBudgetResolvedScope =
+    resolveTelemetryIngestionTotalBudget({
+      instance: data.instanceTotal ?? null,
+      project: data.projectTotal ?? null,
+    });
+
+  const adminSignalDaily: TelemetryIngestionBudgetLimit = resolveProjectLimit({
+    override: project?.dailyBudgetInGB ?? null,
+    instanceDefault: instance?.dailyBudgetInGB ?? null,
+    toBytes: telemetryIngestionBudgetGBToBytes,
+  });
+
   const projectScope: TelemetryIngestionBudgetResolvedScope = {
-    dailyBudget: resolveProjectLimit({
-      override: project?.dailyBudgetInGB ?? null,
-      instanceDefault: instance?.dailyBudgetInGB ?? null,
-      toBytes: telemetryIngestionBudgetGBToBytes,
+    dailyBudget: resolveProjectSignalDailyBudget({
+      adminSignalDaily: adminSignalDaily,
+      projectTotalDaily: totalScope.dailyBudget,
+      projectShareInGB: data.projectSignalShares?.[data.signal] ?? null,
     }),
     rateLimit: resolveProjectLimit({
       override: project?.rateLimitInMBPerSecond ?? null,
@@ -479,18 +755,34 @@ export const resolveTelemetryIngestionBudget: (data: {
   };
 
   if (!key) {
-    return { project: projectScope, ingestionKey: null };
+    return {
+      project: projectScope,
+      ingestionKey: null,
+      projectTotal: totalScope,
+      adminProjectDailyBudget: adminSignalDaily,
+    };
   }
+
+  const keyDailyCeiling: TelemetryIngestionBudgetLimit =
+    getTighterTelemetryIngestionBudgetLimit(
+      projectScope.dailyBudget,
+      totalScope.dailyBudget,
+    );
+  const keyRateCeiling: TelemetryIngestionBudgetLimit =
+    getTighterTelemetryIngestionBudgetLimit(
+      projectScope.rateLimit,
+      totalScope.rateLimit,
+    );
 
   const keyScope: TelemetryIngestionBudgetResolvedScope = {
     dailyBudget: resolveKeyLimit({
       own: key.dailyBudgetInGB,
-      projectLimit: projectScope.dailyBudget,
+      projectLimit: keyDailyCeiling,
       toBytes: telemetryIngestionBudgetGBToBytes,
     }),
     rateLimit: resolveKeyLimit({
       own: key.rateLimitInMBPerSecond,
-      projectLimit: projectScope.rateLimit,
+      projectLimit: keyRateCeiling,
       toBytes: telemetryIngestionBudgetMBToBytes,
     }),
   };
@@ -501,6 +793,8 @@ export const resolveTelemetryIngestionBudget: (data: {
   return {
     project: projectScope,
     ingestionKey: keySetsAnything ? keyScope : null,
+    projectTotal: totalScope,
+    adminProjectDailyBudget: adminSignalDaily,
   };
 };
 
@@ -511,7 +805,9 @@ export const isTelemetryIngestionBudgetLimited: (
   return (
     resolved.project.dailyBudget.bytes !== null ||
     resolved.project.rateLimit.bytes !== null ||
-    resolved.ingestionKey !== null
+    resolved.ingestionKey !== null ||
+    (resolved.projectTotal?.dailyBudget.bytes ?? null) !== null ||
+    (resolved.projectTotal?.rateLimit.bytes ?? null) !== null
   );
 };
 
@@ -1042,6 +1338,12 @@ export interface TelemetryIngestionBudgetSignalStatus {
   signal: TelemetryIngestionBudgetSignal;
   dailyBudgetBytes: number | null;
   dailyBudgetSource: TelemetryIngestionBudgetLimitSource | null;
+  /*
+   * Admin's own per-signal daily cap (instance default or project override),
+   * before applying a project-admin signal share. Present for project-scope
+   * signal rows so the Usage page can show the ceiling for each signal.
+   */
+  adminDailyBudgetBytes?: number | null | undefined;
   rateLimitBytesPerSecond: number | null;
   rateLimitSource: TelemetryIngestionBudgetLimitSource | null;
   usedBytes: number | null;
@@ -1051,6 +1353,24 @@ export interface TelemetryIngestionBudgetSignalStatus {
   percentUsed: number | null;
   state: TelemetryIngestionBudgetState;
   // When the warning was crossed and the budget used up today (ISO), if so.
+  warningCrossedAt: string | null;
+  exhaustedAt: string | null;
+}
+
+/*
+ * Today's across-all-signals total budget status for a project (issue #11838).
+ */
+export interface TelemetryIngestionBudgetTotalStatus {
+  dailyBudgetBytes: number | null;
+  dailyBudgetSource: TelemetryIngestionBudgetLimitSource | null;
+  rateLimitBytesPerSecond: number | null;
+  rateLimitSource: TelemetryIngestionBudgetLimitSource | null;
+  usedBytes: number | null;
+  droppedBytes: number | null;
+  droppedRequests: number | null;
+  throttledRequests: number | null;
+  percentUsed: number | null;
+  state: TelemetryIngestionBudgetState;
   warningCrossedAt: string | null;
   exhaustedAt: string | null;
 }
@@ -1115,6 +1435,8 @@ export interface TelemetryIngestionBudgetStatus {
   warningPercent: number;
   // false when the counters could not be read: every figure is then null.
   countersAvailable: boolean;
+  // Across-all-signals total budget for the project today, when set or active (#11838).
+  projectTotal?: TelemetryIngestionBudgetTotalStatus | null | undefined;
   project: TelemetryIngestionBudgetScopeStatus;
   // Each ingestion key of the project that has a budget or a rate of its own.
   ingestionKeys: Array<TelemetryIngestionBudgetScopeStatus>;
@@ -1203,8 +1525,45 @@ const readSignalStatus: (
     return null;
   }
 
+  const adminDaily: number | null = readStatusFigure(
+    value["adminDailyBudgetBytes"],
+  );
+
   return {
     signal: value["signal"],
+    dailyBudgetBytes: readStatusFigure(value["dailyBudgetBytes"]),
+    dailyBudgetSource: readStatusOneOf(
+      value["dailyBudgetSource"],
+      STATUS_SOURCES,
+    ),
+    ...(Object.prototype.hasOwnProperty.call(value, "adminDailyBudgetBytes")
+      ? { adminDailyBudgetBytes: adminDaily }
+      : {}),
+    rateLimitBytesPerSecond: readStatusFigure(value["rateLimitBytesPerSecond"]),
+    rateLimitSource: readStatusOneOf(value["rateLimitSource"], STATUS_SOURCES),
+    usedBytes: readStatusFigure(value["usedBytes"]),
+    droppedBytes: readStatusFigure(value["droppedBytes"]),
+    droppedRequests: readStatusFigure(value["droppedRequests"]),
+    throttledRequests: readStatusFigure(value["throttledRequests"]),
+    percentUsed: readStatusFigure(value["percentUsed"]),
+    state:
+      readStatusOneOf(value["state"], STATUS_STATES) ||
+      TelemetryIngestionBudgetState.Unknown,
+    warningCrossedAt: readStatusInstant(value["warningCrossedAt"]),
+    exhaustedAt: readStatusInstant(value["exhaustedAt"]),
+  };
+};
+
+const readTotalStatus: (
+  value: unknown,
+) => TelemetryIngestionBudgetTotalStatus | null = (
+  value: unknown,
+): TelemetryIngestionBudgetTotalStatus | null => {
+  if (!isStatusRecord(value)) {
+    return null;
+  }
+
+  return {
     dailyBudgetBytes: readStatusFigure(value["dailyBudgetBytes"]),
     dailyBudgetSource: readStatusOneOf(
       value["dailyBudgetSource"],
@@ -1480,6 +1839,9 @@ export const readTelemetryIngestionBudgetStatus: (
     }
   }
 
+  const projectTotal: TelemetryIngestionBudgetTotalStatus | null =
+    readTotalStatus(value["projectTotal"]);
+
   return {
     dayStartsAt: readStatusInstant(value["dayStartsAt"]) || "",
     resetsAt: resetsAt,
@@ -1490,6 +1852,7 @@ export const readTelemetryIngestionBudgetStatus: (
     ),
     // Only an explicit false: it adds a warning, so nothing else implies it.
     countersAvailable: value["countersAvailable"] !== false,
+    ...(projectTotal ? { projectTotal: projectTotal } : {}),
     project: project,
     ingestionKeys: ingestionKeys,
     // An older server sends none: no team or label has a budget there.
@@ -1556,6 +1919,8 @@ export interface TelemetryIngestionBudgetRefusal {
   kind: TelemetryIngestionBudgetRefusalKind;
   scope: TelemetryIngestionBudgetScope;
   signal: TelemetryIngestionBudgetSignal;
+  // True when refused by the project's total across-all-signals budget or rate (#11838).
+  isTotal?: boolean | undefined;
   // The sentence the sender is answered with.
   message: string;
   // For a rate refusal: when to come back.

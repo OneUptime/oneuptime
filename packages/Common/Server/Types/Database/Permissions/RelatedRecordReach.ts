@@ -1041,7 +1041,7 @@ export default class RelatedRecordReach {
   ): Promise<Record<string, unknown>> {
     const model: BaseModel = new modelType();
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
     let narrowed: Record<string, unknown> | null = null;
 
     for (const key of Object.keys(filter)) {
@@ -1193,7 +1193,7 @@ export default class RelatedRecordReach {
 
     const model: BaseModel = new data.modelType();
     const alwaysReadable: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     for (const [relation, value] of Object.entries(
       data.sort as Dictionary<unknown>,

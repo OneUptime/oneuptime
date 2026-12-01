@@ -67,7 +67,7 @@ flowchart TB
 | **위험 점수 매기기** | 설정 | 엔티티의 위험이 케이스를 여는지, 어떤 위험에서 여는지, 각 엔티티가 얼마나 중요한지 |
 | **삭제 요청** | 설정 | 요청에 따라 삭제된 사람과 각 삭제가 바꾼 내용 |
 
-한 번 설정하면 되는 **탐지**, **AI**, **연결** 과 **설정** 은 열기 전까지 접혀 있습니다. 보안이 처음이라면 [보안 시작하기](/docs/telemetry/security-getting-started)에서 두 번의 클릭으로 설정할 수 있습니다.
+한 번 설정하면 되는 **탐지**, **플레이북**, **AI**, **연결** 과 **설정** 은 열기 전까지 접혀 있습니다. 보안이 처음이라면 [보안 시작하기](/docs/telemetry/security-getting-started)에서 두 번의 클릭으로 설정할 수 있습니다.
 
 ## 시작하기 전에
 
@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps(Chronicle) UDM 이벤트(`metadata.event_type` 등) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Google SecOps 탐지와 경고: SOAR 웹훅과 탐지 스트림 | `secops-alert`, `detection` |
 | `crowdsec` | CrowdSec 경고. `http` 알림 플러그인이 보내는 그대로([CrowdSec](/docs/integrations/crowdsec) 참고) | `crowdsec-alert` |
+| `neuvector` | NeuVector(SUSE Security) JSON 웹훅 및 syslog 페이로드: 런타임 위협, 인시던트, 위반, CVE 스캔 보고서, 규정 준수 탐지 결과([NeuVector](/docs/integrations/neuvector) 참고) | `neuvector-webhook` |
 | `generic` | 그 밖의 모든 JSON. 일반적인 필드 이름으로 읽음 | 없음 |
 
 형식은 `?format=`, `x-oneuptime-security-event-format` 헤더, 또는 최상위 `"format"` 필드로 지정합니다. 지정하지 않으면 이벤트마다 형식을 따로 판단하므로, 웹훅 하나에 탐지와 원시 이벤트를 섞어 보낼 수 있습니다.
@@ -268,6 +269,7 @@ Key Vault, 스토리지 계정, Azure SQL 데이터베이스는 각각 모든 �
 | Google Workspace | 로그인, Google 자체 탐지, 관리자 변경과 앱 액세스 허용, 드라이브 공유 | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | 방화벽이 엣지에서 차단, 챌린지, 로그 기록한 것, HTTP Activity로 | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | 알림 플러그인이 보내는 경고를 Detection Finding으로, 그리고 차단한 주소의 밴 | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | JSON 웹훅으로 전송되는 컨테이너 런타임 경고와 CVE 스캔 보고서, 그리고 플레이북에서의 컨테이너 격리 | [NeuVector](/docs/integrations/neuvector) |
 
 - 제품 자체의 경고 중 **케이스를 여는 기준**(다른 수준을 고르지 않는 한 **높음 이상**, 또는 **없음**) 이상인 것은 그 대상인 사용자, 호스트, 주소별로 묶여 [케이스](/docs/telemetry/security-cases) 를 엽니다.
 - 연결은 레코드가 설명하는 활동 시각이 아니라, 제품이 레코드를 만든 시각을 기준으로 읽습니다. 매시간 실행되는 SIEM 규칙은 일치한 이벤트보다 한참 뒤에 탐지를 만들지만, 그것도 가져옵니다.
@@ -405,7 +407,7 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 
 주소별로 세는 탐지 규칙은 규칙 라이브러리의 규칙처럼 `principalIp` 또는 `targetIp` 별로 세야 합니다. 이 필드는 해시하는 규칙의 토큰 뒤에 있는 주소를 밝힙니다. `openstack.audit.initiator_address` 나 `asa.src_ip` 같은 형식 고유의 주소 필드는 로그가 쓴 주소만 담으므로, 스크럽 규칙이 주소를 숨긴 곳에서는 비어 있습니다.
 
-사용자를 지우거나 마스킹하는 규칙도 같은 방식으로 사용자를 숨깁니다. 이벤트가 사용자를 밝힐 자리마다 **원본 사용자** 또는 **대상 사용자** 가 스크럽 규칙이 사용자를 숨겼다고 알려 줍니다. 보안 이벤트가 사용자를 읽는 곳에서는 해시하는 규칙이 보안 이벤트를 위해 그 사용자를 보관합니다. 요청의 `enduser.id` 나 `user.id` , AI 호출의 사용자, 그리고 로그 줄이 가리키는 사용자(예: 클라우드 감사 로그의 주체)입니다. 그래서 이벤트는 토큰 뒤의 사용자를 밝히고, 그 사용자에 관한 케이스는 계정을 밝히며, 플레이북은 다른 사용자와 마찬가지로 그 계정에 대응할 수 있습니다. 규칙이 남긴 값은 `oneuptime.principal_user_hashed_as` 또는 `oneuptime.target_user_hashed_as` 에 있으므로, 토큰만 담긴 로그와 트레이스에서 그 사용자를 찾을 수 있습니다. 보관된 사용자가 없는 토큰(예: 토큰에 키가 없던 때 만든 토큰)은 그대로 이벤트의 사용자로 남습니다. 규칙은 이를 하나의 계정으로 세며, 어떤 플레이북도 이에 대응하지 않습니다.
+사용자를 지우거나 마스킹하는 규칙도 같은 방식으로 사용자를 숨깁니다. 이벤트가 사용자를 밝힐 자리마다 **원본 사용자** 또는 **대상 사용자** 가 스크럽 규칙이 사용자를 숨겼다고 알려 줍니다. 보안 이벤트가 사용자를 읽는 곳에서는 해시하는 규칙이 보안 이벤트를 위해 그 사용자를 보관합니다. 요청의 `enduser.id` 나 `user.id` , AI 호출의 사용자, 그리고 로그 줄이 가리키는 사용자(예: 클라우드 감사 로그의 주체)입니다. 그래서 이벤트는 토큰 뒤의 사용자를 밝히고, 그 사용자에 관한 케이스는 계정을 밝히며, 플레이북은 다른 사용자와 마찬가지로 그 계정에 대응할 수 있습니다. 규칙이 남긴 값은 `oneuptime.principal_user_hashed_as` 또는 `oneuptime.target_user_hashed_as` 에 있으므로, 토큰만 담긴 로그와 트레이스에서 그 사용자를 찾을 수 있습니다. 보관된 사용자가 없는 토큰(예: 토큰에 키가 없던 때 만든 토큰)은 그대로 이벤트의 사용자로 남습니다. 규칙은 이를 하나의 계정으로 세며, 어떤 플레이북도 이에 대응하지 않습니다. 모든 이벤트의 사용자가 숨겨진 케이스는 **대응 계획** 에서 그 사실을 알려 줍니다. 계정을 정지하는 대신 ID 공급자나 앱 자체의 로그에서 계정을 찾으라고 안내하며, **스크럽 규칙 열기** 를 함께 보여 줍니다.
 
 이벤트 패널은 **원본 사용자** 및 **대상 사용자**에 표시되는 사용자 아래에 이를 알려 줍니다. 로그의 경우 “로그에서는 …(으)로 해시됨”, 트레이스에서 읽은 사용자의 경우 “트레이스에서는 …(으)로 해시됨”로 표시되며, …는 토큰입니다. 토큰은 링크이며, 이벤트 하루 전부터 하루 후까지 로그나 트레이스에서 사용자를 읽은 필드를 대상으로 그 토큰을 검색합니다. 그 필드는 로그 줄의 본문이나 속성 중 하나, 또는 `user.id` 나 AI 호출의 사용자 같은 스팬의 속성입니다. 그 필드는 `oneuptime.principal_user_hashed_field` 또는 `oneuptime.target_user_hashed_field` 에 있습니다. 요청에 따라 삭제된 사용자에게는 대신 **요청에 따라 삭제됨** 표시가 나타나고, 이벤트에는 그 토큰이 표시됩니다. [개인 삭제](#개인-삭제)를 참조하세요.
 

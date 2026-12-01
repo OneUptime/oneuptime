@@ -111,6 +111,8 @@ const TWO_FACTOR: ReauthenticationMethods = {
 let methods: ReauthenticationMethods;
 // Where Sign In Again takes this session, as the server says (#10217).
 let signInAgain: ReauthenticationSignInAgain | null;
+// Whether a password account's session signed in through a provider (#10528).
+let signedInWithProvider: boolean;
 let isConfirmed: boolean;
 let confirmations: Array<JSONObject>;
 let confirmationAnswers: Array<HTTPResponse<JSONObject> | HTTPErrorResponse>;
@@ -125,6 +127,7 @@ function statusAnswer(): HTTPResponse<JSONObject> {
       windowInMinutes: 10,
       methods: methods as unknown as JSONObject,
       signInAgain: signInAgain as unknown as JSONObject,
+      ...(signedInWithProvider ? { signedInWithProvider: true } : {}),
     },
     {},
   );
@@ -205,6 +208,7 @@ beforeAll(async () => {
 beforeEach(() => {
   methods = PASSWORD_ONLY;
   signInAgain = null;
+  signedInWithProvider = false;
   isConfirmed = false;
   confirmations = [];
   confirmationAnswers = [];
@@ -1422,6 +1426,8 @@ describe("in the Admin Dashboard, in its own words (#10216)", () => {
         REAUTHENTICATION_PROMPT_COPY.signInAgainVercel,
         REAUTHENTICATION_PROMPT_COPY.signInAgainVercelWithLink,
         REAUTHENTICATION_PROMPT_COPY.signInAgainVercelWithoutLink,
+        // Pre-migration provider session password hint (#10528).
+        REAUTHENTICATION_PROMPT_COPY.neverSetPassword,
       ]) {
         expect({ language: language, key: key, words: admin[key] }).toEqual({
           language: language,
@@ -1431,4 +1437,81 @@ describe("in the Admin Dashboard, in its own words (#10216)", () => {
       }
     }
   });
+});
+
+describe("existing pre-migration account whose session signed in through a provider (#10528)", () => {
+  afterEach(async () => {
+    await inLanguage("en");
+  });
+
+  test("a Google/provider session asked for a password shows the Forgot password? guidance line", async () => {
+    methods = PASSWORD_ONLY;
+    signedInWithProvider = true;
+
+    await openPrompt();
+
+    expect(screen.getByTestId("reauthentication-password")).toBeVisible();
+    expect(
+      readText(screen.getByTestId("reauthentication-never-set-password")),
+    ).toBe(
+      "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.",
+    );
+  });
+
+  test("a normal password session does not show the Forgot password? guidance line", async () => {
+    methods = PASSWORD_ONLY;
+    signedInWithProvider = false;
+
+    await openPrompt();
+
+    expect(screen.getByTestId("reauthentication-password")).toBeVisible();
+    expect(
+      screen.queryByTestId("reauthentication-never-set-password"),
+    ).toBeNull();
+  });
+
+  test.each([
+    [
+      "German",
+      "de",
+      () => {
+        return DE;
+      },
+    ],
+    [
+      "Persian",
+      "fa",
+      () => {
+        return FA;
+      },
+    ],
+    [
+      "Arabic",
+      "ar",
+      () => {
+        return AR;
+      },
+    ],
+  ] as Array<[string, string, () => Record<string, string>]>)(
+    "in %s, translates the Forgot password? guidance line",
+    async (
+      _name: string,
+      language: string,
+      words: () => Record<string, string>,
+    ) => {
+      methods = PASSWORD_ONLY;
+      signedInWithProvider = true;
+
+      await inLanguage(language);
+      await openPrompt();
+
+      const expected: string =
+        words()[REAUTHENTICATION_PROMPT_COPY.neverSetPassword]!;
+      expect(expected).toBeTruthy();
+      expect(expected).not.toBe(REAUTHENTICATION_PROMPT_COPY.neverSetPassword);
+      expect(
+        readText(screen.getByTestId("reauthentication-never-set-password")),
+      ).toBe(withoutIsolateMarks(expected).replace(/\s+/g, " ").trim());
+    },
+  );
 });

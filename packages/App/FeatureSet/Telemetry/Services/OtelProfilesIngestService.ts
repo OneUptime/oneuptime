@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import {
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
@@ -264,15 +266,15 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
 
       if (!resourceProfiles || !Array.isArray(resourceProfiles)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceProfiles. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceProfiles (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceProfiles format".
          */
         logger.warn(
-          "No resourceProfiles to ingest (empty or lost body); skipping batch.",
+          "No resourceProfiles to ingest (empty body); skipping batch.",
         );
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
@@ -1036,6 +1038,17 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       if (totalProfilesProcessed === 0) {
         logger.warn("No valid profiles were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalProfilesProcessed, {
+          "telemetry.signal": "profiles",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalProfilesProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

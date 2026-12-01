@@ -99,7 +99,12 @@ function referencedVariables(source: string): Set<string> {
       inner = inner.replace(/\b\w+=/g, "");
 
       for (const token of inner.match(/[A-Za-z_][A-Za-z0-9_]*/g) || []) {
-        if (token !== "this" && token !== "concat") {
+        if (
+          token !== "this" &&
+          token !== "concat" &&
+          token !== "true" &&
+          token !== "false"
+        ) {
           names.add(token);
         }
       }
@@ -278,30 +283,41 @@ describe("UserOnCallShiftReminder.hbs", () => {
     expect(html).toContain("Your on-call shift on Payments starts in 1 hour");
   });
 
-  test("renders every detail row from the builder's vars", () => {
+  test("renders concise detail rows from the builder's vars", () => {
     const html: string = render(message.templateType, message.vars);
 
+    expect(html).toContain("Schedule:");
+    expect(html).toContain("On-Call Policies:");
     expect(html).toContain("Payments Policy");
+    expect(html).toContain("Starts:");
     expect(html).toContain("Thu 3 Sep 18:00 Europe/Berlin");
+    expect(html).toContain("Ends:");
     expect(html).toContain("Fri 4 Sep 18:00 Europe/Berlin");
-    expect(html).toContain("Reminder Lead Time:");
-    expect(html).toContain("1 hour");
+    expect(html).not.toContain("Reminder Lead Time:");
     expect(html).toContain(message.vars["description"]!);
   });
 
-  test("links to the schedule twice: the button and a copyable line", () => {
+  test("links to the schedule with 'View Schedule' and offers 'Get Cover' for own shifts", () => {
     const html: string = render(message.templateType, message.vars);
     const link: string = message.vars["scheduleViewLink"]!;
+    const coverLink: string = message.vars["getCoverLink"]!;
 
     expect(link).toContain("/project-1/on-call-duty/schedules/schedule-1");
+    expect(coverLink).toContain("/project-1/on-call-duty/user-overrides?");
+    expect(coverLink).toContain("coverStartsAt=");
+    expect(coverLink).toContain("coverEndsAt=");
+    expect(html).toContain("View Schedule");
+    expect(html).toContain("Get Cover");
     expect(html.split(link).length - 1).toBeGreaterThanOrEqual(2);
+    expect(html).toContain(Handlebars.escapeExpression(coverLink));
     expect(html).not.toContain('href=""');
   });
 
-  test("shows the 'Covering For' row only for a covering shift", () => {
+  test("shows 'Covering For' and omits 'Get Cover' for a covering shift", () => {
     const plain: string = render(message.templateType, message.vars);
 
     expect(plain).not.toContain("Covering For:");
+    expect(plain).toContain("Get Cover");
 
     const covering: ShiftReminderMessage =
       OnCallShiftReminderRunner.buildReminderMessage({
@@ -325,6 +341,7 @@ describe("UserOnCallShiftReminder.hbs", () => {
 
     expect(html).toContain("Covering For:");
     expect(html).toContain("Alice Andersson");
+    expect(html).not.toContain("Get Cover");
   });
 
   test("renders the catch-up variant (same template, 'Heads up' wording)", () => {
@@ -349,13 +366,15 @@ describe("UserOnCallShiftReminder.hbs", () => {
      */
     expect(html).toContain("Heads up: your on-call shift on Payments");
     expect(html).not.toContain("now starts in");
+    expect(html).toContain("Get Cover");
   });
 
   test("leaves no unresolved mustache and tells the recipient where to change the reminder", () => {
     const html: string = render(message.templateType, message.vars);
 
     expect(html).not.toContain("{{");
-    expect(html).toContain("Calendar Feed page under User Settings");
+    expect(html).toContain("Notification Settings");
+    expect(html).toContain("Calendar Feed");
     expect(html).toContain("reassigned");
   });
 
@@ -369,7 +388,7 @@ describe("UserOnCallShiftReminder.hbs", () => {
         "coveringFor",
         "description",
         "endsAt",
-        "leadText",
+        "getCoverLink",
         "policyNames",
         "remainingText",
         "scheduleName",

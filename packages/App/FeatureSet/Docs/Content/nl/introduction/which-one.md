@@ -96,7 +96,7 @@ Gebruik Hosts voor alle nieuwe Linux-, Windows- en macOS-servers. Server- / VM-m
 | [Server- / VM-monitor](/docs/monitor/server-monitor) | Verouderde monitor gevoed door de Infrastructure Agent, met criteria die meldingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je al Server- / VM-monitors hebt draaien en die zo wilt houden. |
 | [Hosts](/docs/telemetry/hosts) | Aanbevolen voor alle nieuwe servers: OpenTelemetry Collector beheerd via OpAMP, met statistieken, logs, processen, Host-monitors en koppelingen naar services en traces. | Je een nieuwe server of VM toevoegt of vlootbrede infrastructuurobservability met beheer op afstand wilt. |
 
-Een Server- / VM-monitor gebruikt de geheime sleutel van de monitor; Hosts gebruikt een innamesleutel.
+Een Server- / VM-monitor gebruikt de geheime sleutel van de monitor; Hosts gebruikt een ingestiesleutel.
 
 ## Website-, API-, Synthetische of Real User Monitoring?
 

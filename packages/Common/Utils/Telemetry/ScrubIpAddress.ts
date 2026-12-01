@@ -86,6 +86,44 @@ export default class ScrubIpAddress {
    * share: an address found as it is written and as its escapes read.
    */
   public static findRanges(text: string): Array<ScrubIpAddressRange> {
+    if (!text) {
+      return [];
+    }
+
+    let dots: number = 0;
+    let digits: number = 0;
+    let mayHoldAddress: boolean = false;
+
+    for (let index: number = 0; index < text.length; index++) {
+      const code: number = text.charCodeAt(index);
+
+      if (code === 0x3a || code === 0x25 || code >= 0x0660) {
+        // ":", "%", or non-ASCII digit / fullwidth form.
+        mayHoldAddress = true;
+        break;
+      }
+
+      if (code === 0x2e) {
+        dots++;
+
+        if (dots >= 3 && digits >= 4) {
+          mayHoldAddress = true;
+          break;
+        }
+      } else if (code >= 0x30 && code <= 0x39) {
+        digits++;
+
+        if (dots >= 3 && digits >= 4) {
+          mayHoldAddress = true;
+          break;
+        }
+      }
+    }
+
+    if (!mayHoldAddress) {
+      return [];
+    }
+
     return findDetectorRanges(IP_ADDRESS_DETECTORS, text);
   }
 
@@ -115,10 +153,24 @@ export default class ScrubIpAddress {
    * the detectors read it (#11340): "１９２．０．２．１" is "192.0.2.1". Text
    * that is no address comes back as it is.
    */
+  private static isPlainAsciiAddress(address: string): boolean {
+    for (let index: number = 0; index < address.length; index++) {
+      const code: number = address.charCodeAt(index);
+
+      if (code >= 0x80 || code === 0x25) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   public static canonicalize(address: string): string {
-    const trimmed: string = foldFullwidthLetters(
-      foldDigits(PercentDecodedText.readableOf(address)),
-    ).trim();
+    const trimmed: string = ScrubIpAddress.isPlainAsciiAddress(address)
+      ? address.trim()
+      : foldFullwidthLetters(
+          foldDigits(PercentDecodedText.readableOf(address)),
+        ).trim();
 
     if (!IP.isIP(trimmed)) {
       return address;
@@ -136,6 +188,13 @@ export default class ScrubIpAddress {
    * IPv4-mapped address is an IPv4 address.
    */
   public static mask(address: string): string {
+    if (
+      ScrubIpAddress.isPlainAsciiAddress(address) &&
+      address.indexOf(":") === -1
+    ) {
+      return IPV4_ADDRESS_MASK;
+    }
+
     return ScrubIpAddress.canonicalize(address).includes(":")
       ? IPV6_ADDRESS_MASK
       : IPV4_ADDRESS_MASK;

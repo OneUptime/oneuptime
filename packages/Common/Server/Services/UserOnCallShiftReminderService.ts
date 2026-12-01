@@ -4,11 +4,13 @@ import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import Model, {
+  DEFAULT_MINUTES_BEFORE_SHIFT,
   MAX_MINUTES_BEFORE_SHIFT,
   MIN_MINUTES_BEFORE_SHIFT,
 } from "../../Models/DatabaseModels/UserOnCallShiftReminder";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import PostgresErrorTranslator from "../Utils/Database/PostgresErrorTranslator";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import PositiveNumber from "../../Types/PositiveNumber";
 
@@ -102,6 +104,56 @@ export class Service extends DatabaseService<Model> {
     }
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * Seeds the default 24-hour (1 day) reminder when a user joins a project and
+   * has no reminders configured there yet (#11840). Idempotent and safe under
+   * concurrent calls: leaves existing reminders untouched and ignores a racing
+   * duplicate insert. Returns true when a row was created, false otherwise.
+   */
+  @CaptureSpan()
+  public async addDefaultReminderForUser(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<boolean> {
+    const existingCount: PositiveNumber = await this.countBy({
+      query: {
+        projectId: projectId,
+        userId: userId,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (existingCount.toNumber() > 0) {
+      return false;
+    }
+
+    const reminder: Model = new Model();
+    reminder.projectId = projectId;
+    reminder.userId = userId;
+    reminder.minutesBeforeShift = DEFAULT_MINUTES_BEFORE_SHIFT;
+
+    try {
+      await this.create({
+        data: reminder,
+        props: {
+          isRoot: true,
+        },
+      });
+      return true;
+    } catch (err) {
+      if (
+        err instanceof BadDataException ||
+        PostgresErrorTranslator.isUniqueViolation(err)
+      ) {
+        return false;
+      }
+
+      throw err;
+    }
   }
 
   /*

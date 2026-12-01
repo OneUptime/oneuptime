@@ -192,7 +192,7 @@ describe("the sentences #7824 renamed", () => {
     }
 
     expect(nested(ENGLISH, NAVIGATION_PATH)).toBe(
-      "Forms anyone can fill in that create incidents or maintenance events.",
+      "Forms anyone can fill in that create incidents, alerts, or maintenance events.",
     );
   });
 

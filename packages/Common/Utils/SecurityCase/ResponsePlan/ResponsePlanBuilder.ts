@@ -74,6 +74,10 @@ import {
   getCaseHiddenClientAddress,
 } from "../../SecurityEvent/ScrubbedAddress";
 import {
+  HiddenEventUser,
+  getCaseHiddenUser,
+} from "../../SecurityEvent/ScrubbedUser";
+import {
   RESPONSE_STEP_KINDS,
   getResponseStepKey,
   hashText,
@@ -156,6 +160,7 @@ import {
   STEP_FALSE_POSITIVE,
   STEP_FALSE_POSITIVE_VALUE,
   STEP_FIND_HIDDEN_ADDRESS,
+  STEP_FIND_HIDDEN_USER,
   STEP_FIX_ACCOUNT_CHANGES,
   STEP_FIX_BRUTE_FORCE,
   STEP_FIX_C2,
@@ -184,6 +189,7 @@ import {
   STEP_RUN_RUNNING,
   STEP_RUN_WAITING,
   STEP_TAKE,
+  USER_HIDDEN_FROM_CASE,
 } from "./ResponsePlanWords";
 
 /*
@@ -1804,6 +1810,47 @@ export function buildResponsePlan(input: ResponsePlanInput): ResponsePlan {
         : { template: CLAIMED_NOT_VERIFIED, values: {} },
       isDetailWarning: true,
       isOutsideOneUptime: true,
+    });
+  }
+
+  /*
+   * Where the plan would say to suspend the account, a case whose every
+   * event had its user hidden by a scrub rule says so (#10435). Redact and
+   * Mask leave no user, and a Hash rule's token the user vault could not
+   * name is no account to act on (getEntityAsActionable), so the case has
+   * no user step - and nothing said why. The step is to find the account
+   * where its sign-ins are still written, the line under it says a scrub
+   * rule hid it, and Open Scrub Rules opens the logs' or the traces' rules.
+   * Once the vault names the user behind a token (#10632), the events name
+   * the account, and the plan says to suspend it as it does any other. No
+   * check of OneUptime's reads it: a person finds the account.
+   */
+  const hiddenUser: HiddenEventUser | null = containEntities.some(
+    (entity: SecurityEntity): boolean => {
+      return entity.type === SecurityEntityType.User;
+    },
+  )
+    ? null
+    : getCaseHiddenUser(input.matches);
+
+  if (hiddenUser) {
+    add({
+      key: getResponseStepKey(RESPONSE_STEP_KINDS.hiddenUser),
+      phase: ResponsePhase.Contain,
+      text: { template: STEP_FIND_HIDDEN_USER, values: {} },
+      detail: { template: USER_HIDDEN_FROM_CASE, values: {} },
+      isDetailWarning: true,
+      isOutsideOneUptime: true,
+      action: hiddenUser.signal
+        ? {
+            kind: ResponseActionKind.OpenRoute,
+            title: ACTION_OPEN_SCRUB_RULES,
+            link: {
+              kind: ResponseLinkKind.OpenScrubRules,
+              signal: hiddenUser.signal,
+            },
+          }
+        : undefined,
     });
   }
 

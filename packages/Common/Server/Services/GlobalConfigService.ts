@@ -73,6 +73,17 @@ import TelemetryIngestionBudgetSettings from "../Utils/Telemetry/TelemetryIngest
 import TelemetryIngestionBudgetValidation, {
   isTelemetryIngestionBudgetInstanceSettingTouched,
 } from "../Utils/Telemetry/TelemetryIngestionBudgetValidation";
+import TelemetryRetentionLimits, {
+  isTelemetryRetentionServerLimitTouched,
+} from "../Utils/Telemetry/TelemetryRetentionLimits";
+import {
+  GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN,
+  GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN,
+  getTelemetryRetentionDefaultProblem,
+  getTelemetryRetentionLimitProblem,
+  normalizeTelemetryRetentionLimitValue,
+  readTelemetryRetentionLimitDays,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 import ServerChannelSetup from "../Utils/ServerSending/ServerChannelSetup";
 import ServerSendingStatusUtil, {
   ServerSendingChannel,
@@ -678,6 +689,114 @@ export class Service extends DatabaseService<Model> {
     }
 
     Service.applyResolvedRecordRetentionLimitRules(data, stored);
+  }
+
+  /*
+   * The server's limits on how long projects keep telemetry data (issue
+   * #11838): maxTelemetryRetentionInDays and defaultTelemetryRetentionInDays,
+   * each a whole number of days (1..3650) or empty (null = no limit / 15-day
+   * product default). A default longer than the maximum is refused; lowering
+   * the maximum below the stored default brings the default down with it.
+   */
+  public static applyTelemetryRetentionLimitRules(
+    data: Record<string, unknown>,
+    stored: Record<string, unknown>,
+  ): void {
+    const writesMax: boolean =
+      data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN] !== undefined;
+    const writesDefault: boolean =
+      data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN] !== undefined;
+
+    if (!writesMax && !writesDefault) {
+      return;
+    }
+
+    if (writesMax) {
+      const problem: string | null = getTelemetryRetentionLimitProblem({
+        value: data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN],
+        allowZero: false,
+        label: "Maximum Telemetry Retention (Days)",
+      });
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN] =
+        normalizeTelemetryRetentionLimitValue(
+          data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN],
+        );
+    }
+
+    const effectiveMax: number | null = readTelemetryRetentionLimitDays(
+      writesMax
+        ? data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN]
+        : stored[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN],
+    );
+
+    if (writesDefault) {
+      const problem: string | null = getTelemetryRetentionDefaultProblem({
+        value: data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN],
+        maxInDays: effectiveMax,
+      });
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN] =
+        normalizeTelemetryRetentionLimitValue(
+          data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN],
+        );
+
+      return;
+    }
+
+    if (writesMax && effectiveMax !== null) {
+      const storedDefault: number | null = readTelemetryRetentionLimitDays(
+        stored[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN],
+      );
+
+      if (storedDefault !== null && storedDefault > effectiveMax) {
+        data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN] = effectiveMax;
+      }
+    }
+  }
+
+  private async applyTelemetryRetentionLimitRulesOnUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!isTelemetryRetentionServerLimitTouched(data)) {
+      return;
+    }
+
+    const current: Model | null = await this.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        maxTelemetryRetentionInDays: true,
+        defaultTelemetryRetentionInDays: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const stored: Record<string, unknown> = {
+      [GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN]: current?.getColumnValue(
+        GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN,
+      ),
+      [GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN]:
+        current?.getColumnValue(
+          GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN,
+        ),
+    };
+
+    Service.applyTelemetryRetentionLimitRules(data, stored);
   }
 
   /*
@@ -1650,6 +1769,9 @@ export class Service extends DatabaseService<Model> {
     }
 
     ProjectMiddleware.forgetMasterApiKeyConfig();
+    RealtimeAccessChanges.announce({
+      kind: RealtimeAccessChangeKind.MasterApiKeyChanged,
+    });
 
     return masterApiKey;
   }
@@ -2256,6 +2378,10 @@ export class Service extends DatabaseService<Model> {
     Service.applyTelemetryIngestionBudgetRules(
       createBy.data as unknown as Record<string, unknown>,
     );
+    Service.applyTelemetryRetentionLimitRules(
+      createBy.data as unknown as Record<string, unknown>,
+      {},
+    );
     Service.applyAmazonSesAuthenticationRules(
       createBy.data as unknown as Record<string, unknown>,
     );
@@ -2316,6 +2442,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data as unknown as Record<string, unknown>,
     );
     await this.applyResolvedRecordRetentionLimitRulesOnUpdate(updateBy);
+    await this.applyTelemetryRetentionLimitRulesOnUpdate(updateBy);
     await this.prepareCallAndSmsGateway(updateBy);
 
     if (updateBy.data.telegramWebhookSecretToken !== undefined) {
@@ -2559,6 +2686,9 @@ export class Service extends DatabaseService<Model> {
       updatedMasterApiKeyFields.isMasterApiKeyEnabled !== undefined
     ) {
       ProjectMiddleware.forgetMasterApiKeyConfig();
+      RealtimeAccessChanges.announce({
+        kind: RealtimeAccessChangeKind.MasterApiKeyChanged,
+      });
     }
 
     if (
@@ -2579,6 +2709,14 @@ export class Service extends DatabaseService<Model> {
       )
     ) {
       TelemetryIngestionBudgetSettings.clearInstanceCache();
+    }
+
+    if (
+      isTelemetryRetentionServerLimitTouched(
+        onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      TelemetryRetentionLimits.clearServerCache();
     }
 
     // Turned on or off: this server's next push reads the switch again.

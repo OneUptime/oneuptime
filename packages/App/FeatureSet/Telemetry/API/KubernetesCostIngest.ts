@@ -15,6 +15,7 @@ import BadRequestException from "Common/Types/Exception/BadRequestException";
 import { JSONObject } from "Common/Types/JSON";
 import { MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST } from "Common/Types/Kubernetes/KubernetesCostIngest";
 import TelemetryQueueService from "../Services/Queue/TelemetryQueueService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import logger from "Common/Server/Utils/Logger";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
@@ -45,6 +46,10 @@ const readCostBody: RequestHandler = RequestBodyAfterAuthentication.readBody(
 router.post(
   "/kubernetes-cost/ingest",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware(
+    "kubernetes-cost",
+    TelemetryIngestSurface.KubernetesCost,
+  ),
   TelemetryIngest.forSurface(
     TelemetryIngestSurface.KubernetesCost,
     readCostBody,

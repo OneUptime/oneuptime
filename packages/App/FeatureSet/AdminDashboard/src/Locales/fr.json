@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "Supprime son mot de passe, ses clés d'accès, clés de sécurité, applications d'authentification et codes de secours, et désactive l'authentification à deux facteurs. Cette action est irréversible.",
       "clearSignInMasterAdminConfirmation": "Cette personne est administrateur principal. Je comprends qu'elle aura besoin du SSO ou d'un lien de réinitialisation du mot de passe pour se connecter.",
       "clearSignInModalSubmit": "Effacer les paramètres de connexion",
-      "clearSignInSuccess": "Paramètres de connexion effacés. Les sessions ouvertes sans SSO ont pris fin."
+      "clearSignInSuccess": "Paramètres de connexion effacés. Les sessions ouvertes sans SSO ont pris fin.",
+      "clearSignInAlreadyCleared": "Ses paramètres de connexion ont déjà été effacés."
     },
     "userProjects": {
       "title": "Projets de l'utilisateur",
@@ -341,8 +342,14 @@
         "dailyEditButton": "Modifier les budgets quotidiens",
         "rateCardTitle": "Limites de débit de ce projet",
         "rateCardDescription": "Facultatif. La limite de débit propre à ce projet pour chaque signal, à la place de la valeur par défaut de l'instance. Laissez un signal vide pour la valeur par défaut de l'instance, ou saisissez 0 pour n'avoir aucune limite.",
-        "rateEditButton": "Modifier les limites de débit"
-      }
+        "rateEditButton": "Modifier les limites de débit",
+        "totalCardTitle": "Budget total pour ce projet",
+        "totalCardDescription": "Le budget combiné propre à ce projet pour tous les signaux de télémétrie, à la place du réglage par défaut de l'instance. Laissez vide pour la valeur par défaut, ou saisissez 0 pour aucune limite.",
+        "totalEditButton": "Modifier le budget total"
+      },
+      "telemetryRetentionCardTitle": "Limite de rétention des données de télémétrie",
+      "telemetryRetentionCardDescription": "Exception facultative propre à ce projet à la rétention maximale du serveur. Laissez vide pour le maximum du serveur, ou saisissez 0 pour aucune limite.",
+      "telemetryRetentionEditButton": "Modifier la limite de rétention"
     },
     "projectSubscription": {
       "title": "Abonnement du projet",
@@ -674,7 +681,10 @@
         "metricEditButton": "Modifier les paramètres",
         "usageCardTitle": "Rétention de l'utilisation de la télémétrie",
         "usageCardDescription": "La durée de conservation de l'utilisation quotidienne de la télémétrie de chaque projet, avec ou sans facturation.",
-        "usageEditButton": "Modifier la rétention de l'utilisation de la télémétrie"
+        "usageEditButton": "Modifier la rétention de l'utilisation de la télémétrie",
+        "telemetryCardTitle": "Télémétrie",
+        "telemetryCardDescription": "Définissez une rétention maximale de télémétrie pour tout le serveur et la rétention par défaut des nouveaux projets. S'applique aux journaux, traces, métriques, profils et événements de sécurité.",
+        "telemetryEditButton": "Modifier les limites de rétention de télémétrie"
       },
       "llmProviders": {
         "bannerTitle": "Besoin d'aide pour configurer les fournisseurs LLM ?",
@@ -692,7 +702,10 @@
         "resetEditButton": "Modifier l'avertissement et la réinitialisation",
         "rateCardTitle": "Limites de débit par défaut",
         "rateCardDescription": "Facultatif. Le débit maximal auquel chaque projet peut envoyer chaque signal, pour qu'une rafale ne puisse pas épuiser le budget d'une journée en quelques minutes. Les requêtes plus rapides reçoivent une réponse 429 et sont réessayées. Laissez un signal vide pour n'avoir aucune limite.",
-        "rateEditButton": "Modifier les limites de débit par défaut"
+        "rateEditButton": "Modifier les limites de débit par défaut",
+        "totalCardTitle": "Budget total par défaut",
+        "totalCardDescription": "Facultatif. Un budget quotidien et une limite de débit combinés pour tous les signaux de télémétrie de chaque projet. Le réglage propre au projet prévaut. Laissez vide pour aucune limite.",
+        "totalEditButton": "Modifier le budget total par défaut"
       }
     },
     "telemetryUsage": {
@@ -4180,6 +4193,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "Leurs mots de passe, clés d'accès, clés de sécurité, applications d'authentification et codes de secours sont supprimés. Cette action est irréversible. Les administrateurs principaux conservent les leurs.",
   "Cleared the sign-in settings of {{count}} people.": "Les paramètres de connexion de {{count}} personnes ont été effacés.",
   "Cleared the sign-in settings of {{count}} people._one": "Les paramètres de connexion de {{count}} personne ont été effacés.",
+  "These people's sign-in settings were already cleared.": "Les paramètres de connexion de ces personnes ont déjà été effacés.",
   "Made by {{name}} on {{date}}": "Créée par {{name}} le {{date}}",
   "Made on {{date}}": "Créée le {{date}}",
   "Ends in {{hint}}": "Se termine par {{hint}}",
@@ -4427,6 +4441,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Vous vous êtes connecté avec Vercel, qui ne peut pas confirmer que c'est bien vous : on ne peut pas demander à Vercel de vous faire vous reconnecter, et il n'indique pas quand vous vous êtes connecté.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "Choisissez plutôt Se connecter autrement, et connectez-vous avec un lien envoyé par e-mail.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "Définissez plutôt un mot de passe avec Mot de passe oublié ? sur la page de connexion, puis confirmez avec lui que c'est bien vous.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "Vous n'avez jamais défini de mot de passe OneUptime ? Définissez-en un avec Mot de passe oublié ? sur la page de connexion, puis confirmez avec lui que c'est bien vous.",
   "Enter your password to delete your account.": "Saisissez votre mot de passe pour supprimer votre compte.",
   "Enter your password and a code from your authenticator app to delete your account.": "Saisissez votre mot de passe et un code de votre application d'authentification pour supprimer votre compte.",
   "Enter your password, then use your security key, to delete your account.": "Saisissez votre mot de passe, puis utilisez votre clé de sécurité, pour supprimer votre compte.",
@@ -4737,5 +4752,60 @@
   "to navigate": "pour naviguer",
   "to select": "pour sélectionner",
   "to close": "pour fermer",
-  "LLM Observability": "Observabilité LLM"
+  "LLM Observability": "Observabilité LLM",
+  "Access Request Copied": "Demande d'accès copiée",
+  "Clear all": "Tout effacer",
+  "Copy Access Request": "Copier la demande d'accès",
+  "Could Not Copy": "Échec de la copie",
+  "Only someone who holds this permission, or a Project Owner, can grant it.": "Seule une personne qui détient cette autorisation, ou un Propriétaire du projet, peut l'accorder.",
+  "{{count}} permissions selected": "{{count}} autorisations sélectionnées",
+  "{{count}} permissions selected_one": "{{count}} autorisation sélectionnée",
+  "Ask a Project Admin for the {{role}} role (needs {{permission}}).": "Demandez le rôle {{role}} à un Administrateur du projet (nécessite {{permission}}).",
+  "Ask a Project Admin for the {{role}} role.": "Demandez le rôle {{role}} à un Administrateur du projet.",
+  "Ask a Project Owner for the {{role}} role (needs {{permission}}).": "Demandez le rôle {{role}} à un Propriétaire du projet (nécessite {{permission}}).",
+  "Ask a Project Owner for the {{role}} role.": "Demandez le rôle {{role}} à un Propriétaire du projet.",
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role (needs {{permission}})?": "Bonjour, j'ai besoin d'accéder à {{page}} ({{url}}). Pourriez-vous m'accorder le rôle {{role}} (nécessite {{permission}}) ?",
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role?": "Bonjour, j'ai besoin d'accéder à {{page}} ({{url}}). Pourriez-vous m'accorder le rôle {{role}} ?",
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me {{permission}}?": "Bonjour, j'ai besoin d'accéder à {{page}} ({{url}}). Pourriez-vous m'accorder {{permission}} ?",
+  "Hi, my access to {{page}} ({{url}}) is blocked: {{reason}}": "Bonjour, mon accès à {{page}} ({{url}}) est bloqué : {{reason}}",
+  "Hide password": "Masquer le mot de passe",
+  "One request refused {{time}}.": "Une requête refusée {{time}}.",
+  "OneUptime is still storing what this project already sent, so it refuses more for now.": "OneUptime stocke encore ce que ce projet a déjà envoyé : toute nouvelle télémétrie est donc refusée pour l'instant.",
+  "OneUptime's telemetry queue is nearly full, so it refuses telemetry from every project for now.": "La file d'attente de télémétrie de OneUptime est presque pleine : la télémétrie de tous les projets est donc refusée pour l'instant.",
+  "Refused While OneUptime Catches Up": "Refus pendant que OneUptime rattrape son retard",
+  "Refusing now": "Refus en cours",
+  "See what was refused": "Voir ce qui a été refusé",
+  "Show password": "Afficher le mot de passe",
+  "Team {{team}} blocks {{permissions}}.": "L'équipe {{team}} bloque {{permissions}}.",
+  "Teams {{teams}} block {{permissions}}.": "Les équipes {{teams}} bloquent {{permissions}}.",
+  "Telemetry refused in the past day because too much of it was waiting to be stored, not because of a budget. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "La télémétrie refusée au cours de la dernière journée parce que trop de données attendaient d'être stockées, et non à cause d'un budget. Ce qui est refusé est renvoyé par les émetteurs et arrive ainsi en retard, sauf si un émetteur abandonne entre-temps.",
+  "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{count}} requêtes refusées depuis le {{date}}, la dernière {{time}}.",
+  "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{count}} requête refusée depuis le {{date}}, la dernière {{time}}.",
+  "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}} : OneUptime stocke encore les données que ce projet a déjà envoyées, les nouvelles données sont donc refusées pour l'instant. Ce qui est refusé est renvoyé par les émetteurs et arrive ainsi en retard, sauf si un émetteur abandonne entre-temps.",
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}} : la file d'attente de télémétrie de OneUptime est presque pleine, les nouvelles données de tous les projets sont donc refusées pour l'instant. Ce qui est refusé est renvoyé par les émetteurs et arrive ainsi en retard, sauf si un émetteur abandonne entre-temps.",
+  "Click any image in the visual editor to resize it.": "Cliquez sur une image dans l'éditeur visuel pour la redimensionner.",
+  "Drag to resize. Double-click to reset.": "Glisser pour redimensionner. Double-cliquer pour réinitialiser.",
+  "Image size": "Taille de l'image",
+  "Original size": "Taille d'origine",
+  "Reset to original size": "Réinitialiser à la taille d'origine",
+  "Resize image": "Redimensionner l'image",
+  "Insert link": "Insérer un lien",
+  "Edit link": "Modifier le lien",
+  "Remove link": "Supprimer le lien",
+  "Open link": "Ouvrir le lien",
+  "Enter a valid URL.": "Saisissez une URL valide.",
+  "Optional display text": "Texte d’affichage facultatif",
+  "Remove image": "Supprimer l’image",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "Commencez une ligne par #, -, 1., [] ou > suivi d’une espace pour mettre en forme pendant la saisie.",
+  "All Signals": "Tous les signaux",
+  "Set by project admin": "Défini par l'administrateur du projet",
+  "All Signals (GB per day)": "Tous les signaux (GB par jour)",
+  "All Signals (MB per second)": "Tous les signaux (MB par seconde)",
+  "Maximum Telemetry Retention (Days)": "Rétention maximale de télémétrie (jours)",
+  "Default Telemetry Retention (Days)": "Rétention par défaut de télémétrie (jours)",
+  "Server maximum": "Maximum du serveur",
+  "15 (default)": "15 (par défaut)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "Durée maximale pendant laquelle un projet peut conserver les journaux, traces, métriques, profils et événements de sécurité. Laissez vide pour aucune limite.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "Valeur initiale des nouveaux projets. Ne peut pas dépasser le maximum. Laissez vide pour 15 jours.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "Laissez vide pour hériter du maximum du serveur, ou saisissez 0 pour aucune limite sur ce projet."
 }

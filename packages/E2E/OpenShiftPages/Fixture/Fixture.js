@@ -1363,6 +1363,21 @@ async function handleApi(method, options) {
     });
   }
 
+  // Batched exemplar availability check (#11778): OpenShift metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
   /*
    * Which of the cluster's recommended monitors a monitor covers already,
    * for its Recommendations page and the menu's count (#11074): none, as

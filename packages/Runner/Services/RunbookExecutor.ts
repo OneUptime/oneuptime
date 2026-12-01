@@ -17,6 +17,9 @@ import RunnerCapabilities from "../Utils/RunnerCapabilities";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import VMUtil from "Common/Server/Utils/VM/VMAPI";
 import CommandPolicy from "Common/Utils/AiRemediation/CommandPolicy";
 import ReturnResult from "Common/Types/IsolatedVM/ReturnResult";
@@ -918,42 +921,135 @@ async function deliverResult(data: {
 
 export default class Executor {
   public static async executeAndReport(job: ClaimedJob): Promise<void> {
-    const lease: JobLease = {
-      confirmedUntilMs: Date.now() + JOB_LEASE_MS,
-      isLost: false,
-      isFinished: false,
-      stopReason: null,
-      hasStarted: false,
-    };
+    const subtype: string = String(job.stepType || "unknown");
 
-    /*
-     * Refresh the lease in the background so a long-running script
-     * doesn't get reclaimed by another agent or marked TimedOut by the
-     * Worker. It keeps going while the result is being delivered, so a
-     * retry is not cut short by a lease the Runner let lapse itself, and is
-     * cleared in finally.
-     */
-    const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(() => {
-      renewLeaseInBackground({ job, lease });
-    }, JOB_HEARTBEAT_INTERVAL_MS);
+    await TelemetryContext.runWithIsolatedContext(
+      {
+        runbookExecutionId: job.jobId,
+      },
+      async (): Promise<void> => {
+        await Telemetry.startActiveSpan({
+          name: `runner.job runbook/${subtype}`,
+          options: {
+            root: true,
+            attributes: {
+              "job.kind": "runbook",
+              "job.subtype": subtype,
+            },
+          },
+          fn: async (span: Span): Promise<void> => {
+            const metricsEnabled: boolean =
+              typeof Telemetry.isMetricsEnabled === "function" &&
+              Telemetry.isMetricsEnabled();
+            const startNs: bigint = process.hrtime.bigint();
+            let activeIncremented: boolean = false;
+            let outcome: "success" | "failed" | "error" = "error";
 
-    try {
-      logger.info(
-        `Executing ${job.stepType} job ${job.jobId} (step ${job.stepId})`,
-      );
+            if (
+              metricsEnabled &&
+              typeof AppMetrics.getRunnerJobsActive === "function"
+            ) {
+              try {
+                AppMetrics.getRunnerJobsActive().add(1, {
+                  "job.kind": "runbook",
+                });
+                activeIncremented = true;
+              } catch {
+                // Ignore metrics errors.
+              }
+            }
 
-      const result: ExecResult = redactRunnerCredentialsFromResult(
-        redactJobResult(await runStep({ job, lease }), job),
-      );
+            const lease: JobLease = {
+              confirmedUntilMs: Date.now() + JOB_LEASE_MS,
+              isLost: false,
+              isFinished: false,
+              stopReason: null,
+              hasStarted: false,
+            };
 
-      await deliverResult({ job, result, lease });
-    } catch (err) {
-      // runStep and deliverResult handle their own failures; this is a net.
-      logger.error(`Executor error for job ${job.jobId}`);
-      logger.error(err);
-    } finally {
-      lease.isFinished = true;
-      clearInterval(heartbeatTimer);
-    }
+            /*
+             * Refresh the lease in the background so a long-running script
+             * doesn't get reclaimed by another agent or marked TimedOut by the
+             * Worker. It keeps going while the result is being delivered, so a
+             * retry is not cut short by a lease the Runner let lapse itself, and is
+             * cleared in finally.
+             */
+            const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(
+              () => {
+                renewLeaseInBackground({ job, lease });
+              },
+              JOB_HEARTBEAT_INTERVAL_MS,
+            );
+
+            try {
+              logger.info(
+                `Executing ${job.stepType} job ${job.jobId} (step ${job.stepId})`,
+              );
+
+              const result: ExecResult = redactRunnerCredentialsFromResult(
+                redactJobResult(await runStep({ job, lease }), job),
+              );
+
+              outcome = result.success ? "success" : "failed";
+
+              await deliverResult({ job, result, lease });
+
+              span.setAttribute("runner.job.outcome", outcome);
+              span.setStatus({
+                code: result.success ? SpanStatusCode.OK : SpanStatusCode.ERROR,
+                ...(result.success
+                  ? {}
+                  : {
+                      message: result.errorMessage || "Runbook step failed",
+                    }),
+              });
+            } catch (err) {
+              outcome = "error";
+              span.setAttribute("runner.job.outcome", outcome);
+              Telemetry.recordExceptionOnSpan({ span, exception: err });
+              // runStep and deliverResult handle their own failures; this is a net.
+              logger.error(`Executor error for job ${job.jobId}`);
+              logger.error(err);
+            } finally {
+              lease.isFinished = true;
+              clearInterval(heartbeatTimer);
+
+              if (activeIncremented) {
+                try {
+                  AppMetrics.getRunnerJobsActive().add(-1, {
+                    "job.kind": "runbook",
+                  });
+                } catch {
+                  // Ignore metrics errors.
+                }
+              }
+
+              if (metricsEnabled) {
+                const durationMs: number =
+                  Number(process.hrtime.bigint() - startNs) / 1e6;
+                const attrs: Record<string, string> = {
+                  "job.kind": "runbook",
+                  "job.subtype": subtype,
+                  outcome,
+                };
+
+                try {
+                  if (typeof AppMetrics.getRunnerJobCounter === "function") {
+                    AppMetrics.getRunnerJobCounter().add(1, attrs);
+                  }
+                  if (typeof AppMetrics.getRunnerJobDuration === "function") {
+                    AppMetrics.getRunnerJobDuration().record(durationMs, attrs);
+                  }
+                } catch {
+                  // Ignore metrics errors.
+                }
+              }
+
+              span.end();
+            }
+          },
+        });
+      },
+    );
   }
 }

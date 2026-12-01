@@ -258,4 +258,30 @@ describe("the log shippers' files carry the server's own address", () => {
       );
     },
   );
+
+  test("Fluentd fills x-oneuptime-service-name from the guide's serviceName (#8008)", async () => {
+    const server: Server = SERVERS[1]!;
+    mockHost = server.host;
+    mockProtocol = server.protocol;
+
+    render(
+      <MemoryRouter>
+        <TelemetryDocumentation
+          telemetryType="logs"
+          serviceName="checkout-api"
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByText("Fluentd", { selector: "div" }));
+
+    await screen.findByText(`${server.protocolName}://${server.host}/otlp`);
+    await waitFor(() => {
+      expect(codeStartingWith("# fluentd.conf")).toContain(SECRET);
+    });
+
+    expect(codeStartingWith("# fluentd.conf")).toContain(
+      `headers {"x-oneuptime-token":"${SECRET}","x-oneuptime-service-name":"checkout-api"}`,
+    );
+  });
 });

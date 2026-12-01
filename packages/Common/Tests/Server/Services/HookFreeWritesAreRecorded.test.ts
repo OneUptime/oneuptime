@@ -308,6 +308,10 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "AlertEpisodeOnCallRuleEngineServiceClass.applyRulesToEpisode AlertEpisode":
       Why.Automation,
   },
+  // Throttled lastUsedAt stamp written on authenticated API key requests.
+  "packages/Common/Server/Services/ApiKeyService.ts": {
+    "Service.markUsed ApiKey": Why.Bookkeeping,
+  },
   "packages/Common/Server/Services/AlertOnCallRuleEngineService.ts": {
     "AlertOnCallRuleEngineServiceClass.attachPolicies Alert": Why.Automation,
   },
@@ -421,10 +425,13 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
      */
     "Service.syncProbeMonitorsSetBased Monitor": Why.Derived,
     /*
-     * Cache-invalidation pass-through wrapper around DatabaseService.updateColumnsByIdWithoutHooks
-     * (#11746); every caller of MonitorService.updateColumnsByIdWithoutHooks is decided on its own.
+     * Cache-invalidation pass-through wrappers around DatabaseService's
+     * *WithoutHooks update methods (#11746); every real caller on
+     * MonitorService is decided on its own.
      */
     "Service.updateColumnsByIdWithoutHooks *": Why.Bookkeeping,
+    "Service.compareAndSetColumnsByIdWithoutHooks *": Why.Bookkeeping,
+    "Service.updateColumnsByIdIfUnlockedWithoutHooks *": Why.Bookkeeping,
   },
   "packages/Common/Server/Services/MonitorTestService.ts": {
     "Service.claimMonitorTestsForProbing MonitorTest": Why.Bookkeeping,

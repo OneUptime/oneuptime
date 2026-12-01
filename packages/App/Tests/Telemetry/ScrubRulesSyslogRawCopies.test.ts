@@ -698,3 +698,82 @@ describe("pipelines read the raw copies the rules left", () => {
     );
   });
 });
+
+describe.each(ROUTES)(
+  "%s, slightly malformed structured-data elements (#9076)",
+  (_route: string, ingest: Ingest) => {
+    test.each([
+      [
+        "a space before ]",
+        '[auth@1 user="ada" password="hunter2" ]',
+        '[auth@1 user="ada" password="[REDACTED\\]" ]',
+      ],
+      [
+        "an unquoted password value",
+        '[auth@1 user="ada" password=hunter2]',
+        '[auth@1 user="ada" password="[REDACTED\\]"]',
+      ],
+      [
+        "no space between parameters",
+        '[auth@1 user="ada"password="hunter2"]',
+        '[auth@1 user="ada"password="[REDACTED\\]"]',
+      ],
+      [
+        "well-formed parameters before a malformed token",
+        '[auth@1 user="ada" password="hunter2" flag]',
+        '[auth@1 user="ada" password="[REDACTED\\]" flag]',
+      ],
+      [
+        "well-formed parameters before an unescaped quote in another parameter",
+        '[auth@1 user="ada" password="hunter2" note="it"s"]',
+        '[auth@1 user="ada" password="[REDACTED\\]" note="it"s"]',
+      ],
+    ])(
+      "with Sensitive Attribute Keys, %s: password is extracted, hidden, and hidden in both raw copies",
+      async (
+        _label: string,
+        structuredData: string,
+        expectedStructuredRaw: string,
+      ) => {
+        rules = [rule(LogScrubPatternType.SensitiveKeys)];
+
+        const [row] = await ingest([`${HEADER} ${structuredData} login`]);
+        const attributes: JSONObject = attributesOf(row!);
+
+        expect(attributes["syslog.structured.auth_1.user"]).toBe("ada");
+        expect(attributes["syslog.structured.auth_1.password"]).toBe(
+          "[REDACTED]",
+        );
+        expect(attributes[SyslogAttribute.StructuredRaw]).toBe(
+          expectedStructuredRaw,
+        );
+        expect(row!["body"]).toBe("login");
+
+        if (ingest === postedOverHttp) {
+          expect(attributes[SyslogAttribute.Raw]).toBe(
+            `${HEADER} ${expectedStructuredRaw} login`,
+          );
+        }
+
+        expect(JSON.stringify(row)).not.toContain("hunter2");
+      },
+    );
+
+    test("unquoted parameters untouched by scrub rules stay byte-for-byte identical in raw copies", async () => {
+      rules = [rule(LogScrubPatternType.SensitiveKeys)];
+
+      const structuredData: string = '[meta env=prod user="ada" ]';
+      const fullLine: string = `${HEADER} ${structuredData} ok`;
+      const [row] = await ingest([fullLine]);
+      const attributes: JSONObject = attributesOf(row!);
+
+      expect(attributes["syslog.structured.meta.env"]).toBe("prod");
+      expect(attributes["syslog.structured.meta.user"]).toBe("ada");
+      expect(attributes[SyslogAttribute.StructuredRaw]).toBe(structuredData);
+
+      if (ingest === postedOverHttp) {
+        expect(attributes[SyslogAttribute.Raw]).toBe(fullLine);
+      }
+    });
+  },
+);

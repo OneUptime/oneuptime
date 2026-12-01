@@ -27,6 +27,7 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
 import IncidentInternalNote from "../../../Models/DatabaseModels/IncidentInternalNote";
@@ -407,6 +408,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     beforeAll(async () => {

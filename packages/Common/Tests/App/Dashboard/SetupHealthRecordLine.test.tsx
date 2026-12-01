@@ -472,9 +472,10 @@ describe("the pages that draw it", () => {
     expect(usedByWords).toContain(
       "No on-call rule, monitor or template pages it, so it pages nobody.",
     );
-    // The line comes first: before the policy's details.
+    // The line comes first: before the policy's hero card.
+    expect(page.indexOf("<SetupHealthRecordFindings")).toBeGreaterThan(-1);
     expect(page.indexOf("<SetupHealthRecordFindings")).toBeLessThan(
-      page.indexOf("<CardModelDetail"),
+      page.indexOf("{renderHero()}"),
     );
   });
 

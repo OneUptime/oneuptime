@@ -2,6 +2,7 @@ import {
   getMessageIdStatusMessage,
   TELEGRAM_MESSAGE_SENT_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   TelegramTextDefaultCostInCents,
   getTelegramConfig,
@@ -73,6 +74,7 @@ export interface TelegramSendOptions {
 }
 
 export default class TelegramService {
+  @CaptureSpan()
   public static async sendTelegram(
     message: TelegramMessage,
     options: TelegramSendOptions = {},

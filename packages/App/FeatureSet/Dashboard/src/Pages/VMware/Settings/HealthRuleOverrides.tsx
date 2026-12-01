@@ -17,6 +17,7 @@ import {
 } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 import { VMwareHealthRuleKey } from "Common/Types/VMware/VMwareHealthRules";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -247,7 +248,7 @@ const VMwareHealthRuleOverridesCard: FunctionComponent<ComponentProps> = (
                     data-testid={`vmware-health-rule-change-${key}`}
                   >
                     <span className="text-gray-500">{tx(words.group)}</span>
-                    {" · "}
+                    <InlineSeparator />
                     {translator.translateTemplate(LABEL_WITH_COLON, {
                       label: tx(words.label),
                     })}{" "}

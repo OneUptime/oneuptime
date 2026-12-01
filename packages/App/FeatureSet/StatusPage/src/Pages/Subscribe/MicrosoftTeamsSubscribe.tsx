@@ -305,6 +305,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
                 >
                   <Tabs
                     label={t("subscribe.microsoftTeams.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

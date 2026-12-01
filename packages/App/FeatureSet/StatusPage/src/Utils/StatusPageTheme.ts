@@ -10,6 +10,11 @@ import StatusPageTheme, {
   STATUS_PAGE_VISITOR_THEME_STORAGE_KEY,
   StatusPageColorScheme,
 } from "Common/Types/StatusPage/StatusPageTheme";
+import StatusPageVisualTheme, {
+  getStatusPageStyleHeadSetting,
+  getStatusPageVisualThemeFromHeadSetting,
+  STATUS_PAGE_STYLE_ATTRIBUTE,
+} from "Common/Types/StatusPage/StatusPageVisualTheme";
 import ThemeUtil, { THEME_CHANGE_EVENT, Theme } from "Common/UI/Utils/Theme";
 import React from "react";
 import StatusPageUtil from "./StatusPage";
@@ -52,6 +57,7 @@ export const DARK_COLOR_SCHEME_MEDIA_QUERY: string =
 export default class StatusPageThemeUtil {
   // The page's theme from its settings, once they are read.
   private static pageTheme: StatusPageTheme | null = null;
+  private static pageVisualTheme: StatusPageVisualTheme | null = null;
   private static isFollowingDevice: boolean = false;
   /*
    * On the Dashboard's preview of a Light or Dark page: the other scheme,
@@ -148,6 +154,31 @@ export default class StatusPageThemeUtil {
         new CustomEvent(STATUS_PAGE_THEME_CHANGE_EVENT, {
           detail: { theme },
         }),
+      );
+    }
+  }
+
+  public static getVisualTheme(): StatusPageVisualTheme {
+    if (StatusPageThemeUtil.pageVisualTheme) {
+      return StatusPageThemeUtil.pageVisualTheme;
+    }
+
+    if (typeof document === "undefined") {
+      return getStatusPageVisualThemeFromHeadSetting(null);
+    }
+
+    return getStatusPageVisualThemeFromHeadSetting(
+      document.documentElement.getAttribute(STATUS_PAGE_STYLE_ATTRIBUTE),
+    );
+  }
+
+  public static setVisualTheme(visualTheme: StatusPageVisualTheme): void {
+    StatusPageThemeUtil.pageVisualTheme = visualTheme;
+
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute(
+        STATUS_PAGE_STYLE_ATTRIBUTE,
+        getStatusPageStyleHeadSetting(visualTheme),
       );
     }
   }

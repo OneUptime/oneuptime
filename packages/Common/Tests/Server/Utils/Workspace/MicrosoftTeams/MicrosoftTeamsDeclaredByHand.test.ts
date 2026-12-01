@@ -55,11 +55,15 @@ function bodyOf(card: JSONObject): Array<JSONObject> {
 
 function card(data: {
   withPolicies: boolean;
+  isOnCallPolicyRequired?: boolean | undefined;
   onCallPoliciesHint?: string | undefined;
 }): JSONObject {
   return MicrosoftTeamsIncidentActions.buildNewIncidentCardForBudget({
     choices: choices(data.withPolicies),
     budgetInBytes: MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES[0]!,
+    ...(data.isOnCallPolicyRequired !== undefined
+      ? { isOnCallPolicyRequired: data.isOnCallPolicyRequired }
+      : {}),
     ...(data.onCallPoliciesHint
       ? { onCallPoliciesHint: data.onCallPoliciesHint }
       : {}),
@@ -121,6 +125,63 @@ describe("the card's on-call policies", () => {
     expect(textsOf(body)).not.toContain(
       WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint,
     );
+  });
+
+  test("marks on-call policies required, drops (Optional), and omits the acknowledged-start hint when required", () => {
+    const body: Array<JSONObject> = bodyOf(
+      card({
+        withPolicies: true,
+        isOnCallPolicyRequired: true,
+        onCallPoliciesHint: WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint,
+      }),
+    );
+    const policiesElement: JSONObject | undefined = body.find(
+      (element: JSONObject): boolean => {
+        return element["id"] === "onCallDutyPolicies";
+      },
+    );
+
+    expect(policiesElement).toMatchObject({
+      type: "Input.ChoiceSet",
+      id: "onCallDutyPolicies",
+      label: "Execute On-Call Policies",
+      isRequired: true,
+      errorMessage: WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPolicyRequiredError,
+    });
+    expect(textsOf(body)).not.toContain(
+      WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint,
+    );
+  });
+
+  test("keeps on-call policies out of trimmable lists when required under a tight byte budget", () => {
+    const manyMonitors: Array<{ title: string; value: string }> = Array.from(
+      { length: 40 },
+      (_unused: unknown, index: number) => {
+        return {
+          title: `Production Monitor ${index} ${"x".repeat(80)}`,
+          value: ObjectID.generate().toString(),
+        };
+      },
+    );
+    const body: Array<JSONObject> = bodyOf(
+      MicrosoftTeamsIncidentActions.buildNewIncidentCardForBudget({
+        choices: {
+          ...choices(true),
+          monitors: listOf(manyMonitors),
+        },
+        budgetInBytes: 3000,
+        isOnCallPolicyRequired: true,
+      }),
+    );
+
+    expect(
+      body.some((element: JSONObject): boolean => {
+        return (
+          element["id"] === "onCallDutyPolicies" &&
+          element["isRequired"] === true
+        );
+      }),
+    ).toBe(true);
   });
 });
 
@@ -187,11 +248,12 @@ describe("the card's command and its submit", () => {
     );
 
     expect(source).toContain(
-      "WorkspaceIncidentDeclaredByHand.readIsOn(projectId)",
+      "WorkspaceIncidentDeclaredByHand.readSettings(projectId)",
     );
     expect(source).toContain(
       "WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(",
     );
+    expect(source).toContain("isOnCallPolicyRequired:");
   });
 
   test("the submit puts the line in the confirmation it sends", () => {

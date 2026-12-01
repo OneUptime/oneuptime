@@ -89,9 +89,9 @@ Klik bij **Servicegegevens** op **Details bewerken** om **Weergavenaam**, **Besc
 
 Klik bij **Service-instellingen** op **Instellingen bewerken**. De **Servicekleur** markeert de service in grafieken en lijsten; een nieuwe service krijgt een eigen kleur. **Technologiestack** is optioneel: laat het leeg om de taal te tonen die uit de telemetrie is herkend.
 
-### Metadata van de servicecatalogus instellen
+### Operationele metagegevens instellen
 
-Klik bij **Servicecatalogus** op **Catalogusgegevens bewerken** om **Serviceniveau**, **Levenscyclus**, **Standaard bereikbaarheidsbeleid**, **Repository URL** en **Primaire runbook-URL** van de service in te stellen.
+Klik bij **Operationele metagegevens** op **Operationele metagegevens bewerken** om **Serviceniveau**, **Levenscyclus**, **Standaard bereikbaarheidsbeleid**, **Repository-URL** en **Primaire runbook-URL** van de service in te stellen.
 :::
 
 Op dezelfde pagina staat de bewaartermijn van de service, ingeklapt onder **Meer instellingen**. De kaarten **Bewaartermijn telemetriegegevens** en **Bewaring per telemetrietype** bewaren de telemetrie korter of langer dan de standaardbewaartermijn van het project. Ze horen bij de [Enterprise Edition](/docs/self-hosted/enterprise), en bij het Scale-abonnement op OneUptime Cloud; zonder die kaarten toont de pagina wat ze toevoegen, en houdt de service de bewaartermijn van het project.

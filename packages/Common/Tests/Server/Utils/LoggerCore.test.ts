@@ -25,6 +25,7 @@ import {
 interface EmittedRecord {
   body: string;
   severityNumber: SeverityNumber;
+  severityText?: string;
   attributes?: Record<string, string | number | boolean> | undefined;
 }
 
@@ -222,9 +223,14 @@ describe("Logger level filtering", () => {
       SeverityNumber.WARN,
       SeverityNumber.ERROR,
       SeverityNumber.DEBUG,
-      // trace is exported at DEBUG severity
-      SeverityNumber.DEBUG,
+      SeverityNumber.TRACE,
     ]);
+
+    expect(
+      mockTelemetryState.emitted.map((r: EmittedRecord): string | undefined => {
+        return r.severityText;
+      }),
+    ).toEqual(["INFO", "WARN", "ERROR", "DEBUG", "TRACE"]);
   });
 });
 
@@ -305,6 +311,7 @@ describe("Logger body serialisation", () => {
     expect(lastEmitted()).toEqual({
       body: "plain message",
       severityNumber: SeverityNumber.INFO,
+      severityText: "INFO",
     });
   });
 
@@ -451,7 +458,11 @@ describe("Logger telemetry export", () => {
   test("no attributes key is exported when there are no attributes", () => {
     logger.info("bare");
 
-    expect(Object.keys(lastEmitted())).toEqual(["body", "severityNumber"]);
+    expect(Object.keys(lastEmitted())).toEqual([
+      "body",
+      "severityNumber",
+      "severityText",
+    ]);
   });
 
   test("undefined attribute values are dropped and an all-undefined set exports no attributes", () => {
@@ -507,6 +518,28 @@ describe("Logger telemetry export", () => {
 
     expect(exported?.["requestId"]).toBe("req-1");
     expect(typeof exported?.["error.class"]).toBe("string");
+    expect(exported?.["exception.type"]).toBe("Error");
+    expect(typeof exported?.["exception.stacktrace"]).toBe("string");
+  });
+
+  test("a throwing attribute getter does not drop the other attributes", () => {
+    const attrs: LogAttributes = {
+      requestId: "req-keep",
+    };
+    Object.defineProperty(attrs, "badKey", {
+      enumerable: true,
+      get: (): never => {
+        throw new Error("boom");
+      },
+    });
+
+    logger.info("partial attrs", attrs);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["requestId"]).toBe("req-keep");
+    expect(exported?.["badKey"]).toBe(REDACTED);
   });
 
   test("emit() redacts the body and forwards the given severity without touching console or the buffer", () => {

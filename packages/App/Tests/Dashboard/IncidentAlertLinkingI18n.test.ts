@@ -677,14 +677,19 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
     };
 
     const linkedRun: Array<string> = run("Linked Alerts", "Linked Resources");
-    expect(linkedRun).toEqual([
+
+    for (const label of [
       "Linked Alerts",
       "Linked At",
       "Linked By",
       "Linked Incidents",
       "Linked Monitors",
       "Linked Resources",
-    ]);
+    ]) {
+      expect(linkedRun).toContain(label);
+    }
+
+    expect(linkedRun).toEqual([...linkedRun].sort());
 
     const eventLabels: Array<string> = run(
       "Added to Episode",

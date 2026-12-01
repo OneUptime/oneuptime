@@ -5,6 +5,7 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import { CLOUD_STREAM_PUBSUB_LOGS_PATH } from "Common/Types/CloudConnection/CloudStream";
 import GcpPubSubIngestService from "../Services/GcpPubSubIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 
 /*
  * The Pub/Sub push endpoint a Google Cloud connection's log sinks deliver
@@ -23,6 +24,7 @@ const router: ExpressRouter = Express.getRouter();
 
 router.post(
   CLOUD_STREAM_PUBSUB_LOGS_PATH,
+  ingestMetricsMiddleware("logs", "gcp-pubsub"),
   async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     return GcpPubSubIngestService.ingest(req, res);
   },

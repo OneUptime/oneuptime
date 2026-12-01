@@ -4,6 +4,7 @@ import UserMiddleware, {
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import { ExpressRequest } from "../../../Server/Utils/Express";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
 import ObjectID from "../../../Types/ObjectID";
 import { getJestSpyOn } from "../../Spy";
 import {
@@ -80,7 +81,7 @@ beforeEach(() => {
     "getRequireSsoForLogin",
   ).mockImplementation((async (id: ObjectID): Promise<boolean> => {
     if (key(id) === key(GONE)) {
-      throw new Error("Project not found");
+      throw new ProjectGoneException(key(id));
     }
 
     return key(id) === key(REQUIRES_SSO) || key(id) === key(PINNED);

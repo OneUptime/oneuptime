@@ -1722,7 +1722,11 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             trigger: NodeDataProp,
             options?: WorkflowRunOptions | undefined,
           ) => {
-            props.onRun(trigger, options);
+            if (options !== undefined) {
+              props.onRun(trigger, options);
+            } else {
+              props.onRun(trigger);
+            }
           }}
           onRunAgain={props.onRunAgain}
         />

@@ -195,7 +195,11 @@ const MonitorGroupWhoIsToldCard: FunctionComponent<ComponentProps> = (
                         "{{count}} of {{total}} monitors in this group have gaps in who is told.",
                     },
                     result.monitorsWithBreaksCount,
-                    { total: String(result.readableMonitorCount) },
+                    {
+                      total: translator.formatNumber(
+                        result.readableMonitorCount,
+                      ),
+                    },
                   )}
                 </p>
               </div>

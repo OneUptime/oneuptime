@@ -68,11 +68,23 @@ const CONTEXT = {
   env: { CI_COMMIT_AUTHOR: JOB.env.CI_COMMIT_AUTHOR },
 };
 
+const EARLIER_CREATED = "2026-11-01T00:00:00Z";
+
+function findRealHelm() {
+  const probe = spawnSync("which", ["helm"], { encoding: "utf8" });
+  return probe.status === 0 ? probe.stdout.trim() : null;
+}
+
+const REAL_HELM = findRealHelm();
+
 /*
  * Stand-ins: helm lints and renders nothing, packages a chart as other bytes
  * every time (with the chart's chartDefaultsVersion in them, so the stamp
- * can be read back), and indexes every archive by its SHA-256, as helm's
- * index.yaml does by digest. gpg and ssh-agent take the keys and do nothing.
+ * can be read back), and indexes archives in the target directory by SHA-256
+ * and a fresh `created` stamp, modelling Helm's `--merge` semantics: new
+ * archives in the directory win (rewriting `created`), while entries from the
+ * merged index whose archive is NOT in the directory stay byte for byte as
+ * they were (#11714). gpg and ssh-agent take the keys and do nothing.
  */
 const STAND_INS = {
   helm: `#!/usr/bin/env bash
@@ -98,12 +110,38 @@ case "$1" in
     ;;
   repo)
     [ "$2" = index ]
+    shift 2
+    target="" merge_file=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --merge) merge_file="$2"; shift 2 ;;
+        *) target="$1"; shift ;;
+      esac
+    done
+    stamp="created=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)-$$-$RANDOM"
+    tmp_out="$(mktemp)"
     {
       echo "apiVersion: v1"
-      for archive in "$3"/*.tgz; do
-        echo "$(basename "$archive") $(sha256sum "$archive" | cut -d' ' -f1)"
+      declare -A indexed=()
+      shopt -s nullglob
+      for archive in "$target"/*.tgz; do
+        name="$(basename "$archive")"
+        indexed["$name"]=1
+        echo "$name $(sha256sum "$archive" | cut -d' ' -f1) $stamp"
       done
-    } > "$3/index.yaml"
+      if [ -n "$merge_file" ] && [ -f "$merge_file" ]; then
+        while IFS= read -r line; do
+          if [ "$line" = "apiVersion: v1" ] || [ -z "$line" ]; then
+            continue
+          fi
+          entry_name="\${line%% *}"
+          if [ -z "\${indexed[$entry_name]:-}" ]; then
+            echo "$line"
+          fi
+        done < "$merge_file"
+      fi
+    } > "$tmp_out"
+    mv "$tmp_out" "$target/index.yaml"
     ;;
   *) echo "the stand-in helm does not do $1" >&2; exit 64 ;;
 esac
@@ -121,7 +159,8 @@ cat > /dev/null
 `,
 };
 
-function makeWorld() {
+function makeWorld(options = {}) {
+  const { useRealHelm = false } = options;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "helm-chart-deploy-"));
   scratchDirs.push(root);
   const home = path.join(root, "home");
@@ -130,6 +169,36 @@ function makeWorld() {
   fs.mkdirSync(bin);
   for (const [name, text] of Object.entries(STAND_INS)) {
     fs.writeFileSync(path.join(bin, name), text, { mode: 0o755 });
+  }
+  if (useRealHelm) {
+    // Delegate lint, template, package (unsigned, since there is no GPG key
+    // in the test), and repo index to the real helm binary on PATH.
+    fs.writeFileSync(
+      path.join(bin, "helm"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+echo "helm $*" >> "$STAND_IN_LOG"
+if [ "$1" = package ]; then
+  shift
+  args=()
+  chart="" version=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sign) shift ;;
+      --key|--keyring) shift 2 ;;
+      --version) version="$2"; args+=("$1" "$2"); shift 2 ;;
+      --app-version) args+=("$1" "$2"); shift 2 ;;
+      *) chart="$1"; args+=("$1"); shift ;;
+    esac
+  done
+  ${JSON.stringify(REAL_HELM)} package "\${args[@]}"
+  printf 'real-helm test prov for %s-%s\\n' "$chart" "$version" > "$chart-$version.tgz.prov"
+  exit 0
+fi
+exec ${JSON.stringify(REAL_HELM)} "$@"
+`,
+      { mode: 0o755 },
+    );
   }
   const log = path.join(root, "stand-ins.log");
   fs.writeFileSync(log, "");
@@ -176,12 +245,42 @@ function makeWorld() {
     fs.mkdirSync(path.dirname(path.join(seed, file)), { recursive: true });
     fs.writeFileSync(path.join(seed, file), text);
   };
+  const earlierIndexLines = ["apiVersion: v1"];
   for (const chart of CHARTS) {
-    writeSeed(`${chart}-18.0.0.tgz`, `the published ${chart} chart 18.0.0\n`);
+    const archivePath = `${chart}-18.0.0.tgz`;
+    writeSeed(archivePath, `the published ${chart} chart 18.0.0\n`);
     writeSeed(`${chart}-18.0.0.tgz.prov`, `its signature\n`);
     writeSeed(`${chart}/Chart.yaml`, `name: ${chart}\nversion: 0.0.1\n`);
+    earlierIndexLines.push(
+      `${archivePath} ${sha256(path.join(seed, archivePath))} created=${EARLIER_CREATED}`,
+    );
   }
-  writeSeed("index.yaml", "apiVersion: v1\n");
+  if (useRealHelm) {
+    const entries = {};
+    for (const chart of CHARTS) {
+      const archivePath = `${chart}-18.0.0.tgz`;
+      entries[chart] = [
+        {
+          apiVersion: "v2",
+          created: EARLIER_CREATED,
+          digest: sha256(path.join(seed, archivePath)),
+          name: chart,
+          urls: [archivePath],
+          version: "18.0.0",
+        },
+      ];
+    }
+    writeSeed(
+      "index.yaml",
+      yaml.dump({
+        apiVersion: "v1",
+        entries,
+        generated: EARLIER_CREATED,
+      }),
+    );
+  } else {
+    writeSeed("index.yaml", `${earlierIndexLines.join("\n")}\n`);
+  }
   git(seed, "add", "-A");
   git(seed, "commit", "-q", "-m", "Helm Chart Release 18.0.0");
   git(seed, "push", "-q", "origin", "master");
@@ -352,10 +451,58 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
       ),
     );
     const index = fs.readFileSync(path.join(published, "index.yaml"), "utf8");
-    expect(index).toContain(
-      `oneuptime-${VERSION}.tgz ${sha256(path.join(published, `oneuptime-${VERSION}.tgz`))}`,
-    );
+    for (const chart of CHARTS) {
+      // Newly packaged archives are added to index.yaml...
+      expect(index).toContain(
+        `${chart}-${VERSION}.tgz ${sha256(path.join(published, `${chart}-${VERSION}.tgz`))}`,
+      );
+      // ...and every earlier release keeps its original digest and created
+      // timestamp byte for byte (#11714).
+      expect(index).toContain(
+        `${chart}-18.0.0.tgz ${sha256(path.join(published, `${chart}-18.0.0.tgz`))} created=${EARLIER_CREATED}`,
+      );
+    }
   });
+
+  const realHelmTest = REAL_HELM ? test : test.skip;
+  realHelmTest(
+    "with real helm on PATH, merges only the newly packaged charts so earlier entries keep their created time",
+    () => {
+      const world = makeWorld({ useRealHelm: true });
+
+      const result = world.runStep();
+
+      expect(result.stderr).not.toContain("::error");
+      expect(result.status).toBe(0);
+      const published = world.checkout();
+      const index = yaml.load(
+        fs.readFileSync(path.join(published, "index.yaml"), "utf8"),
+      );
+
+      // Only the two product charts appear; vendored subcharts under
+      // oneuptime/charts/*.tgz must not be indexed.
+      expect(Object.keys(index.entries).sort()).toEqual([...CHARTS].sort());
+
+      for (const chart of CHARTS) {
+        const byVersion = Object.fromEntries(
+          index.entries[chart].map((entry) => {
+            return [entry.version, entry];
+          }),
+        );
+        expect(byVersion["18.0.0"]).toBeDefined();
+        expect(byVersion["18.0.0"].created).toBe(EARLIER_CREATED);
+        expect(byVersion["18.0.0"].digest).toBe(
+          sha256(path.join(published, `${chart}-18.0.0.tgz`)),
+        );
+        expect(byVersion[VERSION]).toBeDefined();
+        expect(byVersion[VERSION].urls).toEqual([`${chart}-${VERSION}.tgz`]);
+        expect(byVersion[VERSION].digest).toBe(
+          sha256(path.join(published, `${chart}-${VERSION}.tgz`)),
+        );
+        expect(byVersion[VERSION].created).not.toBe(EARLIER_CREATED);
+      }
+    },
+  );
 });
 
 describe("helm-chart-deploy, for a version OneUptime/helm-chart has", () => {
@@ -417,10 +564,21 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart has", () => {
 
   test("with one chart of the version there, packages and pushes only the other, and leaves the first and its source alone", () => {
     const world = makeWorld();
+    const handPublishedArchive = "the oneuptime chart published by hand\n";
+    const handPublishedDigest = crypto
+      .createHash("sha256")
+      .update(handPublishedArchive)
+      .digest("hex");
+    const handPublishedCreated = "2026-11-29T12:00:00Z";
+    const priorIndex = fs.readFileSync(
+      path.join(world.seed, "index.yaml"),
+      "utf8",
+    );
     world.publishByHand({
-      [`oneuptime-${VERSION}.tgz`]: "the oneuptime chart published by hand\n",
+      [`oneuptime-${VERSION}.tgz`]: handPublishedArchive,
       [`oneuptime-${VERSION}.tgz.prov`]: "its signature\n",
       "oneuptime/Chart.yaml": "name: oneuptime\nversion: the published one\n",
+      "index.yaml": `${priorIndex}oneuptime-${VERSION}.tgz ${handPublishedDigest} created=${handPublishedCreated}\n`,
     });
 
     const result = world.runStep();
@@ -433,7 +591,7 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart has", () => {
     const published = world.checkout();
     expect(
       fs.readFileSync(path.join(published, `oneuptime-${VERSION}.tgz`), "utf8"),
-    ).toBe("the oneuptime chart published by hand\n");
+    ).toBe(handPublishedArchive);
     expect(
       fs.readFileSync(
         path.join(published, `oneuptime-${VERSION}.tgz.prov`),
@@ -446,12 +604,20 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart has", () => {
     expect(
       fs.existsSync(path.join(published, `kubernetes-agent-${VERSION}.tgz`)),
     ).toBe(true);
-    // The index has the kept archive's own digest.
-    expect(
-      fs.readFileSync(path.join(published, "index.yaml"), "utf8"),
-    ).toContain(
-      `oneuptime-${VERSION}.tgz ${sha256(path.join(published, `oneuptime-${VERSION}.tgz`))}`,
+    // The index keeps the already-published archive's digest and created time
+    // untouched, keeps 18.0.0 untouched, and adds the newly packaged chart.
+    const index = fs.readFileSync(path.join(published, "index.yaml"), "utf8");
+    expect(index).toContain(
+      `oneuptime-${VERSION}.tgz ${handPublishedDigest} created=${handPublishedCreated}`,
     );
+    expect(index).toContain(
+      `kubernetes-agent-${VERSION}.tgz ${sha256(path.join(published, `kubernetes-agent-${VERSION}.tgz`))}`,
+    );
+    for (const chart of CHARTS) {
+      expect(index).toContain(
+        `${chart}-18.0.0.tgz ${sha256(path.join(published, `${chart}-18.0.0.tgz`))} created=${EARLIER_CREATED}`,
+      );
+    }
     expect(world.commits()).toEqual([
       `Helm Chart Release ${VERSION}`,
       "A chart published by hand",

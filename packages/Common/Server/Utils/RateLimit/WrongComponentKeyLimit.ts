@@ -1,4 +1,5 @@
 import { isShippedSecretValue } from "../../EnvironmentConfig";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import { getRateLimitClient, RateLimitClient } from "../ClientIp";
 import { ExpressRequest, ExpressResponse } from "../Express";
 import Response from "../Response";
@@ -169,7 +170,8 @@ export default class WrongComponentKeyLimit {
    * Maps "<kind>:<subject>:<clientOrIpv6Network64>" -> windowIndex of the
    * most recent countable wrong key observed in this process.
    */
-  private static recentFailureWindows: Map<string, number> = new Map();
+  private static recentFailureWindows: OldestKeyMap<string, number> =
+    new OldestKeyMap();
 
   private static getCurrentWindowIndex(): number {
     return Math.floor(Date.now() / (WRONG_COMPONENT_KEY_WINDOW_SECONDS * 1000));
@@ -227,7 +229,7 @@ export default class WrongComponentKeyLimit {
           MAX_RECENT_FAILURE_CACHE_SIZE
         ) {
           const oldestKey: string | undefined =
-            WrongComponentKeyLimit.recentFailureWindows.keys().next().value;
+            WrongComponentKeyLimit.recentFailureWindows.oldestKey();
 
           if (oldestKey !== undefined) {
             WrongComponentKeyLimit.recentFailureWindows.delete(oldestKey);

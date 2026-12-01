@@ -1,12 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeAll, describe, expect, test } from "@jest/globals";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import React from "react";
 import { I18nextProvider, initReactI18next } from "react-i18next";
@@ -126,30 +120,12 @@ describe("a status page's nav, in Spanish", () => {
     expect(linkTexts()).not.toContain(TWICE);
   });
 
-  test("in the phone's menu too", async () => {
+  test("names its navigation landmark and phone header toggle as the page words them, never Rojo", async () => {
     await renderBoth();
 
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("mobile-nav-toggle"));
-    });
-
-    // Each page in the phone's menu, as on a wide screen.
-    for (const name of PAGE_NAMES) {
-      expect(
-        linkTexts().filter((text: string): boolean => {
-          return text === name;
-        }).length,
-      ).toBeGreaterThanOrEqual(2);
-    }
-    expect(linkTexts()).not.toContain(TWICE);
-  });
-
-  test("names its phone toggles as the page words them, never Rojo", async () => {
-    await renderBoth();
-
-    expect(screen.getByTestId("mobile-nav-toggle")).toHaveAccessibleName(
-      A11Y["navigation"]!,
-    );
+    expect(
+      screen.getByRole("navigation", { name: A11Y["navigation"]! }),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("mobile-header-toggle")).toHaveAccessibleName(
       A11Y["moreLinks"]!,
     );

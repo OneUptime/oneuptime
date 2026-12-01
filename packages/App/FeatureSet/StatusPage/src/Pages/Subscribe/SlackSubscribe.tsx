@@ -303,6 +303,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
                 >
                   <Tabs
                     label={t("subscribe.slack.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

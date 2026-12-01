@@ -143,6 +143,7 @@ const WorkspaceChannelPicker: FunctionComponent<ComponentProps> = (
               return {
                 label: label,
                 value: name || id,
+                isUserContent: true,
               };
             }
 
@@ -150,12 +151,14 @@ const WorkspaceChannelPicker: FunctionComponent<ComponentProps> = (
               return {
                 label: name || id,
                 value: id,
+                isUserContent: true,
               };
             }
 
             return {
               label: name || id,
               value: name || id,
+              isUserContent: true,
             };
           })
           .filter((item: DropdownOption | null): item is DropdownOption => {
@@ -198,11 +201,11 @@ const WorkspaceChannelPicker: FunctionComponent<ComponentProps> = (
   }, [options, currentValue]);
 
   const dropdownPlaceholder: string =
-    (props.kind === WorkspacePickerKind.SlackChannel
-      ? translator.translateText(SELECT_SLACK_CHANNEL_PLACEHOLDER)
+    props.kind === WorkspacePickerKind.SlackChannel
+      ? SELECT_SLACK_CHANNEL_PLACEHOLDER
       : props.kind === WorkspacePickerKind.MicrosoftTeamsTeam
-        ? translator.translateText(SELECT_TEAMS_TEAM_PLACEHOLDER)
-        : translator.translateText(SELECT_TEAMS_CHANNEL_PLACEHOLDER)) || "";
+        ? SELECT_TEAMS_TEAM_PLACEHOLDER
+        : SELECT_TEAMS_CHANNEL_PLACEHOLDER;
 
   // In view-only mode, or when no connected workspace options loaded, show the standard value field.
   if (isViewOnly || !isLoaded) {
@@ -255,13 +258,24 @@ const WorkspaceChannelPicker: FunctionComponent<ComponentProps> = (
         <Dropdown
           options={
             currentValue && !selectedOption
-              ? [{ label: currentValue, value: currentValue }, ...options]
+              ? [
+                  {
+                    label: currentValue,
+                    value: currentValue,
+                    isUserContent: true,
+                  },
+                  ...options,
+                ]
               : options
           }
           value={
             selectedOption ||
             (currentValue
-              ? { label: currentValue, value: currentValue }
+              ? {
+                  label: currentValue,
+                  value: currentValue,
+                  isUserContent: true,
+                }
               : undefined)
           }
           placeholder={dropdownPlaceholder}

@@ -172,7 +172,15 @@ export default class LlmCostBudgetEvaluator {
       [LLM_BUDGET_NAME_ATTRIBUTE]: data.budget.name || "",
     };
 
-    if (data.budget.serviceId) {
+    /*
+     * Provider accounts' bills name no service (#6557): omit the service label
+     * for a Providers budget even on a row written before the cleanup
+     * migration runs.
+     */
+    if (
+      data.budget.serviceId &&
+      data.budget.spendSource !== LlmBudgetSpendSource.Providers
+    ) {
       attributes[LLM_BUDGET_SERVICE_ID_ATTRIBUTE] =
         data.budget.serviceId.toString();
     }

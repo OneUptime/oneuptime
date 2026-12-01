@@ -1312,21 +1312,28 @@ describe("StatusPageAPI groups incidents by episode on the pages that ask for it
     });
   });
 
-  describe("pages that do not group keep what they show", () => {
+  describe("pages that do not group agree with the overview on episodes (#10987)", () => {
     it.each(pageCases([SEPARATE_PAGE, EPISODES_ONLY_PAGE]))(
-      "%s lists the episodes it always did",
+      "%s leaves out an episode whose incidents are all hidden, matching its overview",
       async (_label: string, pageId: string) => {
         const list: JSONObject = await getJson({
           route: EPISODES_ROUTE,
           params: pageParams(pageId),
         });
+        const overview: JSONObject = await getJson({
+          route: OVERVIEW_ROUTE,
+          params: pageParams(pageId),
+        });
 
         /*
-         * An episode reaches the page through its incidents, hidden ones
-         * too: its own switches decide whether it is shown.
+         * An episode none of whose incidents the page shows is listed on
+         * neither the Incidents tab nor the overview (#10987).
          */
         expect(sorted(idsOf(list["episodes"]))).toEqual(
-          sorted([EPISODE_OUTAGE, EPISODE_MIXED, EPISODE_HIDDEN_ONLY]),
+          sorted([EPISODE_OUTAGE, EPISODE_MIXED]),
+        );
+        expect(sorted(idsOf(overview["activeEpisodes"]))).toEqual(
+          sorted(idsOf(list["episodes"])),
         );
       },
     );
@@ -1343,10 +1350,8 @@ describe("StatusPageAPI groups incidents by episode on the pages that ask for it
       expect(listedIncidentIds(find(list["episodes"], EPISODE_MIXED))).toEqual([
         MIX_SHOWN,
       ]);
-      // Hidden from status pages, its incidents are listed nowhere.
-      expect(
-        find(list["episodes"], EPISODE_HIDDEN_ONLY)![EPISODE_INCIDENTS_KEY],
-      ).toEqual([]);
+      // Hidden from status pages, its episode and incidents are listed nowhere.
+      expect(find(list["episodes"], EPISODE_HIDDEN_ONLY)).toBeUndefined();
 
       const text: string = JSON.stringify(list);
 
@@ -1384,9 +1389,7 @@ describe("StatusPageAPI groups incidents by episode on the pages that ask for it
         expect(
           idsOf(find(list["episodes"], EPISODE_MIXED)!["monitors"]),
         ).toEqual([DATABASE_MONITOR]);
-        expect(
-          idsOf(find(list["episodes"], EPISODE_HIDDEN_ONLY)!["monitors"]),
-        ).toEqual([]);
+        expect(find(list["episodes"], EPISODE_HIDDEN_ONLY)).toBeUndefined();
         expect(JSON.stringify(list)).not.toContain(INTERNAL_MONITOR);
       },
     );
@@ -1677,25 +1680,33 @@ describe("StatusPageAPI groups incidents by episode on the pages that ask for it
       ).toEqual([OUTAGE_DATABASE, OUTAGE_API, OUTAGE_WEBSITE]);
     });
 
-    it("grouped, an episode of hidden incidents only still opens by its link, listing nothing", async () => {
-      // A subscriber told of it may follow the link in their message.
-      const detail: JSONObject = await getJson({
-        route: EPISODE_DETAIL_ROUTE,
-        params: {
-          statusPageIdOrDomain: GROUPED_PAGE,
-          episodeId: EPISODE_HIDDEN_ONLY,
-        },
-      });
+    it.each(pageCases([GROUPED_PAGE, SEPARATE_PAGE, EPISODES_ONLY_PAGE]))(
+      "%s: an episode of hidden incidents only still opens by its link, listing nothing (#10987)",
+      async (_label: string, pageId: string) => {
+        // A subscriber told of it may follow the link in their message.
+        const detail: JSONObject = await getJson({
+          route: EPISODE_DETAIL_ROUTE,
+          params: {
+            statusPageIdOrDomain: pageId,
+            episodeId: EPISODE_HIDDEN_ONLY,
+          },
+        });
 
-      const episode: JSONObject = find(
-        detail["episodes"],
-        EPISODE_HIDDEN_ONLY,
-      )!;
+        const episode: JSONObject = find(
+          detail["episodes"],
+          EPISODE_HIDDEN_ONLY,
+        )!;
 
-      expect(listedIncidentIds(episode)).toEqual([]);
-      expect(idsOf(episode["monitors"])).toEqual([]);
-      expect(JSON.stringify(detail)).not.toContain(titleOf(QUIET_FIRST));
-    });
+        expect(episode).toBeDefined();
+        if (pageId === EPISODES_ONLY_PAGE) {
+          expect(episode).not.toHaveProperty(EPISODE_INCIDENTS_KEY);
+        } else {
+          expect(listedIncidentIds(episode)).toEqual([]);
+        }
+        expect(idsOf(episode["monitors"])).toEqual([]);
+        expect(JSON.stringify(detail)).not.toContain(titleOf(QUIET_FIRST));
+      },
+    );
 
     it("an episode hidden from status pages is not served by its link", async () => {
       const detail: JSONObject = await getJson({

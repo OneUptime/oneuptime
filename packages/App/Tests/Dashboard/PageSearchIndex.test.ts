@@ -436,11 +436,11 @@ describe("buildPageSearchCommandDescriptors", () => {
   test("a section that repeats the page's or the area's name is left out of the breadcrumb", () => {
     const descriptors: Array<PageSearchCommandDescriptor> = build();
 
-    // "Audit Logs" in the Audit Logs section.
+    // "Audit Logs" sits inside Project Settings > Security.
     expect(
       findPage(descriptors, PageMap.SETTINGS_AUDIT_LOGS, "Audit Logs")
         ?.breadcrumb,
-    ).toEqual(["Project Settings"]);
+    ).toEqual(["Project Settings", "Security"]);
     // "All Monitors" in the Monitors section of Monitors.
     expect(findPage(descriptors, PageMap.MONITORS)?.breadcrumb).toEqual([
       "Monitors",

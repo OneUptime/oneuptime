@@ -1,4 +1,6 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import {
   ScalarEntityKeys,
@@ -419,16 +421,14 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
 
       if (!resourceSpans || !Array.isArray(resourceSpans)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceSpans. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceSpans (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceSpans format".
          */
-        logger.warn(
-          "No resourceSpans to ingest (empty or lost body); skipping batch.",
-        );
+        logger.warn("No resourceSpans to ingest (empty body); skipping batch.");
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
       }
@@ -1325,27 +1325,36 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                   if (spanError instanceof TraceStorageFlushError) {
                     throw spanError;
                   }
-                  logger.error("Error processing individual span:");
-                  logger.error(spanError);
-                  logger.error(`Span data: ${JSON.stringify(span)}`);
+                  logger.error("Error processing individual span:", {
+                    projectId: projectId.toString(),
+                  });
+                  logger.error(spanError, {
+                    projectId: projectId.toString(),
+                  });
                 }
               }
             } catch (scopeError) {
               if (scopeError instanceof TraceStorageFlushError) {
                 throw scopeError;
               }
-              logger.error("Error processing scope span:");
-              logger.error(scopeError);
-              logger.error(`Scope span data: ${JSON.stringify(scopeSpan)}`);
+              logger.error("Error processing scope span:", {
+                projectId: projectId.toString(),
+              });
+              logger.error(scopeError, {
+                projectId: projectId.toString(),
+              });
             }
           }
         } catch (resourceError) {
           if (resourceError instanceof TraceStorageFlushError) {
             throw resourceError;
           }
-          logger.error("Error processing resource span:");
-          logger.error(resourceError);
-          logger.error(`Resource span data: ${JSON.stringify(resourceSpan)}`);
+          logger.error("Error processing resource span:", {
+            projectId: projectId.toString(),
+          });
+          logger.error(resourceError, {
+            projectId: projectId.toString(),
+          });
         }
       }
 
@@ -1406,6 +1415,17 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
           logger.warn("No valid spans were processed from the request");
         }
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalSpansProcessed, {
+          "telemetry.signal": "traces",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalSpansProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(

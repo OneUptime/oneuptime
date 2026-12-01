@@ -3,6 +3,7 @@ import TelemetryIngest, {
 } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -143,6 +144,7 @@ function readBodyJson(body: Buffer): unknown {
 router.post(
   "/session-replay/v1/events",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("events", TelemetryIngestSurface.SessionReplay),
   TelemetryIngest.forSurface(TelemetryIngestSurface.SessionReplay),
   SessionReplayRequestMiddleware.parseBody,
   async (

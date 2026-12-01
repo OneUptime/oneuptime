@@ -790,7 +790,7 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     expect(wrapped).toEqual(expect.arrayContaining(["ru"]));
   });
 
-  test("the sign-up page: 'or', then Sign up with Microsoft, as wide as Sign Up, in every language", async ({
+  test("the sign-up page: Sign up with Microsoft above 'or' and the form, as wide as Sign Up, in every language", async ({
     page,
   }: {
     page: Page;
@@ -798,14 +798,17 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     await open(page, "page=register&ms=1");
     await page.setViewportSize({ width: 390, height: 900 });
 
-    const submit: Rect = await box(page.locator(SUBMIT));
+    const microsoft: Rect = await box(page.getByTestId("microsoft-sign-in"));
     const divider: Rect = await box(
       page.getByTestId("sign-up-options-divider"),
     );
-    const microsoft: Rect = await box(page.getByTestId("microsoft-sign-in"));
+    const form: Rect = await box(page.locator("#register-form"));
+    const submit: Rect = await box(page.locator(SUBMIT));
 
-    expect(divider.top).toBeGreaterThanOrEqual(submit.bottom);
-    expect(microsoft.top).toBeGreaterThanOrEqual(divider.bottom);
+    // OAuth sign-up sits above 'or' and the email sign-up form (#11680).
+    expect(divider.top).toBeGreaterThanOrEqual(microsoft.bottom);
+    expect(form.top).toBeGreaterThanOrEqual(divider.bottom);
+    expect(submit.top).toBeGreaterThanOrEqual(divider.bottom);
     expect(Math.abs(widthOf(microsoft) - widthOf(submit))).toBeLessThanOrEqual(
       0.5,
     );

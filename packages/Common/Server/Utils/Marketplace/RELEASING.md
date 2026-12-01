@@ -6,10 +6,10 @@ This is the runbook for maintainers and AI agents who list **OneUptime Cloud**
 needs, and keep it running. Follow the repository's
 [AGENTS.md](../../../../../AGENTS.md) as well.
 
-**OneUptime Cloud is being listed on Google Cloud Marketplace** (the
-maintainer's decision, 19 November 2026, once Google had approved it; on 11
-November the decision had been not to list it): its product,
-`oneuptime-cloud`, is in Google's review and not public yet (see
+**OneUptime Cloud is listed on Google Cloud Marketplace** (the maintainer's
+decision, 19 November 2026, once Google had approved it; on 11 November the
+decision had been not to list it): its product, `oneuptime-cloud`, has been
+public since 1 December 2026 (see
 [Google Cloud Marketplace](#google-cloud-marketplace)). Google lists only SaaS
 hosted on Google Cloud, as OneUptime Cloud is while it runs on GKE: a move off
 Google Cloud must be reported to Google first. Google sells the self-hosted
@@ -84,7 +84,7 @@ addresses carry the publisher ID Partner Center has for HackerBay,
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------- | ----------- |
 | AWS          | `https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw` (product `prod-unn56dxklr4mw`, seller `seller-d3b2fafj4knc2`) | 2026-10-21  |
 | Microsoft    | `https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud` (offer `oneuptime-cloud`)                        | 2026-10-21  |
-| Google Cloud | Not listed yet: product `oneuptime-cloud` is in Google's review (see [Google Cloud Marketplace](#google-cloud-marketplace))  |             |
+| Google Cloud | `https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud` (product `oneuptime-cloud`)     | 2026-12-01  |
 
 The website shows them, from
 [packages/Home/Utils/CloudMarketplaces.ts](../../../../Home/Utils/CloudMarketplaces.ts):
@@ -93,9 +93,7 @@ the Resellers page's "Buy through your cloud marketplace" section
 A listing that is not public there says "Coming soon", and a marketplace that
 does not sell OneUptime Cloud has no row for it. When a listing goes public,
 put its address in that file as well as here, exactly as the marketplace
-links it. Google's listing of OneUptime Cloud goes into that file once it is
-public: until then the file, and its tests, have Google selling OneUptime
-Enterprise only.
+links it.
 
 ## Pricing: the same prices as oneuptime.com, in usage units
 
@@ -325,15 +323,16 @@ The URLs each marketplace asks for (production):
 
 ## Google Cloud Marketplace
 
-**Being listed** (the maintainer's decision, 19 November 2026, once Google had
+**Listed** (the maintainer's decision, 19 November 2026, once Google had
 approved OneUptime Cloud; on 11 November the decision had been not to list it):
 see the hosting rule under
 [Before you start](#before-you-start-decisions-and-facts-that-are-the-businesss).
-**Where it stands** (29 November 2026): the SaaS product `oneuptime-cloud`
-("OneUptime") is in Producer Portal next to OneUptime Enterprise's
-Kubernetes app
+**Where it stands** (1 December 2026): **public** since 1 December 2026, at
+`https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud`.
+The SaaS product `oneuptime-cloud` ("OneUptime") is in Producer Portal next
+to OneUptime Enterprise's Kubernetes app
 ([SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app)),
-with steps 2 to 8 done: its product details were approved on 20 November
+with every step done: its product details were approved on 20 November
 and its pricing on 26 November (both submitted on 19 November with the
 maintainer's go-ahead); production has the settings (step 7); and the
 Pub/Sub subscription pushes to it (step 6). Google asked on case 77498377
@@ -354,9 +353,13 @@ billing works end to end. Cancelling the test order, the same day, ended
 the purchase with its final usage billed (step 9); with one plan there is
 no plan change to test. Google approved OneUptime Cloud (case 77068529)
 with an adjusted revenue share, which the maintainer accepted on the case
-on 19 November; Google's approval letter of that day sets it. **Left**: the
-technical integration's review (step 10); then **Publish** once all three
-reviews are approved (the maintainer's go-ahead).
+on 19 November; Google's approval letter of that day sets it. On 30
+November the technical integration was still in review, and the case
+asked, with the maintainer's go-ahead, whether its reviewers need anything
+more from us. Google approved it that evening, and on 1 December, with the
+maintainer's go-ahead, the product was published and made public the way
+Google's Partner Engineer had the Kubernetes app made public that morning
+(step 10). Nothing is left for the listing.
 
 The listing, its service account, its Pub/Sub subscription and its Service
 Control service live in a Google Cloud project made for the listings,
@@ -611,6 +614,25 @@ rules do.
     is reviewing this section", and changing a field cancels the review.
     That day Producer Portal still said "usage based pricing is not yet
     ready for testing", two days after the pricing's approval.
+
+    Google approved the technical integration on 30 November 2026, and
+    **Publish** (at the foot of the product's **Overview**) went on 1
+    December, with the maintainer's go-ahead: the product then reads
+    **Published but not visible**, its visibility being its service's.
+    Google's Partner Engineer had the Kubernetes app made public that
+    morning by letting everyone consume its service (case 77498377; the
+    command and the three settings asked for first, sales lead management,
+    the reports and Essential Contacts, are in
+    [SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app),
+    step 10). The same command on this product's service made it public at
+    once: an account with no role in the project saw it, with **Subscribe**
+    and **Contact Sales**.
+
+    ```bash
+    gcloud endpoints services add-iam-policy-binding \
+      oneuptime-cloud.endpoints.oneuptime-marketplace.cloud.goog \
+      --member=allUsers --role=roles/servicemanagement.serviceConsumer
+    ```
 
 What OneUptime does with Google's events:
 [GoogleCloudMarketplaceInbound.ts](../../../../../ee/Server/CloudMarketplace/GoogleCloud/GoogleCloudMarketplaceInbound.ts).
@@ -883,6 +905,10 @@ Add a row for every submission, approval, rejection and go-live.
 | 2026-11-29 | Google Cloud | Usage report (14 units, 08:00 to 09:00 UTC) Reported at once; Cloud Billing shows "OneUptime" usage                   | Agent      |
 | 2026-11-29 | Google Cloud | Told on the case: usage billing works end to end                                                                      | Agent      |
 | 2026-11-29 | Google Cloud | Test order cancelled (go-ahead): purchase Cancelled within 2 s, its final report (5 units) Reported                   | Agent      |
+| 2026-11-30 | Google Cloud | Technical integration still in review; asked on case 77498377 whether the reviewers need anything else                | Agent      |
+| 2026-11-30 | Google Cloud | Technical integration approved: all three reviews approved, Ready to publish                                          | Google     |
+| 2026-12-01 | Google Cloud | Published, with the go-ahead; made public with the Kubernetes app's command (`allUsers` Service Consumer)             | Agent      |
+| 2026-12-01 | Google Cloud | Listing seen public from an account outside the project (Subscribe, Contact Sales); the website links it              | Agent      |
 
 ## Notes for agents driving the browser
 

@@ -9,6 +9,7 @@ import {
   FanInInsertTransport,
   TransientInsertError,
 } from "./TelemetryFanInWriter";
+import AppMetrics from "./AppMetrics";
 import { type ClickHouseSettings } from "@clickhouse/client";
 import zlib from "zlib";
 import { promisify } from "util";
@@ -110,11 +111,13 @@ export type WriterPostFn = (args: {
 const defaultPostWithBuffer: (args: {
   url: string;
   body: JSONObject;
+  tableName: string;
   serializedBuffer?: Buffer | undefined;
   timeoutMs: number;
 }) => Promise<WriterPostResult> = async (args: {
   url: string;
   body: JSONObject;
+  tableName: string;
   serializedBuffer?: Buffer | undefined;
   timeoutMs: number;
 }): Promise<WriterPostResult> => {
@@ -136,6 +139,24 @@ const defaultPostWithBuffer: (args: {
     ) {
       dataToSend = await gzipAsync(jsonBuffer);
       isCompressed = true;
+    }
+
+    try {
+      const counter: ReturnType<
+        typeof AppMetrics.getTelemetryWriterForwardBytesCounter
+      > = AppMetrics.getTelemetryWriterForwardBytesCounter();
+      counter.add(jsonBuffer.byteLength, {
+        "db.collection.name": args.tableName,
+        encoding: "raw",
+      });
+      if (isCompressed) {
+        counter.add(dataToSend.byteLength, {
+          "db.collection.name": args.tableName,
+          encoding: "gzip",
+        });
+      }
+    } catch {
+      // Metrics must never interfere with forwarding.
     }
 
     response = await API.post<JSONObject>({
@@ -380,6 +401,13 @@ export function createTelemetryWriterTransport(
           minRowsBytes;
 
         if (minBodyBytes > maxBodyBytes) {
+          try {
+            AppMetrics.getTelemetryWriterForwardSplitsCounter().add(1, {
+              "db.collection.name": tableName,
+            });
+          } catch {
+            // Ignore metric errors on split path.
+          }
           const split: GroupSplit = getGroupSplit({
             rowCount: sliceLength,
             submissionRowCounts: sliceSubmissionRowCounts,
@@ -429,6 +457,13 @@ export function createTelemetryWriterTransport(
         }
 
         if (bodyBytes > maxBodyBytes) {
+          try {
+            AppMetrics.getTelemetryWriterForwardSplitsCounter().add(1, {
+              "db.collection.name": tableName,
+            });
+          } catch {
+            // Ignore metric errors on split path.
+          }
           serializedBuffer = undefined;
           const split: GroupSplit = getGroupSplit({
             rowCount: sliceLength,
@@ -459,6 +494,7 @@ export function createTelemetryWriterTransport(
         : await defaultPostWithBuffer({
             url: requestUrl,
             body: body,
+            tableName: tableName,
             serializedBuffer: serializedBuffer,
             timeoutMs: timeoutMs,
           });

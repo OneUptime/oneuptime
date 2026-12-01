@@ -6,6 +6,7 @@ import IncidentCustomFieldsPage from "./IncidentCustomFields";
 import IncidentEpisodeMembershipPage from "./IncidentEpisodeMembershipSettings";
 import IncidentLinkedAlertsPage from "./IncidentLinkedAlertsSettings";
 import IncidentMeasurementsPage from "./IncidentMeasurements";
+import IncidentOnCallPolicySettingsPage from "./IncidentOnCallPolicySettings";
 import IncidentRolesPage from "./IncidentRoles";
 
 export interface ComponentProps extends PageComponentProps {
@@ -35,6 +36,10 @@ const IncidentFieldsAndWorkflowSettings: FunctionComponent<ComponentProps> = (
     {
       name: "Episode Membership",
       children: <IncidentEpisodeMembershipPage {...props} />,
+    },
+    {
+      name: "On-Call Policy",
+      children: <IncidentOnCallPolicySettingsPage {...props} />,
     },
   ];
 

@@ -111,9 +111,9 @@ jest.mock("../../../Server/Utils/Logger");
  * are: each can still be edited and renamed apart, never onto another's
  * name. One update that would give several records of one scope one name
  * is refused, with no code. OneUptime's own writes are trusted. The other
- * columns a model holds unique (an SSO provider's sign-on URL, a project
- * domain, an API key's permission) are held to the same rule, with the
- * codes of a taken value and the field (#10319).
+ * columns a model holds unique (a project domain, a host identifier, an API
+ * key's permission) are held to the same rule, with the codes of a taken
+ * value and the field (#10319).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -317,10 +317,6 @@ function ownerProps(): DatabaseCommonInteractionProps {
 
 // A value of a unique column, as each kind stores it.
 function valueOf(kind: UniqueKind, text: string): string {
-  if (kind.column === "signOnURL") {
-    return `https://${text.trim().toLowerCase()}.example.com/sso`;
-  }
-
   if (kind.column === "domain") {
     return `${text.trim().toLowerCase()}.example.com`;
   }
@@ -1222,29 +1218,36 @@ describe("what the check reads", () => {
 });
 
 /*
- * THE OTHER COLUMNS A MODEL HOLDS UNIQUE, THAT SOMEONE MAY CHANGE: an SSO
- * provider's sign-on URL, a project domain, an API key's permission, and
- * the identifiers telemetry is matched on. A change onto another record's
- * value is refused as a create onto it is; the value written again is no
- * change.
+ * THE OTHER COLUMNS A MODEL HOLDS UNIQUE, THAT SOMEONE MAY CHANGE: a project
+ * domain, an API key's permission, and the identifiers telemetry is matched
+ * on. A change onto another record's value is refused as a create onto it
+ * is; the value written again is no change.
  */
 describe("a change of another unique column", () => {
   test("the columns, read off the models", () => {
-    expect(
-      OTHER_UNIQUE_COLUMNS.map((kind: UniqueKind): string => {
+    const columnKeys: Array<string> = OTHER_UNIQUE_COLUMNS.map(
+      (kind: UniqueKind): string => {
         return `${kind.label}.${kind.column}`;
-      }),
-    ).toEqual(
+      },
+    );
+
+    expect(columnKeys).toEqual(
       expect.arrayContaining([
         "APIKeyPermission.permission",
-        "DashboardSSO.signOnURL",
         "Domain.domain",
         "Host.hostIdentifier",
         "KubernetesCluster.clusterIdentifier",
-        "ProjectSSO.signOnURL",
-        "StatusPageSSO.signOnURL",
       ]),
     );
+
+    /*
+     * SAML providers share a tenant-wide sign-on URL in identity providers
+     * such as Entra ID and Keycloak, so signOnURL is never held unique (#5578).
+     */
+    expect(columnKeys).not.toContain("StatusPageSSO.signOnURL");
+    expect(columnKeys).not.toContain("DashboardSSO.signOnURL");
+    expect(columnKeys).not.toContain("FormSSO.signOnURL");
+    expect(columnKeys).not.toContain("ProjectSSO.signOnURL");
   });
 
   /*

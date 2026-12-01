@@ -926,7 +926,7 @@ const ProjectResources: FunctionComponent<ComponentProps> = (
                         isEmpty: isEmpty,
                       });
                     }}
-                    className="flex items-center gap-3 px-5 py-2.5 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
+                    className="group flex items-center gap-3 px-5 py-2.5 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
                   >
                     <span
                       data-testid={`home-resource-${resource.key}`}
@@ -958,14 +958,14 @@ const ProjectResources: FunctionComponent<ComponentProps> = (
                       ) : isEmpty ? (
                         <span
                           data-testid={`home-resource-${resource.key}-set-up`}
-                          className="flex-none text-xs font-medium text-indigo-600"
+                          className="ou-animate-fade-in flex-none text-xs font-medium text-indigo-600"
                         >
                           {translator.translateText("Set up")}
                         </span>
                       ) : (
                         <span
                           data-testid={`home-resource-${resource.key}-count`}
-                          className="flex-none text-sm font-semibold tabular-nums text-gray-700"
+                          className="ou-animate-fade-in flex-none text-sm font-semibold tabular-nums text-gray-700"
                         >
                           {translator.formatNumber(count || 0)}
                         </span>
@@ -973,7 +973,7 @@ const ProjectResources: FunctionComponent<ComponentProps> = (
                     </span>
                     <Icon
                       icon={IconProp.ChevronRight}
-                      className="h-4 w-4 flex-none text-gray-400"
+                      className="h-4 w-4 flex-none text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
                     />
                   </AppLink>
                 </li>

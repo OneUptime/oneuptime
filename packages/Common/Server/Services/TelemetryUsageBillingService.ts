@@ -11,6 +11,11 @@ import ObjectID from "../../Types/ObjectID";
 import Model, {
   DEFAULT_RETENTION_IN_DAYS,
 } from "../../Models/DatabaseModels/TelemetryUsageBilling";
+import TelemetryRetentionLimits from "../Utils/Telemetry/TelemetryRetentionLimits";
+import {
+  ProjectTelemetryRetentionLimitsAnswer,
+  clampTelemetryRetentionDays,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 import ServiceService from "./ServiceService";
 import ProjectService from "./ProjectService";
 import Project from "../../Models/DatabaseModels/Project";
@@ -1457,6 +1462,18 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    const limits: ProjectTelemetryRetentionLimitsAnswer =
+      await TelemetryRetentionLimits.getEffectiveProjectMax(projectId);
+
+    if (limits.effectiveMaxInDays !== null) {
+      for (const [id, days] of retentionByServiceId.entries()) {
+        retentionByServiceId.set(
+          id,
+          clampTelemetryRetentionDays(days, limits.effectiveMaxInDays),
+        );
+      }
+    }
+
     return retentionByServiceId;
   }
 
@@ -1502,12 +1519,21 @@ export class Service extends DatabaseService<Model> {
   ): Promise<number> {
     const project: Project | null = await ProjectService.findOneById({
       id: projectId,
-      select: { defaultTelemetryRetentionInDays: true },
+      select: {
+        defaultTelemetryRetentionInDays: true,
+        maxTelemetryRetentionInDays: true,
+      },
       props: { isRoot: true },
     });
-    return (
-      project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS
-    );
+    const limits: ProjectTelemetryRetentionLimitsAnswer =
+      await TelemetryRetentionLimits.getEffectiveProjectMax(projectId, {
+        hasProjectOverride: true,
+        projectMaxOverrideInDays: project?.maxTelemetryRetentionInDays ?? null,
+      });
+    const baseDays: number =
+      project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS;
+
+    return clampTelemetryRetentionDays(baseDays, limits.effectiveMaxInDays);
   }
 
   @CaptureSpan()

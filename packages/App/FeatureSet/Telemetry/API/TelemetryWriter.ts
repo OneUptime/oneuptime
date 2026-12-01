@@ -30,6 +30,8 @@ import {
   getRecentShedCount,
   recordShed,
 } from "Common/Server/Utils/Telemetry/TelemetryWriterShedMetrics";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import logger from "Common/Server/Utils/Logger";
 
 /*
@@ -38,9 +40,10 @@ import logger from "Common/Server/Utils/Logger";
  * every fan-in token group here instead of opening ClickHouse connections,
  * so ClickHouse concurrency is (writerReplicas × per-pod insert cap) — a
  * constant — no matter how far the worker fleet scales out. The response
- * is the acceptance ack: 200 means ClickHouse accepted the rows (async
- * buffer by default; durable flush when TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT
- * or TELEMETRY_WAIT_FOR_ASYNC_INSERT is enabled on this pod).
+ * is the acceptance ack: 200 means ClickHouse accepted the rows (durably
+ * flushed by default; into its async buffer when
+ * TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT or TELEMETRY_WAIT_FOR_ASYNC_INSERT is
+ * false on this pod).
  */
 
 const router: ExpressRouter = Express.getRouter();
@@ -91,6 +94,13 @@ const acquireInflightAdmission: RequestHandler = (
     },
     REPORT_REQUEST_BODY_LIMIT.bytes,
   );
+
+  AppMetrics.registerTelemetryWriterGauges(() => {
+    return {
+      inflight: inflightGate.inflight,
+      inflightBytes: inflightGate.inflightBytes,
+    };
+  });
 
   if (!inflightGate.tryAcquire(estimatedBytes)) {
     /*
@@ -160,9 +170,28 @@ router.post(
   acquireInflightAdmission,
   RequestBodyAfterAuthentication.readJson(REPORT_REQUEST_BODY_LIMIT),
   async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
+    const startNs: bigint = process.hrtime.bigint();
     const admission: AdmissionReleaseHandle | undefined =
       admissionHandles.get(req);
     admission?.markHandlerStarted();
+
+    const bodyRecord: Record<string, unknown> =
+      req.body && typeof req.body === "object"
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const tableName: string =
+      typeof bodyRecord["tableName"] === "string"
+        ? bodyRecord["tableName"]
+        : "unknown";
+    const rowCount: number = Array.isArray(bodyRecord["rows"])
+      ? bodyRecord["rows"].length
+      : 0;
+    SpanUtil.addAttributesToCurrentSpan({
+      "db.collection.name": tableName,
+      "oneuptime.telemetry.writer.rows": rowCount,
+    });
+
+    let outcomeLabel: string = "error";
 
     try {
       const outcome: WriterInsertOutcome = await handleWriterInsert(req.body, {
@@ -181,18 +210,44 @@ router.post(
         },
         forwardingEnabled: isTelemetryWriterForwardingEnabled(),
       });
+      outcomeLabel =
+        outcome.statusCode >= 200 && outcome.statusCode < 300
+          ? "accepted"
+          : outcome.statusCode === 429
+            ? "shed"
+            : outcome.statusCode >= 400 && outcome.statusCode < 500
+              ? "rejected"
+              : "error";
       if (!res.headersSent && !res.writableEnded) {
         res.status(outcome.statusCode).json(outcome.body);
       }
     } catch (err) {
-      logger.error("TelemetryWriter: unexpected insert handler failure:");
-      logger.error(err as Error);
+      logger.error("TelemetryWriter: unexpected insert handler failure:", {
+        tableName,
+        rowCount,
+      });
+      logger.error(err as Error, { tableName, rowCount });
       if (!res.headersSent && !res.writableEnded) {
         res.status(500).json({
           message: err instanceof Error ? err.message : "Internal error",
         });
       }
     } finally {
+      try {
+        const durationMs: number =
+          Number(process.hrtime.bigint() - startNs) / 1e6;
+        const attrs: Record<string, string> = {
+          "db.collection.name": tableName,
+          outcome: outcomeLabel,
+        };
+        AppMetrics.getTelemetryWriterRequestCounter().add(1, attrs);
+        AppMetrics.getTelemetryWriterRequestDuration().record(
+          durationMs,
+          attrs,
+        );
+      } catch {
+        // Metrics must never disrupt writer release.
+      }
       admission?.releaseFromHandler();
     }
   },

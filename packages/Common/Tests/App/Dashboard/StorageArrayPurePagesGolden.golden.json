@@ -2344,7 +2344,7 @@
         "exporterService": null,
         "arrayNoun": "FlashArray"
       },
-      "collectorConfigLength": 10811,
+      "collectorConfigLength": 10801,
       "guideForAnArray": {
         "prerequisites": [
           "Docker Engine 20.10+ with the Docker Compose v2 plugin, on a machine that can reach the FlashArray's management address over HTTPS (TCP 443)",
@@ -2625,7 +2625,7 @@
         "exporterService": "pure-fa-exporter",
         "arrayNoun": "FlashArray"
       },
-      "collectorConfigLength": 9923,
+      "collectorConfigLength": 9913,
       "guideForAnArray": {
         "prerequisites": [
           "Docker Engine 20.10+ with the Docker Compose v2 plugin, on a machine that can reach the FlashArray's management address over HTTPS (TCP 443)",
@@ -2898,7 +2898,7 @@
         "exporterService": "pure-fb-exporter",
         "arrayNoun": "FlashBlade"
       },
-      "collectorConfigLength": 7740,
+      "collectorConfigLength": 7730,
       "guideForAnArray": {
         "prerequisites": [
           "Docker Engine 20.10+ with the Docker Compose v2 plugin, on a machine that can reach the FlashBlade's management address over HTTPS (TCP 443)",

@@ -32,6 +32,7 @@ export const FormsCopy: {
   descriptionDescription: string;
   createsTitle: string;
   createsDescription: string;
+  createFormNoTargetPermission: string;
   statusTitle: string;
   statusAccepting: string;
   statusOff: string;
@@ -331,6 +332,8 @@ export const FormsCopy: {
     "Shown at the top of the form's public page: what the form is for and what happens after it is sent.",
   createsTitle: "Each Submission Creates",
   createsDescription: "You can change this later on the form's On Submit page.",
+  createFormNoTargetPermission:
+    "You need permission to create incidents, alerts or maintenance events to create a form.",
   statusTitle: "Status",
   statusAccepting: "Accepting submissions",
   statusOff: "Off",

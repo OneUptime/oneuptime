@@ -20,6 +20,7 @@ import {
   addressFamilySql,
   buildArrayHoldsAddressInRangeSql,
   buildFirstRangeHoldingSql,
+  canonicalObservableSql,
   getRangeNetworkText,
 } from "../../../../../Server/Utils/SecurityEvent/ThreatIntel/IndicatorRangeSql";
 import ThreatIntelEnricher from "../../../../../Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
@@ -307,10 +308,9 @@ describe("the events a range's match keeps", () => {
       limitPerGroup: 25,
     });
 
+    const canonical: string = canonicalObservableSql("keptObservable");
     expect(statement.query).toContain("if(has({p");
-    expect(statement.query).toContain(
-      "lowerUTF8(keptObservable)), lowerUTF8(keptObservable), if(has(",
-    );
+    expect(statement.query).toContain(`${canonical}), ${canonical}, if(has(`);
     expect(statement.query).toContain(
       "arrayFirst((__range_text, __range_network, __range_family, __range_length) ->",
     );
@@ -344,7 +344,9 @@ describe("the events a range's match keeps", () => {
       limitPerGroup: 25,
     });
 
-    expect(statement.query).toContain("lowerUTF8(keptObservable) AS keptGroup");
+    expect(statement.query).toContain(
+      `${canonicalObservableSql("keptObservable")} AS keptGroup`,
+    );
     expect(statement.query).not.toContain("arrayFirst");
   });
 });

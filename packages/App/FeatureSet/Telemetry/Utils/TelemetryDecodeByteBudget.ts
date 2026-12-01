@@ -1,5 +1,6 @@
 import { MAX_DECOMPRESSED_OTLP_BODY_BYTES } from "./OtelPayloadDecoder";
 import { TelemetryIngestJobData } from "../Services/Queue/TelemetryQueueService";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * Per-pod decompressed-byte budget semaphore for OTLP worker jobs (#11739).
@@ -111,20 +112,46 @@ export class TelemetryDecodeByteBudget {
   ): Promise<DecodeByteLease> {
     const bytes: number = normalizeBytes(requestedBytes);
 
+    if (this === defaultDecodeByteBudget) {
+      AppMetrics.registerDecodeBudgetGauges(() => {
+        return {
+          inFlightBytes: this.currentBytes,
+          waitingCount: this.waiters.length,
+        };
+      });
+    }
+
     if (this.waiters.length === 0 && this.canAdmit(bytes)) {
       this.currentBytes += bytes;
       return Promise.resolve(this.createLease(bytes));
     }
 
+    const waitStartNs: bigint = process.hrtime.bigint();
     return new Promise<DecodeByteLease>(
       (
         resolve: (lease: DecodeByteLease) => void,
         reject: (err: Error) => void,
       ): void => {
+        const recordWait: () => void = (): void => {
+          try {
+            AppMetrics.getDecodeBudgetWaitDuration().record(
+              Number(process.hrtime.bigint() - waitStartNs) / 1e6,
+            );
+          } catch {
+            // Ignore metric errors on decode budget path.
+          }
+        };
+
         const waiter: BudgetWaiter = {
           bytes,
-          resolve,
-          reject,
+          resolve: (lease: DecodeByteLease): void => {
+            recordWait();
+            resolve(lease);
+          },
+          reject: (err: Error): void => {
+            recordWait();
+            reject(err);
+          },
           timer: null,
         };
 

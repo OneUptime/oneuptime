@@ -53,6 +53,7 @@ jest.mock("../../../UI/Components/CodeEditor/CodeEditor", () => {
   return {
     __esModule: true,
     default: (props: {
+      value?: string;
       initialValue?: string;
       error?: string;
       allowJSON5?: boolean;
@@ -66,7 +67,7 @@ jest.mock("../../../UI/Components/CodeEditor/CodeEditor", () => {
             data-testid="request-body-editor"
             data-allow-json5={String(Boolean(props.allowJSON5))}
             data-code-type={props.type}
-            defaultValue={props.initialValue || ""}
+            value={props.value ?? props.initialValue ?? ""}
             onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => {
               props.onChange?.(event.target.value);
             }}

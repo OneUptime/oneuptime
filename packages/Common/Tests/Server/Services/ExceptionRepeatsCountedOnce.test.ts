@@ -284,6 +284,14 @@ describe("every read of the table written by hand", () => {
       "names the table a milestone is read from",
     "Common/Server/Utils/Telemetry/FormerExceptionFingerprints.ts":
       "keeps an exception's former fingerprint while any occurrence still carries it, a repeat of a crash too: each is found through it, as the first report is",
+    "App/FeatureSet/MCP/Tools/Toolsets.ts":
+      "lists ExceptionInstance among the telemetry toolset's table names; makes no query of its own",
+    "App/FeatureSet/Telemetry/Services/OtelLogsIngestService.ts":
+      "names ExceptionInstance when reporting flushed log-derived exception rows to TelemetryUsageIngestTracker; meters every stored row and makes no query",
+    "App/FeatureSet/Telemetry/Services/OtelTracesIngestService.ts":
+      "names ExceptionInstance when reporting flushed span-derived exception rows to TelemetryUsageIngestTracker; meters every stored row and makes no query",
+    "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
+      "tracks ingested rows and bytes per telemetry table in Redis, including ExceptionInstance:log and ExceptionInstance:span, to meter stored volume",
   };
 
   const MATCHES: RegExp =

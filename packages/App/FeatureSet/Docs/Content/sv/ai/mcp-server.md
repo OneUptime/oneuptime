@@ -88,7 +88,7 @@ Lägg till det här i din MCP-konfiguration (se [VS Code med GitHub Copilot](#vs
 
 Alla andra klienter som stöder MCP-auktorisering fungerar på samma sätt: ge den adressen så upptäcker den allt annat själv. Se [Logga in (OAuth 2.1)](#logga-in-oauth-21) för protokollet.
 
-Instrumentpanelen har också de här stegen, med instansens adress redan ifylld: **Projektinställningar → AI → MCP-server**. Och från vilken resurs som helst (en monitor, en incident, en statussida och så vidare) fäller du ut **Utvecklare** i dess sidomeny och väljer **AI-assistenter**: den sidan föreslår också prompter som nämner resursen och dess ID, så att assistenten hittar den direkt. För en resurs som MCP-servern ännu inte har verktyg för, till exempel en övervakningsgrupp, visar sidan hur en assistent som kan köra kommandon i stället kan arbeta med den via REST-API:t.
+Instrumentpanelen har också de här stegen, med instansens adress redan ifylld: **Projektinställningar → AI → MCP-server**. Och från vilken resurs som helst (en monitor, en incident, en statussida och så vidare) fäller du ut **Utvecklare** i dess sidomeny och väljer **AI-assistenter**: den sidan föreslår också prompter som nämner resursen och dess ID, så att assistenten hittar den direkt. För en resurs som MCP-servern ännu inte har verktyg för, till exempel en monitorgrupp, visar sidan hur en assistent som kan köra kommandon i stället kan arbeta med den via REST-API:t.
 
 ## Logga in med OneUptime
 
@@ -339,7 +339,7 @@ En typisk slinga: `list_incidents` → `acknowledge_incident` → undersök med 
 
 Verktyget **`oneuptime_whoami`** returnerar projektet som dina inloggningsuppgifter hör till (dess ID och namn). För en klient som loggade in säger det också vem den är inloggad som och om den får göra ändringar. Det är ett bra första anrop för att en agent ska orientera sig, och eftersom skapandeverktyg tar `projectId` från inloggningsuppgifterna behöver agenten aldrig skicka ett projekt-ID.
 
-Verktyget **`get_setup_health`** kontrollerar vad som är felkonfigurerat eller saknas i projektet (övervakare utan jourpolicy, overifierade aviseringsmetoder, frånkopplade sonder, statussidor utan övervakare) och returnerar den rekommenderade åtgärden för varje fynd. Det ändrar ingenting.
+Verktyget **`get_setup_health`** kontrollerar vad som är felkonfigurerat eller saknas i projektet (monitorer utan jourpolicy, overifierade aviseringsmetoder, frånkopplade sonder, statussidor utan monitorer) och returnerar den rekommenderade åtgärden för varje fynd. Det ändrar ingenting.
 
 Verktyget **`get_data_table_freshness`** talar om för en agent om en tabell som Data Observability bevakar är färsk innan den använder datan: färsk eller sen mätt mot tabellens egen rytm, när den senast ändrades, dess öppna larm och hur den senaste körningen av varje pipeline som skriver den gick. Ange `table` som `schema.table`, bara tabellens namn eller dess ID. Det ändrar ingenting.
 

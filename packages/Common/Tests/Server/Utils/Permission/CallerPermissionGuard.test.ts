@@ -102,6 +102,8 @@ const USER_PERMISSIONS_CALLERS: Record<string, string> = {
     "Turns a block with labels into a filter on the records' labels.",
   "packages/Common/Server/Types/Database/Permissions/ReadPermission.ts":
     "The same filter for a read: records carrying a blocked label are left out.",
+  "packages/Common/Server/Types/Database/Permissions/RelatedRecordReach.ts":
+    "The CRUD read-through-relation check (#10472): hands the allow and block rows to LabelAccess.readRows to work out which related rows a caller may read; TablePermission decides table-level grants.",
   "packages/Common/Server/Types/Database/Permissions/OwnedScopePermission.ts":
     "How far a grant the table check let through reaches (Owned scope); it decides no grant.",
   "packages/Common/Server/Types/Database/Permissions/PrivateRecordPermission.ts":

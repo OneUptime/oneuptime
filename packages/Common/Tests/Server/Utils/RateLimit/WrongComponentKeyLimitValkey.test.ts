@@ -263,6 +263,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  WrongComponentKeyLimit.clearRecentFailureCache();
   nowSpy = jest.spyOn(Date, "now").mockReturnValue(NOW);
 });
 
@@ -592,7 +593,13 @@ describe("a connection that stops answering", () => {
           stalled as unknown as ReturnType<typeof Redis.getClient>,
         );
 
-      for (const isKeyRight of [true, false]) {
+      /*
+       * A wrong key hits Valkey and records a recent failure for this
+       * client/component; a right key right after it then checks Valkey too
+       * rather than taking the no-recent-failure fast path. Both must stop
+       * waiting at WRONG_KEY_COUNT_TIMEOUT_MS.
+       */
+      for (const isKeyRight of [false, true]) {
         const started: number = performance.now();
         const answer: WrongKeyRefusal | null = await present({
           from: address,

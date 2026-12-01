@@ -3,8 +3,12 @@ import {
   Mutex,
   LockOptions,
   Semaphore as RedisSemaphore,
+  TimeoutError,
 } from "redis-semaphore";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
+import SpanUtil from "../Utils/Telemetry/SpanUtil";
 
 export { TimeoutError as SemaphoreLockTimeoutError } from "redis-semaphore";
 
@@ -14,7 +18,74 @@ export type SemaphorePermit = RedisSemaphore;
 // Where a lock taken by lock() lives in Valkey, and how long it lasts each time.
 interface HeldLock {
   key: string;
+  namespace: string;
   lockTimeout: number;
+}
+
+const UUID_PATTERN: RegExp =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+function boundedSemaphoreNamespace(namespace: string): string {
+  if (!namespace || UUID_PATTERN.test(namespace)) {
+    return "dynamic";
+  }
+
+  return namespace.length > 64 ? namespace.slice(0, 64) : namespace;
+}
+
+function recordSemaphoreAcquire(data: {
+  kind: "lock" | "permit";
+  namespace: string;
+  outcome: "acquired" | "timeout" | "error";
+  durationMs: number;
+}): void {
+  try {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    const attrs: Record<string, string> = {
+      "semaphore.kind": data.kind,
+      "semaphore.namespace": boundedSemaphoreNamespace(data.namespace),
+      outcome: data.outcome,
+    };
+
+    if (typeof AppMetrics.getSemaphoreAcquireCounter === "function") {
+      AppMetrics.getSemaphoreAcquireCounter().add(1, attrs);
+    }
+
+    if (typeof AppMetrics.getSemaphoreAcquireDuration === "function") {
+      AppMetrics.getSemaphoreAcquireDuration().record(
+        Math.max(0, data.durationMs),
+        attrs,
+      );
+    }
+  } catch {
+    // Metrics must never disrupt lock acquisition.
+  }
+}
+
+function recordSemaphoreLockLost(
+  kind: "lock" | "permit",
+  namespace: string,
+): void {
+  try {
+    if (
+      typeof Telemetry.isMetricsEnabled === "function" &&
+      Telemetry.isMetricsEnabled() &&
+      typeof AppMetrics.getSemaphoreLockLostCounter === "function"
+    ) {
+      AppMetrics.getSemaphoreLockLostCounter().add(1, {
+        "semaphore.kind": kind,
+        "semaphore.namespace": boundedSemaphoreNamespace(namespace),
+      });
+    }
+  } catch {
+    // Metrics must never disrupt lock-lost callbacks.
+  }
 }
 
 export default class Semaphore {
@@ -51,6 +122,11 @@ export default class Semaphore {
      */
     onLockLost?: ((err: Error) => void) | undefined;
   }): Promise<SemaphoreMutex> {
+    SpanUtil.addAttributesToCurrentSpan({
+      "semaphore.kind": "lock",
+      "semaphore.namespace": boundedSemaphoreNamespace(data.namespace),
+    });
+
     if (!data.lockTimeout) {
       data.lockTimeout = 5000;
     }
@@ -60,6 +136,12 @@ export default class Semaphore {
     const client: ClientType | null = Redis.getClient();
 
     if (!client) {
+      recordSemaphoreAcquire({
+        kind: "lock",
+        namespace: data.namespace,
+        outcome: "error",
+        durationMs: 0,
+      });
       throw new Error("Redis client is not connected");
     }
 
@@ -86,7 +168,15 @@ export default class Semaphore {
     }
 
     if (data.onLockLost) {
-      lockOptions.onLockLost = data.onLockLost;
+      const userOnLockLost: (err: Error) => void = data.onLockLost;
+      lockOptions.onLockLost =
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled()
+          ? (err: Error): void => {
+              recordSemaphoreLockLost("lock", data.namespace);
+              userOnLockLost(err);
+            }
+          : userOnLockLost;
     }
 
     const mutex: SemaphoreMutex = new Mutex(
@@ -95,10 +185,31 @@ export default class Semaphore {
       lockOptions,
     );
 
-    await mutex.acquire();
+    const startNs: bigint = process.hrtime.bigint();
+    try {
+      await mutex.acquire();
+      recordSemaphoreAcquire({
+        kind: "lock",
+        namespace: data.namespace,
+        outcome: "acquired",
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+      });
+    } catch (err) {
+      const isTimeout: boolean =
+        err instanceof TimeoutError ||
+        (err as { name?: string })?.name === "TimeoutError";
+      recordSemaphoreAcquire({
+        kind: "lock",
+        namespace: data.namespace,
+        outcome: isTimeout ? "timeout" : "error",
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+      });
+      throw err;
+    }
 
     Semaphore.heldLocks.set(mutex, {
       key: data.namespace + "-" + key,
+      namespace: data.namespace,
       lockTimeout: data.lockTimeout,
     });
 
@@ -148,7 +259,11 @@ export default class Semaphore {
       refreshInterval: 0,
     });
 
-    return await kept.tryAcquire();
+    const stillHeld: boolean = await kept.tryAcquire();
+    if (!stillHeld) {
+      recordSemaphoreLockLost("lock", held.namespace);
+    }
+    return stillHeld;
   }
 
   @CaptureSpan()
@@ -176,6 +291,11 @@ export default class Semaphore {
      */
     onLockLost?: ((err: Error) => void) | undefined;
   }): Promise<SemaphorePermit> {
+    SpanUtil.addAttributesToCurrentSpan({
+      "semaphore.kind": "permit",
+      "semaphore.namespace": boundedSemaphoreNamespace(data.namespace),
+    });
+
     if (!Number.isInteger(data.limit) || data.limit <= 0) {
       throw new Error("Semaphore permit limit must be a positive integer");
     }
@@ -183,6 +303,12 @@ export default class Semaphore {
     const client: ClientType | null = Redis.getClient();
 
     if (!client) {
+      recordSemaphoreAcquire({
+        kind: "permit",
+        namespace: data.namespace,
+        outcome: "error",
+        durationMs: 0,
+      });
       throw new Error("Redis client is not connected");
     }
 
@@ -203,7 +329,15 @@ export default class Semaphore {
     }
 
     if (data.onLockLost) {
-      lockOptions.onLockLost = data.onLockLost;
+      const userOnLockLost: (err: Error) => void = data.onLockLost;
+      lockOptions.onLockLost =
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled()
+          ? (err: Error): void => {
+              recordSemaphoreLockLost("permit", data.namespace);
+              userOnLockLost(err);
+            }
+          : userOnLockLost;
     }
 
     const permit: SemaphorePermit = new RedisSemaphore(
@@ -213,7 +347,28 @@ export default class Semaphore {
       lockOptions,
     );
 
-    await permit.acquire();
+    const startNs: bigint = process.hrtime.bigint();
+    try {
+      await permit.acquire();
+      recordSemaphoreAcquire({
+        kind: "permit",
+        namespace: data.namespace,
+        outcome: "acquired",
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+      });
+    } catch (err) {
+      const isTimeout: boolean =
+        err instanceof TimeoutError ||
+        (err as { name?: string })?.name === "TimeoutError";
+      recordSemaphoreAcquire({
+        kind: "permit",
+        namespace: data.namespace,
+        outcome: isTimeout ? "timeout" : "error",
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+      });
+      throw err;
+    }
+
     return permit;
   }
 

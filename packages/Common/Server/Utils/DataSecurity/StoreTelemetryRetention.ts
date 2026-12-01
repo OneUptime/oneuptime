@@ -12,6 +12,12 @@ import TelemetryRetentionConfig, {
   resolveTelemetryRetentionInDays,
   TelemetryPillar,
 } from "../../../Types/Telemetry/TelemetryRetentionConfig";
+import {
+  EffectiveTelemetryRetentionMaximum,
+  TelemetryRetentionServerLimits,
+  resolveEffectiveTelemetryRetentionMaximum,
+} from "../../../Types/Telemetry/TelemetryRetentionLimits";
+import TelemetryRetentionLimits from "../Telemetry/TelemetryRetentionLimits";
 import ProjectService from "../../Services/ProjectService";
 import RumApplicationService from "../../Services/RumApplicationService";
 import ServiceService from "../../Services/ServiceService";
@@ -112,6 +118,7 @@ export function resolveStoreTelemetryRetention(data: {
       }
     | null
     | undefined;
+  maxRetentionInDays?: number | null | undefined;
 }): TelemetryStoreRetention {
   if (data.signal === TelemetryRetentionSignal.SessionReplays) {
     return {
@@ -137,6 +144,7 @@ export function resolveStoreTelemetryRetention(data: {
         projectConfig: data.project.telemetryRetentionConfig ?? null,
         projectRetentionInDays:
           data.project.defaultTelemetryRetentionInDays ?? null,
+        maxRetentionInDays: data.maxRetentionInDays ?? null,
       });
     },
   );
@@ -201,9 +209,17 @@ export default class StoreTelemetryRetention {
         _id: true,
         telemetryRetentionConfig: true,
         defaultTelemetryRetentionInDays: true,
+        maxTelemetryRetentionInDays: true,
       },
       props: { isRoot: true },
     });
+    const serverLimits: TelemetryRetentionServerLimits =
+      await TelemetryRetentionLimits.getServerLimits();
+    const effectiveMax: EffectiveTelemetryRetentionMaximum =
+      resolveEffectiveTelemetryRetentionMaximum({
+        serverMaxInDays: serverLimits.maxInDays,
+        projectMaxOverrideInDays: project?.maxTelemetryRetentionInDays ?? null,
+      });
     const ownerIds: (signal: "service" | "rum") => Array<ObjectID> = (
       signal: "service" | "rum",
     ): Array<ObjectID> => {
@@ -292,6 +308,7 @@ export default class StoreTelemetryRetention {
           },
           service: serviceById.get(entry.ownerId),
           rumApplication: applicationById.get(entry.ownerId),
+          maxRetentionInDays: effectiveMax.maxInDays,
         }),
       );
     }

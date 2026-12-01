@@ -330,6 +330,9 @@ type StringRedactionRule =
       redact: (text: string) => string;
     };
 
+const JSON_CODE_MEMBER_REGEX: RegExp =
+  /"(code|pin|otp|totp)"(\s*:\s*)"((?:[^"\\]|\\.)*)"/gi;
+
 const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
   {
     /*
@@ -462,10 +465,34 @@ const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
     replacement: `$1$2${REDACTED}`,
   },
   {
-    // {"code":"..."} in flattened JSON.
+    /*
+     * {"code":"..."} / {"otp":"..."} in flattened JSON. `pin`, `otp` and
+     * `totp` are always redacted; `code` is value-dependent just like
+     * structural redaction (VALUE_DEPENDENT_KEYS / looksLikeSecretCode), so
+     * provider error codes such as "AuthorizationFailed" or "BadRequest"
+     * remain readable while OAuth authorization codes, TOTPs and other
+     * non-identifier values are still redacted (#10391).
+     */
     name: "json-code-member",
-    regex: /"(code|pin|otp|totp)"(\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
-    replacement: `"$1"$2"${REDACTED}"`,
+    redact: (text: string): string => {
+      JSON_CODE_MEMBER_REGEX.lastIndex = 0;
+
+      return text.replace(
+        JSON_CODE_MEMBER_REGEX,
+        (
+          match: string,
+          key: string,
+          separator: string,
+          value: string,
+        ): string => {
+          if (key.toLowerCase() === "code" && !looksLikeSecretCode(value)) {
+            return match;
+          }
+
+          return `"${key}"${separator}"${REDACTED}"`;
+        },
+      );
+    },
   },
   {
     /*

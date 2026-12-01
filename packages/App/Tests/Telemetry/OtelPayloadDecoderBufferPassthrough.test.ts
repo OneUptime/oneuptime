@@ -95,7 +95,9 @@ jest.mock("../../FeatureSet/Telemetry/Utils/TelemetryBodyStore", () => {
 import OtelPayloadDecoder, {
   MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   OtelPayloadFormat,
+  TelemetryBodyMissingError,
   gunzipAsync,
+  isTelemetryBodyMissing,
 } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
@@ -659,16 +661,43 @@ describe("OtelPayloadDecoder.decodeFromQueue — behaviour equivalence with the 
 });
 
 describe("OtelPayloadDecoder.decodeFromQueue — edge cases", () => {
-  test("missing body (TTL expired) returns {} and never touches gunzip", async () => {
-    const decoded: JSONObject = await OtelPayloadDecoder.decodeFromQueue({
+  /*
+   * A body that expired before its job ran used to decode as {}, and the job
+   * then completed as if its batch had been stored (2026-11-27). Now the loss
+   * is an error the worker records and fails the job on.
+   */
+  test("missing body (TTL expired) throws TelemetryBodyMissingError and never touches gunzip", async () => {
+    const error: unknown = await OtelPayloadDecoder.decodeFromQueue({
       productType: ProductType.Logs,
       format: OtelPayloadFormat.Protobuf,
       encoding: "gzip",
       bodyKey: "telemetry:body:does-not-exist",
-    });
+    }).then(
+      () => {
+        return null;
+      },
+      (err: unknown) => {
+        return err;
+      },
+    );
 
-    expect(decoded).toEqual({});
+    expect(error).toBeInstanceOf(TelemetryBodyMissingError);
+    expect(isTelemetryBodyMissing(error)).toBe(true);
+    expect((error as TelemetryBodyMissingError).bodyKey).toBe(
+      "telemetry:body:does-not-exist",
+    );
     expect(mockGunzipReceivedInputs.length).toBe(0);
+  });
+
+  test("the measured decode throws the same for a missing body", async () => {
+    await expect(
+      OtelPayloadDecoder.decodeFromQueueMeasured({
+        productType: ProductType.Metrics,
+        format: OtelPayloadFormat.Protobuf,
+        encoding: "none",
+        bodyKey: "telemetry:body:also-gone",
+      }),
+    ).rejects.toBeInstanceOf(TelemetryBodyMissingError);
   });
 
   test("empty bodyKey throws", async () => {

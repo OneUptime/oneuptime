@@ -170,12 +170,12 @@ describe("Status Page model requests stay in the Status Page auth boundary", () 
       const source: string = readSource(relativePath).replace(/\s+/g, " ");
 
       /*
-       * The guard may reset UI state (e.g. setIsLoading) before bailing, but
-       * it must END in an early return and must never start a resource fetch
-       * itself.
+       * The guard may reset UI state (e.g. setIsLoading) before bailing, or
+       * combine with other readiness conditions, but it must END in an early
+       * return and must never start a resource fetch itself.
        */
       const guard: RegExpMatchArray | null = source.match(
-        /if \(!props\.allowSubscribersToChooseResources\) \{([^}]*)\}/,
+        /if \(\s*!props\.allowSubscribersToChooseResources(?:\s*\|\|[^)]*)?\s*\) \{([^}]*)\}/,
       );
 
       expect(guard).not.toBeNull();
@@ -184,14 +184,23 @@ describe("Status Page model requests stay in the Status Page auth boundary", () 
       expect(guard![1]).not.toContain("getCategoryCheckbox");
 
       /*
-       * And it must be the FIRST statement of the effect that triggers the
-       * fetch — nothing may run before it — with the effect keyed to the
-       * prop so toggling resource selection re-evaluates the guard.
+       * And it must run before fetchCheckboxOptionsAndCategories in the
+       * effect that triggers the fetch, with the effect keyed to the prop so
+       * toggling resource selection re-evaluates the guard.
        */
-      expect(source).toContain(
-        "useEffect(() => { if (!props.allowSubscribersToChooseResources) {",
+      const effectStart: number = source.lastIndexOf(
+        "useEffect(() => {",
+        guard!.index!,
       );
-      expect(source).toContain("[props.allowSubscribersToChooseResources]");
+      const effectBodyBeforeFetch: string = source.slice(
+        effectStart,
+        source.indexOf("fetchCheckboxOptionsAndCategories()", guard!.index!),
+      );
+      expect(effectStart).toBeGreaterThan(-1);
+      expect(effectBodyBeforeFetch).toContain(guard![0]);
+      expect(source).toMatch(
+        /\[\s*[^\]]*props\.allowSubscribersToChooseResources[^\]]*\]/,
+      );
     },
   );
 

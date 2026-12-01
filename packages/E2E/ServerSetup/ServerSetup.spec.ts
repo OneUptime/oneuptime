@@ -895,11 +895,18 @@ test.describe("Settings > Emails' email log", () => {
       if (isAccepted) {
         await expect(page.getByRole("dialog")).toHaveCount(0);
       } else {
+        // What did not happen; the provider's words are folded under Details (#7268).
         await expect
           .poll(async (): Promise<string> => {
             return await dialogText(page);
           })
-          .toContain(REFUSED_EMAIL);
+          .toContain(
+            `${MAIL_SERVER} did not take the test email to ${ADMIN_EMAIL}. Check the server's email settings, then send the test again.`,
+          );
+        await page.getByTestId("server-test-email-details-toggle").click();
+        await expect(
+          page.getByTestId("server-test-email-details-words"),
+        ).toContainText(REFUSED_EMAIL);
         await page.keyboard.press("Escape");
         await expect(page.getByRole("dialog")).toHaveCount(0);
       }

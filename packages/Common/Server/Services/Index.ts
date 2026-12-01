@@ -18,6 +18,7 @@ import InstanceHealthLogService from "./InstanceHealthLogService";
 import ServerEmailLogService from "./ServerEmailLogService";
 import ProductFeedbackService from "./ProductFeedbackService";
 import InstanceReceivingPeriodService from "./InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "./InstanceIngestLossPeriodService";
 import InstanceTokenSigningKeyService from "./InstanceTokenSigningKeyService";
 import InstanceSamlSigningKeyService from "./InstanceSamlSigningKeyService";
 import DomainService from "./DomainService";
@@ -172,6 +173,7 @@ import MessageQueueLabelRuleService from "./MessageQueueLabelRuleService";
 import MessageQueueOwnerRuleService from "./MessageQueueOwnerRuleService";
 import MessageQueueOwnerTeamService from "./MessageQueueOwnerTeamService";
 import MessageQueueOwnerUserService from "./MessageQueueOwnerUserService";
+import LlmLogService from "./LlmLogService";
 import LlmProviderService from "./LlmProviderService";
 import DataSourceService from "./DataSourceService";
 import AuditLogService from "./AuditLogService";
@@ -722,6 +724,7 @@ const services: Array<BaseService> = [
   ServerEmailLogService,
   ProductFeedbackService,
   InstanceReceivingPeriodService,
+  InstanceIngestLossPeriodService,
   InstanceTokenSigningKeyService,
   InstanceSamlSigningKeyService,
   DomainService,
@@ -884,6 +887,11 @@ const services: Array<BaseService> = [
   MessageQueueOwnerRuleService,
   MessageQueueOwnerTeamService,
   MessageQueueOwnerUserService,
+  /*
+   * AI Logs are purged after 30 days on OneUptime Cloud (#10828): the
+   * hard-delete jobs read only this list.
+   */
+  LlmLogService,
   LlmProviderService,
   DataSourceService,
 

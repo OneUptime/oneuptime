@@ -1,6 +1,7 @@
 import AIRunOutputReadFilter, {
   AI_RUN_ABOUT_KEYS,
   AI_RUN_CARRIED_KEYS,
+  AI_RUN_DATA_SECURITY_ISSUE_KEY,
   AI_RUN_PART_KEYS,
   AI_RUN_RECORD_KEYS,
   AI_RUN_TASK_KEY,
@@ -8,6 +9,7 @@ import AIRunOutputReadFilter, {
   AIRunPartKey,
   AIRunRecordKey,
   CARRIED_RECORD_COLUMNS,
+  DATA_SECURITY_FIX_TASK_TYPES,
   PERSONAL_RUNS,
   PROJECT_WIDE_RUNS,
   RUNS_ONEUPTIME_STARTS,
@@ -86,6 +88,8 @@ interface Reader {
   isAPerson: boolean;
   // Sees every private incident and alert.
   seesEveryPrivateRecord: boolean;
+  // Reads Data Security issues across the project (#10456).
+  readsDataSecurityIssues: boolean;
 }
 
 const READERS: Array<Reader> = [
@@ -94,42 +98,49 @@ const READERS: Array<Reader> = [
     props: person(Permission.ProjectOwner),
     isAPerson: true,
     seesEveryPrivateRecord: true,
+    readsDataSecurityIssues: true,
   },
   {
     who: "a Project Admin",
     props: person(Permission.ProjectAdmin),
     isAPerson: true,
     seesEveryPrivateRecord: true,
+    readsDataSecurityIssues: true,
   },
   {
     who: "a member",
     props: person(Permission.ProjectMember),
     isAPerson: true,
     seesEveryPrivateRecord: false,
+    readsDataSecurityIssues: false,
   },
   {
     who: "a viewer",
     props: person(Permission.Viewer),
     isAPerson: true,
     seesEveryPrivateRecord: false,
+    readsDataSecurityIssues: false,
   },
   {
     who: "an API key with Project Admin",
     props: person(Permission.ProjectAdmin, null),
     isAPerson: false,
     seesEveryPrivateRecord: true,
+    readsDataSecurityIssues: true,
   },
   {
     who: "an API key without Project Owner or Admin",
     props: person(Permission.ProjectMember, null),
     isAPerson: false,
     seesEveryPrivateRecord: false,
+    readsDataSecurityIssues: false,
   },
   {
     who: "a workflow's step",
     props: workflowStep,
     isAPerson: false,
     seesEveryPrivateRecord: false,
+    readsDataSecurityIssues: true,
   },
 ];
 
@@ -828,15 +839,30 @@ describe("a run's own row", () => {
           reader.props,
         );
 
-      expect(Object.keys(query).sort()).toEqual(
-        [...AI_RUN_ABOUT_KEYS, "status"].sort(),
-      );
+      const expectedKeys: Array<string> = reader.readsDataSecurityIssues
+        ? [...AI_RUN_ABOUT_KEYS, "status"]
+        : [...AI_RUN_ABOUT_KEYS, AI_RUN_DATA_SECURITY_ISSUE_KEY, "status"];
+
+      expect(Object.keys(query).sort()).toEqual(expectedKeys.sort());
       expect(query["status"]).toBe("Running");
 
       for (const key of AI_RUN_ABOUT_KEYS) {
         const sql: string = written(query[key]).sql;
 
         expect(sql.startsWith(`(COLUMN IS NULL OR `)).toBe(true);
+      }
+
+      if (!reader.readsDataSecurityIssues) {
+        const dsWritten: Written = written(
+          query[AI_RUN_DATA_SECURITY_ISSUE_KEY],
+        );
+
+        expect(dsWritten.sql).toContain("COLUMN IS NULL");
+        expect(dsWritten.sql).toContain('"codeFixTaskType" NOT IN');
+        expect(dsWritten.sql).toContain('FROM "DataSecurityIssue"');
+        expect(Object.values(dsWritten.parameters)).toContainEqual([
+          ...DATA_SECURITY_FIX_TASK_TYPES,
+        ]);
       }
 
       expect(written(query["triggeredByIncidentId"]).sql).toContain(
@@ -922,6 +948,29 @@ describe("a run's own row", () => {
       }
     },
   );
+
+  test("double-quotes an unquoted table alias passed by TypeORM Raw so Postgres keeps mixed-case table refs", () => {
+    const member: DatabaseCommonInteractionProps = person(
+      Permission.ProjectMember,
+    );
+    const query: Record<string, unknown> = AIRunOutputReadFilter.applyToRunRow(
+      {},
+      member,
+    );
+
+    const raw: FindOperator<unknown> = query[
+      "triggeredByDataSecurityIssueId"
+    ] as FindOperator<unknown>;
+    expect(raw.type).toBe("raw");
+
+    const sql: string = (
+      raw as unknown as { getSql: (col: string) => string }
+    ).getSql("AIRun.triggeredByDataSecurityIssueId");
+
+    expect(sql).toContain('"AIRun"."codeFixTaskType"');
+    expect(sql).toContain('"AIRun"."_id"');
+    expect(sql).not.toContain('AIRun."');
+  });
 });
 
 /*

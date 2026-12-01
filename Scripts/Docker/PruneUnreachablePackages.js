@@ -1225,10 +1225,20 @@ async function pruneUnreachablePackages(options) {
     return { removed, added, kept: walk.reached.size, before, after: before };
   }
 
-  fs.writeFileSync(
-    manifestPath,
-    `${JSON.stringify(withDependencies(pruned, added), null, 2)}\n`,
-  );
+  /*
+   * Drop devDependencies from the pruned manifest before running
+   * `npm prune --omit=dev`: in npm Arborist, a devDependency that a kept
+   * production dependency also declares as an optional peerDependency (such as
+   * i18next@27's optional peerDependency on typescript) is marked
+   * `devOptional: true` and survives `npm prune --omit=dev` (and even
+   * `--omit=peer`) while devDependencies still names it. Removing
+   * devDependencies lets npm prune remove unreached optional peers while
+   * keeping every reached package (already pinned in `added`),
+   * optionalDependencies, and required peerDependencies.
+   */
+  const finalManifest = withDependencies(pruned, added);
+  delete finalManifest.devDependencies;
+  fs.writeFileSync(manifestPath, `${JSON.stringify(finalManifest, null, 2)}\n`);
   run("npm", ["prune", "--omit=dev", "--offline", "--no-audit", "--no-fund"], {
     cwd: packageDirectory,
   });

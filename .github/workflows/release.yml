@@ -312,6 +312,10 @@ jobs:
               rm -rf "./${chart}"
             fi
           done
+          # HelmChart/Public/index.yaml is a stale placeholder; remove it before
+          # copying so cp -r does not overwrite the published index.yaml we
+          # merge into below (#11714).
+          rm -f ./index.yaml
           cd ..
           ls
           echo "Copying the package to helm-chart repo"
@@ -320,13 +324,27 @@ jobs:
           done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
+          # Index only the chart archives this run packaged, merged into the
+          # existing index.yaml, so every earlier chart version keeps its
+          # original created timestamp (#11714).
+          index_dir="$(mktemp -d)"
+          trap 'rm -rf "$index_dir"' EXIT
+          for chart in "${publish[@]}"; do
+            cp "./Public/${chart}-${VERSION}.tgz" "$index_dir/"
+          done
           cd .. && cd .. && cd helm-chart
           echo "Updating helm-chart repo"
           git config --global user.name "${{ env.CI_COMMIT_AUTHOR }}"
           git config --global user.email "hello@oneuptime.com"
           echo "Git config set successfully"
           echo "Adding the package to helm-chart repo"
-          helm repo index .
+          if [ -f index.yaml ]; then
+            helm repo index "$index_dir" --merge index.yaml
+          else
+            helm repo index "$index_dir"
+          fi
+          mv "$index_dir/index.yaml" ./index.yaml
+          rm -rf "$index_dir"
           git add -A
           git commit -m "Helm Chart Release ${{needs.read-version.outputs.major_minor}}"
           git push origin master
@@ -1386,6 +1404,10 @@ jobs:
         with:
           name: terraform-provider-generated-${{ github.run_id }}
           path: Terraform/
+          # .goreleaser.yml is a dotfile required by terraform-provider-build
+          # and publish-terraform-provider; upload-artifact@v4 excludes hidden
+          # files by default.
+          include-hidden-files: true
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -1690,6 +1712,89 @@ jobs:
             --version "${{needs.read-version.outputs.major_minor}}" \
             --repository ghcr.io/oneuptime/provider-oneuptime \
             --repository docker.io/oneuptime/provider-oneuptime \
+            --sign
+
+  # ─── The Crossplane provider on the Upbound Marketplace ───────────────
+  #
+  # Crossplane users look for providers on the Upbound Marketplace
+  # (marketplace.upbound.io), which lists only packages on Upbound's own
+  # registry, xpkg.upbound.io (#6618). Once publish-crossplane-provider has
+  # the package on GHCR and Docker Hub, this copies GHCR's package to
+  # xpkg.upbound.io/oneuptime/provider-oneuptime by its digest and signs the
+  # copy: the same bytes every other registry holds, never another build of
+  # the version (#11506). GHCR stays the package the docs install.
+  #
+  # Nothing needs this job, so its failure (an expired robot token, Upbound
+  # down) holds nothing back: re-run it once its cause is fixed. While its
+  # secrets are not set it is skipped with a notice: the Upbound
+  # organization, its repository and its robot are one-time setup only a
+  # maintainer can do (Scripts/CrossplaneProvider/RELEASING.md).
+  # Tests/Ops/CrossplanePackagePublishOnce.test.js holds all of this.
+  publish-crossplane-provider-to-upbound:
+    name: Publish the Crossplane provider to the Upbound Marketplace
+    runs-on: ubuntu-latest
+    needs: [read-version, publish-crossplane-provider]
+    # Publishes the package, so it runs only for `release`.
+    if: github.ref == 'refs/heads/release'
+    timeout-minutes: 30
+    # GHCR's package is public, so it is read without a token, and nothing
+    # is written there: no packages permission.
+    permissions:
+      contents: read
+      id-token: write  # For cosign's keyless signing
+    steps:
+      - name: Check the publishing secrets
+        id: secrets
+        env:
+          UPBOUND_ROBOT_ACCESS_ID: ${{ secrets.UPBOUND_ROBOT_ACCESS_ID }}
+          UPBOUND_ROBOT_TOKEN: ${{ secrets.UPBOUND_ROBOT_TOKEN }}
+        run: |
+          missing=""
+          for secret in UPBOUND_ROBOT_ACCESS_ID UPBOUND_ROBOT_TOKEN; do
+            if [ -z "${!secret:-}" ]; then
+              missing="$missing $secret"
+            fi
+          done
+          if [ -z "$missing" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Upbound Marketplace skipped::The Crossplane provider was not published to the Upbound Marketplace, since these secrets are not set:$missing. See Scripts/CrossplaneProvider/RELEASING.md."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout code
+        if: steps.secrets.outputs.publish == 'true'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Scripts/CrossplaneProvider
+            Scripts/GHA
+
+      # The robot's access ID is the user name and its token the password:
+      # Upbound's registry takes no personal token.
+      - name: Login to the Upbound registry
+        if: steps.secrets.outputs.publish == 'true'
+        env:
+          UPBOUND_ROBOT_ACCESS_ID: ${{ secrets.UPBOUND_ROBOT_ACCESS_ID }}
+          UPBOUND_ROBOT_TOKEN: ${{ secrets.UPBOUND_ROBOT_TOKEN }}
+        run: |
+          printf '%s' "$UPBOUND_ROBOT_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry xpkg.upbound.io --username "$UPBOUND_ROBOT_ACCESS_ID"
+
+      # By commit, as sign-images installs it (see there).
+      - name: Install cosign
+        if: steps.secrets.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      # --from: GHCR's package is copied, and this run's packages are not
+      # read, so a re-run once the secrets are set needs none of the run's
+      # artifacts, which expire after a day.
+      - name: Copy GHCR's package to Upbound and sign it
+        if: steps.secrets.outputs.publish == 'true'
+        run: |
+          bash ./Scripts/CrossplaneProvider/publish-package.sh \
+            --version "${{needs.read-version.outputs.major_minor}}" \
+            --from ghcr.io/oneuptime/provider-oneuptime \
+            --repository xpkg.upbound.io/oneuptime/provider-oneuptime \
             --sign
 
   # Gate: the docs' screenshots must still show the pages they picture, in

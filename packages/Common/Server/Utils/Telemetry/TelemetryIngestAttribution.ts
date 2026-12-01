@@ -13,6 +13,7 @@ import TelemetryIngestionBudgetCounter, {
 } from "./TelemetryIngestionBudgetCounter";
 import TelemetryIngestionBudgetSettings, {
   TelemetryIngestionBudgetInstanceSettings,
+  TelemetryIngestionBudgetProjectOverrides,
 } from "./TelemetryIngestionBudgetSettings";
 import type { TelemetryIngestionBudgetJobCharge } from "./TelemetryIngestionBudget";
 import TelemetryReadScopeUtil from "./TelemetryReadScope";
@@ -22,6 +23,7 @@ import {
   getTelemetryIngestionBudgetSignalSlug,
   getTelemetryIngestionBudgetSignalWords,
   getTelemetryIngestionBudgetWarningBytes,
+  getTighterTelemetryIngestionBudgetLimit,
   isTelemetryIngestionTeamLabelBudgetSignal,
   resolveTelemetryIngestionBudget,
   resolveTelemetryIngestionTeamLabelBudget,
@@ -30,7 +32,6 @@ import {
   TelemetryIngestionBudgetResolved,
   TelemetryIngestionBudgetScope,
   TelemetryIngestionBudgetSignal,
-  TelemetryIngestionBudgetStoredSettings,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 
 /*
@@ -224,6 +225,7 @@ export default class TelemetryIngestAttribution {
       refundScopes: Array<{
         scope: TelemetryIngestionBudgetScope;
         scopeId: string;
+        signalSlug?: string | undefined;
       }>;
     },
   ) {}
@@ -378,8 +380,17 @@ export default class TelemetryIngestAttribution {
           (scope: {
             scope: TelemetryIngestionBudgetScope;
             scopeId: string;
-          }): { scope: TelemetryIngestionBudgetScope; scopeId: string } => {
-            return { scope: scope.scope, scopeId: scope.scopeId };
+            signalSlug?: string | undefined;
+          }): {
+            scope: TelemetryIngestionBudgetScope;
+            scopeId: string;
+            signalSlug?: string | undefined;
+          } => {
+            return {
+              scope: scope.scope,
+              scopeId: scope.scopeId,
+              ...(scope.signalSlug ? { signalSlug: scope.signalSlug } : {}),
+            };
           },
         ),
       });
@@ -654,7 +665,7 @@ export default class TelemetryIngestAttribution {
       return [];
     }
 
-    const project: TelemetryIngestionBudgetStoredSettings | null =
+    const project: TelemetryIngestionBudgetProjectOverrides | null =
       await TelemetryIngestionBudgetSettings.getProjectOverrides(
         new ObjectID(data.projectId),
       );
@@ -664,7 +675,16 @@ export default class TelemetryIngestAttribution {
         instance: data.instance.budgets,
         project: project,
         ingestionKey: null,
+        instanceTotal: data.instance.total ?? null,
+        projectTotal: project?.total ?? null,
+        projectSignalShares: project?.projectSignalShares ?? null,
       });
+
+    const projectDailyCeiling: TelemetryIngestionBudgetLimit =
+      getTighterTelemetryIngestionBudgetLimit(
+        resolved.project.dailyBudget,
+        resolved.projectTotal?.dailyBudget ?? { bytes: null, source: null },
+      );
 
     const budgets: Array<BatchBudget> = [];
 
@@ -674,7 +694,7 @@ export default class TelemetryIngestAttribution {
           scope: budget.scope,
           ownDailyBudgetInGB:
             budget.dailyBudgetsInGB[data.signal].dailyBudgetInGB,
-          projectDailyBudget: resolved.project.dailyBudget,
+          projectDailyBudget: projectDailyCeiling,
         });
 
       if (limit.bytes === null) {

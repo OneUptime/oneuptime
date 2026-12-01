@@ -194,8 +194,32 @@ describe("summarizeStatement", () => {
     ["a commit", "COMMIT", "COMMIT", null],
     ["a savepoint", 'SAVEPOINT "typeorm_1"', "SAVEPOINT", null],
     [
-      "a common table expression",
+      "a common table expression selecting from its CTE",
       'WITH "x" AS (SELECT 1) SELECT * FROM "x"',
+      "SELECT",
+      "x",
+    ],
+    [
+      "a common table expression selecting from a table",
+      'WITH "cte" AS (SELECT "_id" FROM "Incident") SELECT * FROM "Monitor"',
+      "SELECT",
+      "Monitor",
+    ],
+    [
+      "a recursive common table expression updating a table",
+      'WITH RECURSIVE "tree" AS (SELECT 1 FROM "Inner") UPDATE "Monitor" SET "name" = $1',
+      "UPDATE",
+      "Monitor",
+    ],
+    [
+      "a ClickHouse WITH expression query",
+      "WITH toStartOfMinute(time) AS bucket SELECT count() FROM oneuptime.Log",
+      "SELECT",
+      "oneuptime.Log",
+    ],
+    [
+      "an incomplete WITH statement falls back to WITH",
+      'WITH "x" AS (SELECT 1)',
       "WITH",
       null,
     ],

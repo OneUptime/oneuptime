@@ -285,6 +285,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Optional pod-level securityContext overrides for the metrics collector Deployment, merged onto the hardened defaults (runAsNonRoot: true, seccompProfile.type: RuntimeDefault)."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Optional container-level securityContext overrides for the metrics collector's otel-collector container, merged onto the hardened defaults (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL])."
         }
       },
       "additionalProperties": false
@@ -438,6 +446,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Optional pod-level securityContext overrides for the node collector DaemonSet, merged onto the hardened defaults (seccompProfile.type: RuntimeDefault, plus runAsNonRoot: true when no hostPath volumes are mounted, or runAsUser: 0 and SELinux type spc_t on the openshift preset)."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Optional container-level securityContext overrides for the node collector's otel-collector container, merged onto the hardened defaults (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL])."
         },
         "api": {
           "type": "object",

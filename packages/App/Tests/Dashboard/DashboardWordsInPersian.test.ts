@@ -303,7 +303,7 @@ describe("what the Dashboard draws, in Persian", () => {
       "Team Audit Logs",
       "Add notification method",
       "Storage Array Label Rules",
-      "Re-sync Autopay",
+      "Set as Default",
       "Exception spike",
       "Health Rollup",
       "{{count}} requests per minute",
@@ -897,7 +897,7 @@ describe("the titles every resource repeats, worded alike", () => {
 
   test("its label rules are قواعد برچسب, and its owner rules قواعد مالکیت", () => {
     const labelRules: Array<[string, string, string]> = titled(
-      /^[A-Z][\w ]* Label Rules$/,
+      /^(?!Matched via )[A-Z][\w ]* Label Rules$/,
     );
     const ownerRules: Array<[string, string, string]> = titled(
       /^(?!Open )[A-Z][\w ]* Owner Rules$/,

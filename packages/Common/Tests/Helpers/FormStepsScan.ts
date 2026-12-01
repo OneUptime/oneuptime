@@ -1965,6 +1965,32 @@ export class FormStepsScanner {
 
     if (overrideKey && ts.isStringLiteralLike(overrideKey)) {
       key = overrideKey.text;
+    } else if (overrideKey && ts.isIdentifier(overrideKey)) {
+      const sourceFile: ts.SourceFile = overrideKey.getSourceFile();
+      const constName: string = overrideKey.text;
+      let resolved: string | null = null;
+
+      for (const stmt of sourceFile.statements) {
+        if (!ts.isVariableStatement(stmt)) {
+          continue;
+        }
+        for (const decl of stmt.declarationList.declarations) {
+          if (
+            ts.isIdentifier(decl.name) &&
+            decl.name.text === constName &&
+            decl.initializer &&
+            ts.isStringLiteralLike(decl.initializer)
+          ) {
+            resolved = decl.initializer.text;
+            break;
+          }
+        }
+        if (resolved !== null) {
+          break;
+        }
+      }
+
+      key = resolved ?? constName;
     } else if (overrideKey) {
       key = overrideKey.getText(overrideKey.getSourceFile());
     } else if (

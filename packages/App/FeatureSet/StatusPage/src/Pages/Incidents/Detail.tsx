@@ -189,8 +189,14 @@ export const getIncidentEventItem: GetIncidentEventItemFunction = (
 
   const timeline: Array<TimelineItem> = [];
 
-  let currentStateStatus: string = "";
-  let currentStatusColor: Color = Green;
+  let currentStateStatus: string = incident.currentIncidentState?.name
+    ? translateStatusName(
+        StateListType.IncidentState,
+        incident.currentIncidentState.name,
+      )
+    : "";
+  let currentStatusColor: Color = incident.currentIncidentState?.color || Green;
+  let latestStateTimelineDate: Date | null = null;
 
   const statusPageId: ObjectID | null = StatusPageUtil.getStatusPageId();
   const statusPageIdString: string | null = statusPageId
@@ -325,7 +331,16 @@ export const getIncidentEventItem: GetIncidentEventItemFunction = (
         iconColor: incidentStateTimeline.incidentState.color || Gray500,
       });
 
-      if (!currentStateStatus) {
+      const timelineDate: Date =
+        incidentStateTimeline?.startsAt ||
+        (incidentStateTimeline?.createdAt as Date);
+
+      if (
+        !incident.currentIncidentState?.name &&
+        (!latestStateTimelineDate ||
+          OneUptimeDate.isAfter(timelineDate, latestStateTimelineDate))
+      ) {
+        latestStateTimelineDate = timelineDate;
         currentStateStatus = translateStatusName(
           StateListType.IncidentState,
           incidentStateTimeline.incidentState?.name,
@@ -610,8 +625,14 @@ export const getEpisodeEventItem: GetEpisodeEventItemFunction = (
 
   const timeline: Array<TimelineItem> = [];
 
-  let currentStateStatus: string = "";
-  let currentStatusColor: Color = Green;
+  let currentStateStatus: string = episode.currentIncidentState?.name
+    ? translateStatusName(
+        StateListType.IncidentState,
+        episode.currentIncidentState.name,
+      )
+    : "";
+  let currentStatusColor: Color = episode.currentIncidentState?.color || Green;
+  let latestStateTimelineDate: Date | null = null;
 
   if (isSummary) {
     // If this is summary then reverse the order so we show the latest first
@@ -741,7 +762,16 @@ export const getEpisodeEventItem: GetEpisodeEventItemFunction = (
         iconColor: episodeStateTimeline.incidentState.color || Gray500,
       });
 
-      if (!currentStateStatus) {
+      const timelineDate: Date =
+        episodeStateTimeline?.startsAt ||
+        (episodeStateTimeline?.createdAt as Date);
+
+      if (
+        !episode.currentIncidentState?.name &&
+        (!latestStateTimelineDate ||
+          OneUptimeDate.isAfter(timelineDate, latestStateTimelineDate))
+      ) {
+        latestStateTimelineDate = timelineDate;
         currentStateStatus = translateStatusName(
           StateListType.IncidentState,
           episodeStateTimeline.incidentState?.name,

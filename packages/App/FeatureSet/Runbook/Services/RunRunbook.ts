@@ -2,6 +2,9 @@ import RunbookExecutionService from "Common/Server/Services/RunbookExecutionServ
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import ObjectID from "Common/Types/ObjectID";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import RunbookExecutionStatus from "Common/Types/Runbook/RunbookExecutionStatus";
 import RunbookStepExecutionStatus from "Common/Types/Runbook/RunbookStepExecutionStatus";
@@ -26,9 +29,70 @@ import { truncateLongText } from "Common/Server/Utils/Database/TruncateColumnVal
 import QueueRunbook from "./QueueRunbook";
 
 export default class RunRunbook {
+  private static recordExecutionMetric(
+    outcome: "completed" | "failed" | "waiting" | "cancelled",
+    startNs: bigint,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+      const attrs: Record<string, string> = { outcome };
+      if (typeof AppMetrics.getRunbookExecutionCounter === "function") {
+        AppMetrics.getRunbookExecutionCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getRunbookExecutionDuration === "function") {
+        AppMetrics.getRunbookExecutionDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break runbook execution.
+    }
+  }
+
+  private static recordStepMetric(
+    stepType: string,
+    outcome: "completed" | "failed" | "waiting",
+    startNs: bigint,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+      const attrs: Record<string, string> = {
+        "runbook.step.type": stepType || "unknown",
+        outcome,
+      };
+      if (typeof AppMetrics.getRunbookStepCounter === "function") {
+        AppMetrics.getRunbookStepCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getRunbookStepDuration === "function") {
+        AppMetrics.getRunbookStepDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break runbook step execution.
+    }
+  }
+
   public async runExecution(data: {
     runbookExecutionId: ObjectID;
   }): Promise<void> {
+    const executionStartNs: bigint = process.hrtime.bigint();
+    TelemetryContext.setAttributes({
+      runbookExecutionId: data.runbookExecutionId.toString(),
+    });
+
     const execution: RunbookExecution | null =
       await RunbookExecutionService.findOneById({
         id: data.runbookExecutionId,
@@ -58,6 +122,12 @@ export default class RunRunbook {
       return;
     }
 
+    TelemetryContext.setAttributes({
+      projectId: execution.projectId?.toString(),
+      runbookId: execution.runbookId?.toString(),
+      runbookExecutionId: execution._id?.toString(),
+    });
+
     if (
       execution.status === RunbookExecutionStatus.Completed ||
       execution.status === RunbookExecutionStatus.Failed ||
@@ -72,6 +142,7 @@ export default class RunRunbook {
 
     if (stepExecutions.length === 0) {
       await this.markExecutionCompleted(execution._id!);
+      RunRunbook.recordExecutionMetric("completed", executionStartNs);
       return;
     }
 
@@ -119,6 +190,7 @@ export default class RunRunbook {
           stepExecutions,
           RunbookExecutionStatus.WaitingForManualStep,
         );
+        RunRunbook.recordExecutionMetric("waiting", executionStartNs);
         return;
       }
 
@@ -133,6 +205,7 @@ export default class RunRunbook {
        * before a step starts, here, and again when it returns (below).
        */
       if (await this.hasReachedTerminalState(execution._id!)) {
+        RunRunbook.recordExecutionMetric("cancelled", executionStartNs);
         return;
       }
 
@@ -150,10 +223,17 @@ export default class RunRunbook {
           stepExecutions,
           RunbookExecutionStatus.WaitingForManualStep,
         );
+        RunRunbook.recordStepMetric(
+          String(stepExec.step.type),
+          "waiting",
+          process.hrtime.bigint(),
+        );
+        RunRunbook.recordExecutionMetric("waiting", executionStartNs);
         return;
       }
 
       // Pending or Running — execute the step.
+      const stepStartNs: bigint = process.hrtime.bigint();
       stepExec.status = RunbookStepExecutionStatus.Running;
       stepExec.startedAt = new Date().toISOString();
       await this.persistStepExecutions(
@@ -169,24 +249,59 @@ export default class RunRunbook {
           stepExecutions,
           RunbookExecutionStatus.WaitingForManualStep,
         );
+        RunRunbook.recordStepMetric(
+          String(stepExec.step.type),
+          "waiting",
+          stepStartNs,
+        );
+        RunRunbook.recordExecutionMetric("waiting", executionStartNs);
         return;
       }
 
       let result: StepRunResult;
       try {
-        result = await this.runAutomatedStep(stepExec.step, {
-          projectId: execution.projectId!,
-          runbookExecutionId: new ObjectID(execution._id!),
-          runbookId: execution.runbookId,
-          runbookName: execution.runbookNameSnapshot,
-          incidentId: execution.incidentId,
-          alertId: execution.alertId,
-          scheduledMaintenanceId: execution.scheduledMaintenanceId,
-          triggeredByUserId: execution.triggeredByUserId,
-          previousStepExecutions: stepExecutions.slice(0, i),
-          trigger: execution.triggerType,
-          triggerDetails: execution.triggerDetails,
-          inputs: execution.inputs,
+        result = await Telemetry.startActiveSpan<Promise<StepRunResult>>({
+          name: `runbook.step ${String(stepExec.step.type)}`,
+          options: {
+            attributes: {
+              "runbook.step.type": String(stepExec.step.type),
+            },
+          },
+          fn: async (span: Span): Promise<StepRunResult> => {
+            try {
+              const stepResult: StepRunResult = await this.runAutomatedStep(
+                stepExec.step,
+                {
+                  projectId: execution.projectId!,
+                  runbookExecutionId: new ObjectID(execution._id!),
+                  runbookId: execution.runbookId,
+                  runbookName: execution.runbookNameSnapshot,
+                  incidentId: execution.incidentId,
+                  alertId: execution.alertId,
+                  scheduledMaintenanceId: execution.scheduledMaintenanceId,
+                  triggeredByUserId: execution.triggeredByUserId,
+                  previousStepExecutions: stepExecutions.slice(0, i),
+                  trigger: execution.triggerType,
+                  triggerDetails: execution.triggerDetails,
+                  inputs: execution.inputs,
+                },
+              );
+              span.setStatus({
+                code: stepResult.success
+                  ? SpanStatusCode.OK
+                  : SpanStatusCode.ERROR,
+                ...(stepResult.errorMessage
+                  ? { message: stepResult.errorMessage }
+                  : {}),
+              });
+              return stepResult;
+            } catch (err) {
+              Telemetry.recordExceptionOnSpan({ span, exception: err });
+              throw err;
+            } finally {
+              Telemetry.endSpan(span);
+            }
+          },
         });
       } catch (err) {
         result = {
@@ -208,12 +323,18 @@ export default class RunRunbook {
        * not recorded on a run that has ended, and nothing more runs.
        */
       if (await this.hasReachedTerminalState(execution._id!)) {
+        RunRunbook.recordExecutionMetric("cancelled", executionStartNs);
         return;
       }
 
       stepExec.completedAt = new Date().toISOString();
       stepExec.output = result.output;
       if (result.success) {
+        RunRunbook.recordStepMetric(
+          String(stepExec.step.type),
+          "completed",
+          stepStartNs,
+        );
         if (hasApprovalAfterStep(stepExec.step)) {
           /*
            * A run started before approvals moved to the step they guard:
@@ -229,10 +350,16 @@ export default class RunRunbook {
             stepExecutions,
             RunbookExecutionStatus.WaitingForManualStep,
           );
+          RunRunbook.recordExecutionMetric("waiting", executionStartNs);
           return;
         }
         stepExec.status = RunbookStepExecutionStatus.Completed;
       } else {
+        RunRunbook.recordStepMetric(
+          String(stepExec.step.type),
+          "failed",
+          stepStartNs,
+        );
         stepExec.status = RunbookStepExecutionStatus.Failed;
         if (result.errorMessage) {
           stepExec.errorMessage = result.errorMessage;
@@ -263,11 +390,13 @@ export default class RunRunbook {
 
     if (didFail) {
       await this.markExecutionFailed(execution._id!, stepExecutions);
+      RunRunbook.recordExecutionMetric("failed", executionStartNs);
       return;
     }
 
     if (allDone) {
       await this.markExecutionCompleted(execution._id!, stepExecutions);
+      RunRunbook.recordExecutionMetric("completed", executionStartNs);
     }
   }
 

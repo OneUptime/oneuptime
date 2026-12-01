@@ -175,6 +175,7 @@ import InstanceHealthLog from "./InstanceHealthLog";
 import ServerEmailLog from "./ServerEmailLog";
 import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
+import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
 import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
 // Incidents
@@ -1175,6 +1176,7 @@ const AllModelTypes: Array<{
   ServerEmailLog,
   ProductFeedback,
   InstanceReceivingPeriod,
+  InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
   InstanceSamlSigningKey,
 

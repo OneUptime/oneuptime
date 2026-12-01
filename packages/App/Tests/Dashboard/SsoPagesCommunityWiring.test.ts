@@ -422,17 +422,21 @@ describe("routes and the plugin contract", () => {
       "path={MOVED_OIDC_SETTINGS_PATH} element={<MovedPageRedirect pageMap={PageMap.SETTINGS_SSO} />}",
     );
     /*
-     * A status page's SAML and OIDC providers are one Single Sign-On page,
-     * a tab each (#9130): it draws the two core pages, and the old OIDC
-     * address forwards to its tab.
+     * A status page's SAML and OIDC providers live in Single Sign-On, hosted
+     * as a tab on Access & Security, and the old SSO/OIDC addresses forward
+     * to that tab.
      */
-    expect(statusPagesRoutes).toContain(
-      'import StatusPageViewSingleSignOn from "../Pages/StatusPages/View/SingleSignOn";',
-    );
-    expect(statusPagesRoutes).toContain(
-      "<StatusPageViewSingleSignOn {...props}",
-    );
     expect(statusPagesRoutes).toContain("MOVED_SINGLE_SIGN_ON_PATHS");
+    const accessAndSecurity: string = readCode(
+      "Pages",
+      "StatusPages",
+      "View",
+      "AccessAndSecurity.tsx",
+    );
+    expect(accessAndSecurity).toContain(
+      'import StatusPageSingleSignOn from "./SingleSignOn";',
+    );
+    expect(accessAndSecurity).toContain("<StatusPageSingleSignOn");
     const singleSignOn: string = readCode(
       "Pages",
       "StatusPages",

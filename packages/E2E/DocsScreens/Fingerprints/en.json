@@ -6,16 +6,24 @@
       "Pick one or more, and Home sets up your first steps around them. You can change this later.",
       "Know when my website or API is down",
       "OneUptime checks it around the clock and tells you the moment it goes down.",
+      "About 8 minutes",
       "Page the right person when something breaks",
       "Whoever is on call is paged, and the page goes further if nobody answers.",
+      "About 9 minutes",
       "Tell my customers with a status page",
       "A public page shows your customers what is up, what is down and what is planned.",
+      "About 6 minutes",
       "See my logs, metrics and traces",
       "Your app sends them with OpenTelemetry, and you search and alert on them here.",
+      "About 10 minutes",
       "Watch my servers, Kubernetes or cloud",
       "See the health of every server, cluster and cloud account in one place.",
+      "About 5 minutes",
       "I am moving from another tool",
       "Bring your schedules, escalation policies and monitors over from the tool you use today.",
+      "About 15 minutes",
+      "Focus the menu on these goals",
+      "All other products stay one click away under More products and Search.",
       "2 steps to set up",
       "·",
       "About 8 minutes",
@@ -37,11 +45,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Just looking around",
       "button: Continue"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "home-goal-paging": {
     "text": [
@@ -50,16 +59,24 @@
       "Pick one or more, and Home sets up your first steps around them. You can change this later.",
       "Know when my website or API is down",
       "OneUptime checks it around the clock and tells you the moment it goes down.",
+      "About 8 minutes",
       "Page the right person when something breaks",
       "Whoever is on call is paged, and the page goes further if nobody answers.",
+      "About 9 minutes",
       "Tell my customers with a status page",
       "A public page shows your customers what is up, what is down and what is planned.",
+      "About 6 minutes",
       "See my logs, metrics and traces",
       "Your app sends them with OpenTelemetry, and you search and alert on them here.",
+      "About 10 minutes",
       "Watch my servers, Kubernetes or cloud",
       "See the health of every server, cluster and cloud account in one place.",
+      "About 5 minutes",
       "I am moving from another tool",
       "Bring your schedules, escalation policies and monitors over from the tool you use today.",
+      "About 15 minutes",
+      "Focus the menu on these goals",
+      "All other products stay one click away under More products and Search.",
       "3 steps to set up",
       "·",
       "About 9 minutes",
@@ -81,11 +98,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Just looking around",
       "button: Continue"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "home-goal-status-page": {
     "text": [
@@ -94,16 +112,24 @@
       "Pick one or more, and Home sets up your first steps around them. You can change this later.",
       "Know when my website or API is down",
       "OneUptime checks it around the clock and tells you the moment it goes down.",
+      "About 8 minutes",
       "Page the right person when something breaks",
       "Whoever is on call is paged, and the page goes further if nobody answers.",
+      "About 9 minutes",
       "Tell my customers with a status page",
       "A public page shows your customers what is up, what is down and what is planned.",
+      "About 6 minutes",
       "See my logs, metrics and traces",
       "Your app sends them with OpenTelemetry, and you search and alert on them here.",
+      "About 10 minutes",
       "Watch my servers, Kubernetes or cloud",
       "See the health of every server, cluster and cloud account in one place.",
+      "About 5 minutes",
       "I am moving from another tool",
       "Bring your schedules, escalation policies and monitors over from the tool you use today.",
+      "About 15 minutes",
+      "Focus the menu on these goals",
+      "All other products stay one click away under More products and Search.",
       "2 steps to set up",
       "·",
       "About 6 minutes",
@@ -125,11 +151,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Just looking around",
       "button: Continue"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "home-goals-three": {
     "text": [
@@ -138,16 +165,24 @@
       "Pick one or more, and Home sets up your first steps around them. You can change this later.",
       "Know when my website or API is down",
       "OneUptime checks it around the clock and tells you the moment it goes down.",
+      "About 8 minutes",
       "Page the right person when something breaks",
       "Whoever is on call is paged, and the page goes further if nobody answers.",
+      "About 9 minutes",
       "Tell my customers with a status page",
       "A public page shows your customers what is up, what is down and what is planned.",
+      "About 6 minutes",
       "See my logs, metrics and traces",
       "Your app sends them with OpenTelemetry, and you search and alert on them here.",
+      "About 10 minutes",
       "Watch my servers, Kubernetes or cloud",
       "See the health of every server, cluster and cloud account in one place.",
+      "About 5 minutes",
       "I am moving from another tool",
       "Bring your schedules, escalation policies and monitors over from the tool you use today.",
+      "About 15 minutes",
+      "Focus the menu on these goals",
+      "All other products stay one click away under More products and Search.",
       "4 steps to set up",
       "·",
       "About 12 minutes",
@@ -169,11 +204,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Just looking around",
       "button: Continue"
     ],
     "width": 950,
-    "height": 797
+    "height": 979
   },
   "website-down-address": {
     "text": [
@@ -195,8 +231,8 @@
       "button: Start checking",
       "link: More monitor types"
     ],
-    "width": 768,
-    "height": 298
+    "width": 784,
+    "height": 335
   },
   "website-down-who": {
     "text": [
@@ -217,8 +253,8 @@
       "button: on-call policy",
       "button: Save and continue"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 339
   },
   "website-down-test": {
     "text": [
@@ -250,7 +286,8 @@
       "Show it on a status page",
       "Get paged by SMS or phone call",
       "Open the monitor",
-      "Check another address"
+      "Check another address",
+      "Back to setup"
     ],
     "outline": [
       "heading: acme-commerce.example is set up",
@@ -258,10 +295,11 @@
       "link: Show it on a status page",
       "link: Get paged by SMS or phone call",
       "link: Open the monitor",
-      "button: Check another address"
+      "button: Check another address",
+      "link: Back to setup"
     ],
-    "width": 768,
-    "height": 511
+    "width": 784,
+    "height": 566
   },
   "paging-reach-you": {
     "text": [
@@ -411,7 +449,8 @@
       "Page only in working hours for less urgent incidents",
       "See who can be paged",
       "Open the on-call policy",
-      "Set up another policy"
+      "Set up another policy",
+      "Back to setup"
     ],
     "outline": [
       "heading: Paging is set up",
@@ -421,10 +460,11 @@
       "link: Page only in working hours for less urgent incidents",
       "link: See who can be paged",
       "link: Open the on-call policy",
-      "button: Set up another policy"
+      "button: Set up another policy",
+      "link: Back to setup"
     ],
-    "width": 768,
-    "height": 482
+    "width": 784,
+    "height": 551
   },
   "status-page-pick": {
     "text": [
@@ -497,7 +537,8 @@
       "Schedule a maintenance",
       "Add the status to your website",
       "Open this status page's settings",
-      "Set up another status page"
+      "Set up another status page",
+      "Back to setup"
     ],
     "outline": [
       "heading: \"Acme Commerce Status\" is live",
@@ -512,10 +553,11 @@
       "link: Schedule a maintenance",
       "link: Add the status to your website",
       "link: Open this status page's settings",
-      "button: Set up another status page"
+      "button: Set up another status page",
+      "link: Back to setup"
     ],
-    "width": 768,
-    "height": 682
+    "width": 784,
+    "height": 724
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -576,6 +618,7 @@
       "Search…",
       "/",
       "/",
+      "Filter",
       "Create Ingestion Key",
       "These keys are used to ingest telemetry data like Logs, Traces and Metrics for your project.",
       "Select all items",
@@ -620,6 +663,7 @@
       "button: Ingestion Keys",
       "button: Open search",
       "field text: Search ingestion keys by name, description…",
+      "button: Filter",
       "button: Create Ingestion Key",
       "button: More options",
       "field checkbox: Select all items",
@@ -706,6 +750,7 @@
       "SEV-2",
       "Checkout API p95 latency above 2s",
       "Resolve",
+      "Post Update",
       "Created",
       "Acknowledged",
       "Resolved",
@@ -728,6 +773,7 @@
     "outline": [
       "heading: Checkout API p95 latency above 2s",
       "button: Resolve",
+      "button: Post Update",
       "button: Reassign Incident Commander from Maya Chen",
       "button: Add Add owners",
       "link: Checkout API p95 latency",

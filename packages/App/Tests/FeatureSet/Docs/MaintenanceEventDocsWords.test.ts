@@ -76,6 +76,58 @@ const SCHEDULED_IN_ENGLISH: RegExp =
   /\bschedul\w*|\bplanned\b|\bupcoming\b|\bcoming up\b/i;
 
 /*
+ * A verbatim quoted English message (such as a server refusal like
+ * "Only people who may create maintenance events can set up a form that
+ * creates them.") kept word-for-word in a translation: the product writes
+ * it in English, and the docs translation guards hold every language to
+ * quoting it verbatim (DocsBlocks' ownWordsOf skips such quotes too).
+ * Bare record labels ("Maintenance events") and Mermaid node labels
+ * (`a["..."]`) are excluded so an untranslated label is still caught.
+ */
+const VERBATIM_MESSAGE_QUOTE: RegExp = /(?<![[({])["“«„]([^"”»“\n]+)["”»“]/g;
+const SEVERAL_WORDS: RegExp = /\S\s+\S/;
+
+function withoutSharedQuotedMessages(
+  english: string,
+  translation: string,
+): { english: string; translation: string } {
+  const shared: Array<string> = [];
+
+  for (const match of Array.from(
+    translation.matchAll(VERBATIM_MESSAGE_QUOTE),
+  )) {
+    const inner: string = match[1]!.trim();
+
+    // Only multi-word messages (not a lone record name) kept word-for-word from English.
+    if (
+      SEVERAL_WORDS.test(inner) &&
+      inner.replace(SAYS_A_MAINTENANCE_EVENT, "").trim().length > 0 &&
+      english.includes(inner)
+    ) {
+      shared.push(inner);
+    }
+  }
+
+  if (shared.length === 0) {
+    return { english, translation };
+  }
+
+  const strip: (text: string) => string = (text: string): string => {
+    return text.replace(
+      VERBATIM_MESSAGE_QUOTE,
+      (full: string, raw: string): string => {
+        return shared.includes(raw.trim()) ? " " : full;
+      },
+    );
+  };
+
+  return {
+    english: strip(english),
+    translation: strip(translation),
+  };
+}
+
+/*
  * What is wrong with a translated block whose English block names a
  * maintenance event: nothing, or the reasons.
  */
@@ -85,16 +137,19 @@ export function recordProblems(
   translation: string,
 ): Array<string> {
   const words: MaintenanceEventWords = MAINTENANCE_EVENT_WORDS[language]!;
-  const said: string = proseOf(english);
-  const text: string = proseOf(translation);
+  const comparable: { english: string; translation: string } =
+    withoutSharedQuotedMessages(english, translation);
+  const said: string = proseOf(comparable.english);
+  const text: string = proseOf(comparable.translation);
   const problems: Array<string> = [];
 
+  const expected: number = count(SAYS_A_MAINTENANCE_EVENT, said);
   const named: number =
     count(words.record, text) + count(KEPT_IN_ENGLISH, text);
 
-  if (named === 0) {
+  if (expected > 0 && named === 0) {
     problems.push("does not name the record by the Dashboard's word");
-  } else if (named < count(SAYS_A_MAINTENANCE_EVENT, said)) {
+  } else if (named < expected) {
     problems.push("names it fewer times than the English does");
   }
 
@@ -433,5 +488,29 @@ describe("the check itself (controls)", () => {
         "En vedligeholdelseshændelse starter til tiden.",
       ),
     ).toEqual([]);
+    // A verbatim quoted English server message beside translated prose (#10943).
+    expect(
+      recordProblems(
+        "de",
+        'Permission for maintenance events; refused with "Only people who may create maintenance events can set up a form that creates them."',
+        'Berechtigung für Wartungsereignisse; abgelehnt mit "Only people who may create maintenance events can set up a form that creates them."',
+      ),
+    ).toEqual([]);
+    // Dropping the Dashboard's word in the prose beside the verbatim quote is still caught.
+    expect(
+      recordProblems(
+        "de",
+        'Permission for maintenance events; refused with "Only people who may create maintenance events can set up a form that creates them."',
+        'Berechtigung für Wartung; abgelehnt mit "Only people who may create maintenance events can set up a form that creates them."',
+      ),
+    ).toEqual(["does not name the record by the Dashboard's word"]);
+    // A bare untranslated quoted label or Mermaid label is still caught.
+    expect(
+      recordProblems(
+        "nl",
+        'events["maintenance events"]',
+        'events["maintenance events"]',
+      ),
+    ).toEqual(["does not name the record by the Dashboard's word"]);
   });
 });

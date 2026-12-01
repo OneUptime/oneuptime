@@ -9,13 +9,14 @@ import {
   translateFormFieldDefaults,
 } from "Common/Types/Form/FormField";
 import FormTargetType, {
-  DEFAULT_FORM_TARGET_TYPE,
   FORM_TARGET_TYPE_TEXT,
   FORM_TARGET_TYPES,
   readFormTargetType,
 } from "Common/Types/Form/FormTargetType";
 import {
   FORM_TARGET_ICONS,
+  getCreateFormDisabledReason,
+  getDefaultFormTargetToOffer,
   getFormTargetsToOffer,
 } from "../../Components/FormBuilder/OnSubmit/FormTargetChoices";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -61,13 +62,24 @@ const Forms: FunctionComponent<PageComponentProps> = (
     return translateString(text) || text;
   };
 
+  /*
+   * Every target the reader may set a form up for (#10760, #10943): one
+   * known to be refused is left out, Create Form starts on the first one
+   * offered, and when none is offered Create Form is locked with why.
+   */
+  const offeredTargets: Array<FormTargetType> = getFormTargetsToOffer();
+  const defaultTarget: FormTargetType | undefined =
+    getDefaultFormTargetToOffer(offeredTargets);
+  const createDisabledReason: string | undefined =
+    getCreateFormDisabledReason(offeredTargets);
+
   return (
     <Fragment>
       <ModelTable<Form>
         modelType={Form}
         refreshToggle={firstRun.refreshToken}
         showCreateForm={firstRun.showCreateForm}
-        emptyState={firstRun.getEmptyState()}
+        emptyState={createDisabledReason ? undefined : firstRun.getEmptyState()}
         // Enable or Disable in each row's ⋯ menu: the one that changes the row.
         rowSwitch={{ column: "isEnabled" }}
         id="forms-table"
@@ -79,6 +91,7 @@ const Forms: FunctionComponent<PageComponentProps> = (
         isDeleteable={true}
         isEditable={false}
         isCreateable={true}
+        createDisabledReason={createDisabledReason}
         isViewable={true}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{
@@ -94,9 +107,13 @@ const Forms: FunctionComponent<PageComponentProps> = (
           targetType: true,
           isEnabled: true,
         }}
-        createInitialValues={{
-          targetType: DEFAULT_FORM_TARGET_TYPE,
-        }}
+        createInitialValues={
+          defaultTarget
+            ? {
+                targetType: defaultTarget,
+              }
+            : undefined
+        }
         showViewIdButton={true}
         formFields={[
           {
@@ -118,10 +135,11 @@ const Forms: FunctionComponent<PageComponentProps> = (
             fieldType: FormFieldSchemaType.CardSelect,
             cardSelectSingleColumn: true,
             /*
-             * Every target the reader may set a form up for: an alert form
-             * takes permission to create alerts (getFormTargetsToOffer).
+             * Every target the reader may set a form up for: each target
+             * takes permission to create that kind of record
+             * (getFormTargetsToOffer).
              */
-            cardSelectOptions: getFormTargetsToOffer().map(
+            cardSelectOptions: offeredTargets.map(
               (target: FormTargetType): CardSelectOption => {
                 return {
                   value: target,
@@ -132,7 +150,7 @@ const Forms: FunctionComponent<PageComponentProps> = (
               },
             ),
             required: true,
-            defaultValue: DEFAULT_FORM_TARGET_TYPE,
+            defaultValue: defaultTarget,
           },
           {
             field: {
@@ -283,7 +301,7 @@ const Forms: FunctionComponent<PageComponentProps> = (
           product={ProductKey.Forms}
           // The empty table above says what the list is for.
           hidesDescription={true}
-          startButton={firstRun.startButton}
+          startButton={createDisabledReason ? undefined : firstRun.startButton}
         />
       )}
     </Fragment>

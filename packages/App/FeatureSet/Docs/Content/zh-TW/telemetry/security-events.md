@@ -67,7 +67,7 @@ flowchart TB
 | **風險評分** | 設定 | 實體風險是否開啟案件、在多高風險時開啟，以及每個實體的重要程度 |
 | **刪除請求** | 設定 | 應要求刪除的人，以及每次刪除所做的變更 |
 
-只需設定一次的 **偵測**、**人工智慧**、**連線** 和 **設定** 會保持摺疊，直到你開啟它們。剛開始使用安全性功能？[安全性入門](/docs/telemetry/security-getting-started) 按兩下即可完成設定。
+只需設定一次的 **偵測**、**劇本**、**人工智慧**、**連線** 和 **設定** 會保持摺疊，直到你開啟它們。剛開始使用安全性功能？[安全性入門](/docs/telemetry/security-getting-started) 按兩下即可完成設定。
 
 ## 開始之前
 
@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps（Chronicle）UDM 事件（`metadata.event_type` 等） | `chronicle`、`google-secops` |
 | `google-secops-alert` | Google SecOps 偵測和警示：SOAR Webhook 和偵測串流 | `secops-alert`、`detection` |
 | `crowdsec` | CrowdSec 的警示，即其 `http` 通知外掛程式傳送的內容（請參閱 [CrowdSec](/docs/integrations/crowdsec)） | `crowdsec-alert` |
+| `neuvector` | NeuVector（SUSE Security）的 JSON Webhook 與 syslog 承載資料：執行階段威脅、事件、違規、CVE 掃描報告與合規發現（請參閱 [NeuVector](/docs/integrations/neuvector)） | `neuvector-webhook` |
 | `generic` | 任何其他 JSON，依常見欄位名稱讀取 | 無 |
 
 可以用 `?format=`、`x-oneuptime-security-event-format` 標頭，或最上層的 `"format"` 欄位指定格式。不指定時，每個事件的格式會個別判斷，所以一個 Webhook 可以混合傳送偵測和原始事件。
@@ -268,6 +269,7 @@ Key Vault、儲存體帳戶和 Azure SQL 資料庫各自保留一份自己的稽
 | Google Workspace | 登入、Google 自身的偵測、管理員變更和應用程式授權，以及雲端硬碟中的共用 | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | 其防火牆在邊緣封鎖、質詢和記錄的請求，作為 HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | 其通知外掛程式傳送的警示，作為 Detection Finding，以及對你封鎖的位址的封鎖 | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | 透過 JSON Webhook 推送的容器執行階段警示與 CVE 掃描報告，以及透過劇本隔離容器 | [NeuVector](/docs/integrations/neuvector) |
 
 - 產品本身的警示，只要等級達到或高於 **開啟案例的起始嚴重程度**（預設為 **高及以上**，你也可以選擇其他等級或 **從未**），就會開啟 [案件](/docs/telemetry/security-cases)，並依它們涉及的使用者、主機或位址分組。
 - 連線依產品建立記錄的時間讀取記錄，而不是依記錄所描述活動的時間。每小時執行一次的 SIEM 規則會在它符合的事件之後很久才建立偵測，這些偵測仍然會被匯入。
@@ -405,7 +407,7 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 
 按位址計數的偵測規則應按 `principalIp` 或 `targetIp` 計數，就像規則庫中的規則那樣：它們會指出執行雜湊的規則所產生權杖背後的位址。某種格式自身的位址欄位，例如 `openstack.audit.initiator_address` 或 `asa.src_ip`，只保存日誌寫下的位址，因此在清理規則隱藏了位址的地方，它會保持為空。
 
-清除或遮蓋使用者的規則也會以同樣的方式隱藏使用者：凡是事件原本應指出使用者的地方，**來源使用者** 或 **目標使用者** 都會說明是某條清理規則隱藏了該使用者。在安全性事件讀取使用者的位置，執行雜湊的規則會為安全性事件保存該使用者：請求的 `enduser.id` 或 `user.id` 、AI 呼叫的使用者，以及日誌行指出的使用者，例如雲端稽核記錄的主體。因此，事件會指出權杖背後的使用者，關於該使用者的案件會指出該帳戶，劇本也可以像對待其他任何使用者一樣對該帳戶採取行動。規則留下的內容保存在 `oneuptime.principal_user_hashed_as` 或 `oneuptime.target_user_hashed_as` 中，方便你在只包含權杖的日誌和追蹤中找到該使用者。沒有保存使用者的權杖，例如在權杖有金鑰之前產生的權杖，仍是事件的使用者：規則會把它算作一個帳戶，任何劇本都不會對它採取行動。
+清除或遮蓋使用者的規則也會以同樣的方式隱藏使用者：凡是事件原本應指出使用者的地方，**來源使用者** 或 **目標使用者** 都會說明是某條清理規則隱藏了該使用者。在安全性事件讀取使用者的位置，執行雜湊的規則會為安全性事件保存該使用者：請求的 `enduser.id` 或 `user.id` 、AI 呼叫的使用者，以及日誌行指出的使用者，例如雲端稽核記錄的主體。因此，事件會指出權杖背後的使用者，關於該使用者的案件會指出該帳戶，劇本也可以像對待其他任何使用者一樣對該帳戶採取行動。規則留下的內容保存在 `oneuptime.principal_user_hashed_as` 或 `oneuptime.target_user_hashed_as` 中，方便你在只包含權杖的日誌和追蹤中找到該使用者。沒有保存使用者的權杖，例如在權杖有金鑰之前產生的權杖，仍是事件的使用者：規則會把它算作一個帳戶，任何劇本都不會對它採取行動。如果某個案件所有事件的使用者都被隱藏，它會在 **回應計畫** 中說明：它不會讓你停用該帳戶，而是讓你在身分提供者或你自己應用程式的日誌中找到該帳戶，並提供 **開啟清理規則**。
 
 事件面板會在 **來源使用者** 和 **目標使用者** 所列使用者的下方說明這一點：日誌顯示「在日誌中雜湊為 …」，從追蹤讀取的使用者顯示「在追蹤中雜湊為 …」，其中 … 為權杖。權杖是一個連結，會在事件發生前一天到後一天的日誌或追蹤中，在讀取該使用者的欄位裡搜尋該權杖：日誌行的內文或其某個屬性，或是跨度的屬性，例如 `user.id` 或 AI 呼叫的使用者。該欄位記錄在 `oneuptime.principal_user_hashed_field` 或 `oneuptime.target_user_hashed_field` 中。應要求刪除的使用者會改為顯示 **已應請求刪除**，事件則顯示其權杖：請參閱[刪除個人](#刪除個人)。
 

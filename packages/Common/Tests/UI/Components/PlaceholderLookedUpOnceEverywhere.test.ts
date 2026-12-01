@@ -409,6 +409,7 @@ describe("every nav title, menu word, aria label and empty value's words written
       ["<NavBar moreMenuFooter>", true, true],
       ["<NavBar moreMenuSearchPlaceholder>", true, true],
       ["<NavBar moreMenuNoResultsText>", true, true],
+      ["<Button title>", true, true],
       ["<NavBar moreMenuKeyboardHint>", true, true],
       ["<NavBar moreMenuRecentLabel>", true, true],
     ]);
@@ -1446,6 +1447,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
         },
       ),
     ).toEqual([
+      [MENU_LINK_TITLE, true, true],
       [MENU_LINK_TITLE, true, true],
       [MENU_LINK_TITLE, true, true],
       [MENU_LINK_TITLE, true, true],

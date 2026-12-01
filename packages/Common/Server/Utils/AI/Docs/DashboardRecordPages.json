@@ -88,9 +88,11 @@
         ]
       },
       {
-        "title": "Branding",
+        "title": "Appearance",
         "section": "Branding",
         "keywords": [
+          "Branding",
+          "HTML, CSS & JavaScript",
           "Essential Branding",
           "Header",
           "Footer",
@@ -98,7 +100,11 @@
           "Overview Page",
           "logo",
           "favicon",
-          "colors"
+          "colors",
+          "custom code",
+          "custom css",
+          "custom html",
+          "custom javascript"
         ],
         "path": "/dashboard/:projectId/status-pages/:id/branding",
         "products": [
@@ -118,27 +124,21 @@
         ]
       },
       {
-        "title": "HTML, CSS & JavaScript",
-        "section": "Branding",
+        "title": "Access & Security",
+        "section": "Advanced",
         "keywords": [
-          "custom code",
-          "custom css",
-          "custom html",
-          "custom javascript"
-        ],
-        "path": "/dashboard/:projectId/status-pages/:id/custom-code",
-        "products": [
-          "status-pages"
-        ]
-      },
-      {
-        "title": "Access",
-        "section": "Security",
-        "keywords": [
+          "Access",
           "Authentication Settings",
+          "Private Users",
+          "Single Sign-On",
+          "SSO",
+          "OIDC",
+          "SCIM",
           "password",
           "private status page",
-          "who can see"
+          "who can see",
+          "saml",
+          "openid connect"
         ],
         "path": "/dashboard/:projectId/status-pages/:id/authentication-settings",
         "products": [
@@ -146,62 +146,17 @@
         ]
       },
       {
-        "title": "Private Users",
-        "section": "Security",
-        "path": "/dashboard/:projectId/status-pages/:id/private-users",
-        "products": [
-          "status-pages"
-        ]
-      },
-      {
-        "title": "Single Sign-On",
-        "section": "Security",
-        "keywords": [
-          "SSO",
-          "OIDC",
-          "saml",
-          "openid connect"
-        ],
-        "path": "/dashboard/:projectId/status-pages/:id/sso",
-        "products": [
-          "status-pages"
-        ]
-      },
-      {
-        "title": "SCIM",
-        "section": "Security",
-        "path": "/dashboard/:projectId/status-pages/:id/scim",
-        "products": [
-          "status-pages"
-        ]
-      },
-      {
-        "title": "MCP",
+        "title": "Sharing & Reports",
         "section": "Advanced",
         "keywords": [
-          "mcp server"
-        ],
-        "path": "/dashboard/:projectId/status-pages/:id/mcp",
-        "products": [
-          "status-pages"
-        ]
-      },
-      {
-        "title": "Embedded Status",
-        "section": "Advanced",
-        "keywords": [
+          "Reports",
+          "Embedded Status",
+          "MCP",
           "embed",
           "badge",
-          "widget"
+          "widget",
+          "mcp server"
         ],
-        "path": "/dashboard/:projectId/status-pages/:id/embedded",
-        "products": [
-          "status-pages"
-        ]
-      },
-      {
-        "title": "Reports",
-        "section": "Advanced",
         "path": "/dashboard/:projectId/status-pages/:id/reports",
         "products": [
           "status-pages"
@@ -653,8 +608,11 @@
         ]
       },
       {
-        "title": "AI Logs",
+        "title": "AI Activity",
         "section": "Notifications",
+        "keywords": [
+          "AI Logs"
+        ],
         "path": "/dashboard/:projectId/incidents/:id/ai-logs",
         "products": [
           "incidents"
@@ -890,8 +848,11 @@
         ]
       },
       {
-        "title": "AI Logs",
+        "title": "AI Activity",
         "section": "Notifications",
+        "keywords": [
+          "AI Logs"
+        ],
         "path": "/dashboard/:projectId/alerts/:id/ai-logs",
         "products": [
           "alerts"
@@ -1191,6 +1152,14 @@
         "title": "Layers",
         "section": "Basic",
         "path": "/dashboard/:projectId/on-call-duty/schedules/:id/layers",
+        "products": [
+          "on-call"
+        ]
+      },
+      {
+        "title": "Overrides",
+        "section": "Basic",
+        "path": "/dashboard/:projectId/on-call-duty/schedules/:id/overrides",
         "products": [
           "on-call"
         ]
@@ -1501,25 +1470,6 @@
         ]
       },
       {
-        "title": "Notification Logs",
-        "section": "Notifications",
-        "keywords": [
-          "sent notifications"
-        ],
-        "path": "/dashboard/:projectId/scheduled-maintenance-events/:id/notification-logs",
-        "products": [
-          "scheduled-maintenance"
-        ]
-      },
-      {
-        "title": "AI Logs",
-        "section": "Notifications",
-        "path": "/dashboard/:projectId/scheduled-maintenance-events/:id/ai-logs",
-        "products": [
-          "scheduled-maintenance"
-        ]
-      },
-      {
         "title": "Private Notes",
         "section": "Notes",
         "keywords": [
@@ -1553,6 +1503,17 @@
         "title": "Settings",
         "section": "Advanced",
         "path": "/dashboard/:projectId/scheduled-maintenance-events/:id/settings",
+        "products": [
+          "scheduled-maintenance"
+        ]
+      },
+      {
+        "title": "Notification Logs",
+        "section": "Advanced",
+        "keywords": [
+          "sent notifications"
+        ],
+        "path": "/dashboard/:projectId/scheduled-maintenance-events/:id/notification-logs",
         "products": [
           "scheduled-maintenance"
         ]
@@ -1670,6 +1631,33 @@
         ]
       },
       {
+        "title": "Monitors",
+        "section": "Basic",
+        "keywords": [
+          "monitors",
+          "checks",
+          "uptime"
+        ],
+        "path": "/dashboard/:projectId/service/:id/monitors",
+        "products": [
+          "services"
+        ]
+      },
+      {
+        "title": "Dependencies",
+        "section": "Basic",
+        "keywords": [
+          "service map",
+          "upstream",
+          "downstream",
+          "topology"
+        ],
+        "path": "/dashboard/:projectId/service/:id/dependencies",
+        "products": [
+          "services"
+        ]
+      },
+      {
         "title": "SLOs",
         "section": "Basic",
         "path": "/dashboard/:projectId/service/:id/slos",
@@ -1685,6 +1673,18 @@
           "ownership"
         ],
         "path": "/dashboard/:projectId/service/:id/owners",
+        "products": [
+          "services"
+        ]
+      },
+      {
+        "title": "Custom Fields",
+        "section": "Basic",
+        "keywords": [
+          "metadata",
+          "fields"
+        ],
+        "path": "/dashboard/:projectId/service/:id/custom-fields",
         "products": [
           "services"
         ]
@@ -1941,6 +1941,17 @@
           "Block Permissions"
         ],
         "path": "/dashboard/:projectId/teams/:id/permissions"
+      },
+      {
+        "title": "Effective Permissions",
+        "section": "Members & Access",
+        "keywords": [
+          "access",
+          "resolved permissions",
+          "blocks",
+          "roles"
+        ],
+        "path": "/dashboard/:projectId/teams/:id/effective-permissions"
       },
       {
         "title": "Custom Fields",
@@ -2596,7 +2607,7 @@
       },
       {
         "title": "Owners",
-        "section": "Management",
+        "section": "Advanced",
         "keywords": [
           "owner",
           "ownership"
@@ -2608,7 +2619,7 @@
       },
       {
         "title": "Settings",
-        "section": "Management",
+        "section": "Advanced",
         "path": "/dashboard/:projectId/slos/:id/settings",
         "products": [
           "slos"
@@ -2616,7 +2627,7 @@
       },
       {
         "title": "Audit Logs",
-        "section": "Management",
+        "section": "Advanced",
         "keywords": [
           "history",
           "audit trail",
@@ -2629,7 +2640,7 @@
       },
       {
         "title": "Delete SLO",
-        "section": "Management",
+        "section": "Advanced",
         "path": "/dashboard/:projectId/slos/:id/delete",
         "products": [
           "slos"
@@ -2732,8 +2743,16 @@
         ]
       },
       {
-        "title": "Share",
+        "title": "Submissions",
         "section": "Form",
+        "path": "/dashboard/:projectId/forms/:id/submissions",
+        "products": [
+          "forms"
+        ]
+      },
+      {
+        "title": "Share",
+        "section": "Public Link",
         "path": "/dashboard/:projectId/forms/:id/share",
         "products": [
           "forms"
@@ -2741,7 +2760,7 @@
       },
       {
         "title": "Custom Domains",
-        "section": "Form",
+        "section": "Public Link",
         "path": "/dashboard/:projectId/forms/:id/custom-domains",
         "products": [
           "forms"
@@ -2749,7 +2768,7 @@
       },
       {
         "title": "Private Users",
-        "section": "Form",
+        "section": "Public Link",
         "keywords": [
           "sign in",
           "invite"
@@ -2761,21 +2780,13 @@
       },
       {
         "title": "Single Sign-On",
-        "section": "Form",
+        "section": "Public Link",
         "keywords": [
           "sso",
           "saml",
           "oidc"
         ],
         "path": "/dashboard/:projectId/forms/:id/single-sign-on",
-        "products": [
-          "forms"
-        ]
-      },
-      {
-        "title": "Submissions",
-        "section": "Form",
-        "path": "/dashboard/:projectId/forms/:id/submissions",
         "products": [
           "forms"
         ]

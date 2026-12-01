@@ -23,6 +23,11 @@ import Project from "../../Models/DatabaseModels/Project";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import SingleFlight from "../Utils/SingleFlight";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import TelemetryRetentionLimits from "../Utils/Telemetry/TelemetryRetentionLimits";
+import {
+  ProjectTelemetryRetentionLimitsAnswer,
+  clampTelemetryRetentionDays,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 import { ARCHIVED_RESOURCE_HINT } from "../Utils/Telemetry/DiscoveredResourceCreate";
 import DiscoveredResourceUpdate, {
   MatchColumn,
@@ -381,16 +386,19 @@ export class Service extends ProjectReferencesService<Model> {
       throw new BadDataException("Service not found");
     }
 
-    if (service.retainTelemetryDataForDays) {
-      return service.retainTelemetryDataForDays;
-    }
+    let rawDays: number = DEFAULT_TELEMETRY_RETENTION_IN_DAYS;
+    let projectMaxOverrideInDays: number | null = null;
+    let hasProjectOverride: boolean = false;
 
-    // Fall back to project-level default.
-    if (service.projectId) {
+    if (service.retainTelemetryDataForDays) {
+      rawDays = service.retainTelemetryDataForDays;
+    } else if (service.projectId) {
+      // Fall back to project-level default.
       const project: Project | null = await ProjectService.findOneById({
         id: service.projectId,
         select: {
           defaultTelemetryRetentionInDays: true,
+          maxTelemetryRetentionInDays: true,
         },
         props: {
           isRoot: true,
@@ -398,11 +406,29 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
       if (project?.defaultTelemetryRetentionInDays) {
-        return project.defaultTelemetryRetentionInDays;
+        rawDays = project.defaultTelemetryRetentionInDays;
       }
+
+      projectMaxOverrideInDays = project?.maxTelemetryRetentionInDays ?? null;
+      hasProjectOverride = true;
     }
 
-    return DEFAULT_TELEMETRY_RETENTION_IN_DAYS;
+    if (service.projectId) {
+      const limits: ProjectTelemetryRetentionLimitsAnswer =
+        await TelemetryRetentionLimits.getEffectiveProjectMax(
+          service.projectId,
+          hasProjectOverride
+            ? {
+                hasProjectOverride: true,
+                projectMaxOverrideInDays: projectMaxOverrideInDays,
+              }
+            : {},
+        );
+
+      return clampTelemetryRetentionDays(rawDays, limits.effectiveMaxInDays);
+    }
+
+    return rawDays;
   }
 
   /*

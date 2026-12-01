@@ -567,6 +567,26 @@ describe("a dashboard's datasets and data sources", () => {
     ]);
   });
 
+  test("client search also matches a source's type and a dataset's workspace", () => {
+    expect(doesLineageMapNodeMatch(BI_MAP.nodes[0]!, "SQL Server")).toBe(true);
+    expect(doesLineageMapNodeMatch(BI_MAP.nodes[2]!, "sharepoint")).toBe(true);
+    expect(
+      doesLineageMapNodeMatch(BI_MAP.nodes[3]!, "New Unit Readiness"),
+    ).toBe(true);
+    expect(
+      ids(
+        filterLineageMap(BI_MAP, {
+          ...EMPTY_LINEAGE_MAP_FILTER,
+          search: "new unit readiness",
+        }),
+      ),
+    ).toEqual([
+      "dashboard:checklist",
+      "dataset:ds1",
+      "source:sql server|sql01|facilities|",
+    ]);
+  });
+
   test("they are counted, and are neither in trouble nor healthy", () => {
     expect(countLineageMapKinds(BI_MAP)).toMatchObject({
       [DataLineageMapNodeKind.Dataset]: 1,

@@ -10,6 +10,7 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import QueueJobTraceContext from "../Utils/Telemetry/QueueJobTraceContext";
 import logger from "../Utils/Logger";
 import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import type { Attributes, ObservableResult } from "@opentelemetry/api";
 import Redis from "./Redis";
 
@@ -979,6 +980,7 @@ export default class Queue {
     }
 
     if (existingMatchingRepeatable) {
+      this.recordQueueEnqueueMetric(queueName, "deduplicated");
       return {
         id: existingMatchingRepeatable.id ?? sanitizedJobId,
         name: jobName,
@@ -997,9 +999,35 @@ export default class Queue {
         ? data
         : QueueJobTraceContext.addToJobData(data);
 
-    const jobAdded: Job = await queue.add(jobName, jobData, optionsObject);
+    try {
+      const jobAdded: Job = await queue.add(jobName, jobData, optionsObject);
+      this.recordQueueEnqueueMetric(queueName, "enqueued");
+      return jobAdded;
+    } catch (err) {
+      this.recordQueueEnqueueMetric(queueName, "error");
+      throw err;
+    }
+  }
 
-    return jobAdded;
+  private static recordQueueEnqueueMetric(
+    queueName: QueueName,
+    outcome: "enqueued" | "deduplicated" | "error",
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getQueueEnqueueCounter === "function"
+      ) {
+        AppMetrics.getQueueEnqueueCounter().add(1, {
+          "messaging.system": "bullmq",
+          "messaging.destination.name": queueName,
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt job enqueuing.
+    }
   }
 
   private static registerQueueSizeMetric(): void {
@@ -1024,6 +1052,10 @@ export default class Queue {
             Object.keys(this.queueDict).map(
               async (queueName: string): Promise<void> => {
                 try {
+                  /*
+                   * Use unspanned readQueueStats() here so periodic metric
+                   * scrapes do not generate orphan root traces per queue.
+                   */
                   const stats: {
                     waiting: number;
                     active: number;
@@ -1031,7 +1063,7 @@ export default class Queue {
                     failed: number;
                     delayed: number;
                     total: number;
-                  } = await this.getQueueStats(queueName as QueueName);
+                  } = await this.readQueueStats(queueName as QueueName);
 
                   const baseAttrs: Attributes = {
                     "messaging.system": "bullmq",
@@ -1254,6 +1286,17 @@ export default class Queue {
 
   @CaptureSpan()
   public static async getQueueStats(queueName: QueueName): Promise<{
+    waiting: number;
+    active: number;
+    completed: number;
+    failed: number;
+    delayed: number;
+    total: number;
+  }> {
+    return this.readQueueStats(queueName);
+  }
+
+  private static async readQueueStats(queueName: QueueName): Promise<{
     waiting: number;
     active: number;
     completed: number;

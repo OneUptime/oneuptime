@@ -281,7 +281,8 @@
       "clearSignInModalDescription": "비밀번호, 패스키, 보안 키, 인증 앱, 백업 코드를 삭제하고 2단계 인증을 끕니다. 이 작업은 되돌릴 수 없습니다.",
       "clearSignInMasterAdminConfirmation": "이 사용자는 마스터 관리자입니다. 로그인하려면 SSO 또는 비밀번호 재설정 링크가 필요하다는 것을 이해합니다.",
       "clearSignInModalSubmit": "로그인 설정 지우기",
-      "clearSignInSuccess": "로그인 설정을 지웠습니다. SSO 없이 로그인한 세션은 종료되었습니다."
+      "clearSignInSuccess": "로그인 설정을 지웠습니다. SSO 없이 로그인한 세션은 종료되었습니다.",
+      "clearSignInAlreadyCleared": "이 사용자의 로그인 설정은 이미 지워졌습니다."
     },
     "userProjects": {
       "title": "사용자 프로젝트",
@@ -341,8 +342,14 @@
         "dailyEditButton": "일일 예산 편집",
         "rateCardTitle": "이 프로젝트의 속도 제한",
         "rateCardDescription": "선택 사항입니다. 인스턴스 기본값 대신 적용되는 이 프로젝트 자체의 신호별 속도 제한입니다. 인스턴스 기본값을 쓰려면 신호를 비워 두고, 제한하지 않으려면 0을 입력하세요.",
-        "rateEditButton": "속도 제한 편집"
-      }
+        "rateEditButton": "속도 제한 편집",
+        "totalCardTitle": "이 프로젝트의 총 예산",
+        "totalCardDescription": "인스턴스 기본값 대신 이 프로젝트의 모든 텔레메트리 시그널에 적용되는 통합 예산입니다. 인스턴스 기본값을 사용하려면 비워 두고, 제한을 없애려면 0을 입력하세요.",
+        "totalEditButton": "총 예산 편집"
+      },
+      "telemetryRetentionCardTitle": "텔레메트리 데이터 보존 제한",
+      "telemetryRetentionCardDescription": "서버 전체 최대 텔레메트리 보존 기간에 대한 프로젝트별 선택적 예외입니다. 서버 최대값을 상속하려면 비워 두고, 제한을 없애려면 0을 입력하세요.",
+      "telemetryRetentionEditButton": "보존 제한 편집"
     },
     "projectSubscription": {
       "title": "프로젝트 구독",
@@ -674,7 +681,10 @@
         "metricEditButton": "설정 편집",
         "usageCardTitle": "텔레메트리 사용량 보존",
         "usageCardDescription": "결제가 켜져 있든 꺼져 있든, 각 프로젝트의 일별 텔레메트리 사용량이 보존되는 기간입니다.",
-        "usageEditButton": "텔레메트리 사용량 보존 편집"
+        "usageEditButton": "텔레메트리 사용량 보존 편집",
+        "telemetryCardTitle": "텔레메트리",
+        "telemetryCardDescription": "서버 전체의 최대 텔레메트리 보존 기간과 새 프로젝트의 기본 보존 기간을 설정합니다. 로그, 트레이스, 메트릭, 프로파일 및 보안 이벤트에 적용됩니다.",
+        "telemetryEditButton": "텔레메트리 보존 제한 편집"
       },
       "llmProviders": {
         "bannerTitle": "LLM 공급자 설정에 도움이 필요하신가요?",
@@ -692,7 +702,10 @@
         "resetEditButton": "경고 및 초기화 편집",
         "rateCardTitle": "기본 속도 제한",
         "rateCardDescription": "선택 사항입니다. 모든 프로젝트가 각 신호를 보낼 수 있는 최대 속도로, 한 번의 버스트가 몇 분 만에 하루 예산을 소진하지 못하게 합니다. 이보다 빠른 요청에는 429가 반환되며, 요청은 다시 시도됩니다. 제한하지 않으려면 신호를 비워 두세요.",
-        "rateEditButton": "기본 속도 제한 편집"
+        "rateEditButton": "기본 속도 제한 편집",
+        "totalCardTitle": "기본 총 예산",
+        "totalCardDescription": "선택 사항입니다. 모든 프로젝트의 전체 텔레메트리 시그널에 적용되는 통합 일일 예산과 속도 제한입니다. 프로젝트 자체 설정이 우선합니다. 제한하지 않으려면 비워 두세요.",
+        "totalEditButton": "기본 총 예산 편집"
       }
     },
     "telemetryUsage": {
@@ -4180,6 +4193,7 @@
   "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.": "비밀번호, 패스키, 보안 키, 인증 앱, 백업 코드가 삭제됩니다. 이 작업은 되돌릴 수 없습니다. 마스터 관리자는 자신의 설정을 유지합니다.",
   "Cleared the sign-in settings of {{count}} people.": "{{count}}명의 로그인 설정을 지웠습니다.",
   "Cleared the sign-in settings of {{count}} people._one": "{{count}}명의 로그인 설정을 지웠습니다.",
+  "These people's sign-in settings were already cleared.": "이 사용자들의 로그인 설정은 이미 지워졌습니다.",
   "Made by {{name}} on {{date}}": "{{name}}님이 {{date}}에 생성",
   "Made on {{date}}": "{{date}}에 생성",
   "Ends in {{hint}}": "끝자리 {{hint}}",
@@ -4427,6 +4441,7 @@
   "You signed in with Vercel, which cannot confirm it's you: Vercel cannot be asked to have you sign in again, and does not say when you signed in.": "Vercel로 로그인했으며, Vercel은 본인 확인을 할 수 없습니다. Vercel에 다시 로그인하도록 요청할 수 없고, Vercel은 로그인한 시간을 알려 주지 않습니다.",
   "Choose Sign In Another Way, and sign in with a link emailed to you instead.": "대신 다른 방법으로 로그인을 선택해 이메일로 받은 링크로 로그인하세요.",
   "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.": "대신 로그인 페이지의 비밀번호를 잊으셨나요?에서 비밀번호를 설정한 다음, 그 비밀번호로 본인 확인을 하세요.",
+  "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.": "OneUptime 비밀번호를 설정한 적이 없나요? 로그인 페이지의 비밀번호를 잊으셨나요?에서 비밀번호를 설정한 다음, 그 비밀번호로 본인 확인을 하세요.",
   "Enter your password to delete your account.": "계정을 삭제하려면 비밀번호를 입력하세요.",
   "Enter your password and a code from your authenticator app to delete your account.": "계정을 삭제하려면 비밀번호와 인증 앱의 코드를 입력하세요.",
   "Enter your password, then use your security key, to delete your account.": "계정을 삭제하려면 비밀번호를 입력한 다음 보안 키를 사용하세요.",
@@ -4737,5 +4752,60 @@
   "to navigate": "이동하려면",
   "to select": "선택하려면",
   "to close": "닫으려면",
-  "LLM Observability": "LLM 관측 가능성"
+  "LLM Observability": "LLM 관측 가능성",
+  "Access Request Copied": "접근 요청 복사됨",
+  "Clear all": "모두 지우기",
+  "Copy Access Request": "접근 요청 복사",
+  "Could Not Copy": "복사할 수 없음",
+  "Only someone who holds this permission, or a Project Owner, can grant it.": "이 권한을 가진 사람이나 프로젝트 소유자만 이 권한을 부여할 수 있습니다.",
+  "{{count}} permissions selected": "{{count}}개 권한 선택됨",
+  "{{count}} permissions selected_one": "{{count}}개 권한 선택됨",
+  "Ask a Project Admin for the {{role}} role (needs {{permission}}).": "프로젝트 관리자에게 {{role}} 역할을 요청하세요({{permission}} 필요).",
+  "Ask a Project Admin for the {{role}} role.": "프로젝트 관리자에게 {{role}} 역할을 요청하세요.",
+  "Ask a Project Owner for the {{role}} role (needs {{permission}}).": "프로젝트 소유자에게 {{role}} 역할을 요청하세요({{permission}} 필요).",
+  "Ask a Project Owner for the {{role}} role.": "프로젝트 소유자에게 {{role}} 역할을 요청하세요.",
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role (needs {{permission}})?": "안녕하세요, {{page}}({{url}})에 대한 접근 권한이 필요합니다. {{role}} 역할({{permission}} 필요)을 부여해 주실 수 있나요?",
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role?": "안녕하세요, {{page}}({{url}})에 대한 접근 권한이 필요합니다. {{role}} 역할을 부여해 주실 수 있나요?",
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me {{permission}}?": "안녕하세요, {{page}}({{url}})에 대한 접근 권한이 필요합니다. {{permission}} 권한을 부여해 주실 수 있나요?",
+  "Hi, my access to {{page}} ({{url}}) is blocked: {{reason}}": "안녕하세요, {{page}}({{url}})에 대한 접근이 차단되었습니다: {{reason}}",
+  "Hide password": "비밀번호 숨기기",
+  "One request refused {{time}}.": "{{time}}에 요청 1건이 거부되었습니다.",
+  "OneUptime is still storing what this project already sent, so it refuses more for now.": "이 프로젝트가 이미 보낸 데이터를 OneUptime이 아직 저장하고 있어 추가 데이터를 일시적으로 거부합니다.",
+  "OneUptime's telemetry queue is nearly full, so it refuses telemetry from every project for now.": "OneUptime의 텔레메트리 큐가 거의 가득 차서 모든 프로젝트의 텔레메트리를 일시적으로 거부합니다.",
+  "Refused While OneUptime Catches Up": "OneUptime이 밀린 데이터를 처리하는 동안 거부된 텔레메트리",
+  "Refusing now": "현재 거부 중",
+  "See what was refused": "거부된 내용 보기",
+  "Show password": "비밀번호 표시",
+  "Team {{team}} blocks {{permissions}}.": "{{team}} 팀이 {{permissions}} 권한을 차단합니다.",
+  "Teams {{teams}} block {{permissions}}.": "{{teams}} 팀이 {{permissions}} 권한을 차단합니다.",
+  "Telemetry refused in the past day because too much of it was waiting to be stored, not because of a budget. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "지난 하루 동안 예산 때문이 아니라 저장 대기 중인 데이터가 너무 많아서 거부된 텔레메트리입니다. 거부된 데이터는 발신자가 다시 보내므로, 발신자가 먼저 포기하지 않는 한 늦게 도착합니다.",
+  "{{count}} requests refused since {{date}}, the latest {{time}}.": "{{date}} 이후 요청 {{count}}건이 거부되었습니다. 최근 거부는 {{time}}입니다.",
+  "{{count}} requests refused since {{date}}, the latest {{time}}._one": "{{date}} 이후 요청 {{count}}건이 거부되었습니다. 최근 거부는 {{time}}입니다.",
+  "{{signal}}: OneUptime is still storing the data this project already sent, so it is refusing new data for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: 이 프로젝트가 이미 보낸 데이터를 OneUptime이 아직 저장하고 있어 새 데이터를 일시적으로 거부하고 있습니다. 거부된 데이터는 발신자가 다시 보내므로, 발신자가 먼저 포기하지 않는 한 늦게 도착합니다.",
+  "{{signal}}: OneUptime's telemetry queue is nearly full, so it is refusing new data from every project for now. Senders retry what is refused, so it arrives late, unless a sender gives up first.": "{{signal}}: OneUptime의 텔레메트리 큐가 거의 가득 차서 모든 프로젝트의 새 데이터를 일시적으로 거부하고 있습니다. 거부된 데이터는 발신자가 다시 보내므로, 발신자가 먼저 포기하지 않는 한 늦게 도착합니다.",
+  "Click any image in the visual editor to resize it.": "시각적 편집기에서 이미지를 클릭하여 크기를 조절하세요.",
+  "Drag to resize. Double-click to reset.": "드래그하여 크기를 변경합니다. 두 번 클릭하면 재설정됩니다.",
+  "Image size": "이미지 크기",
+  "Original size": "원본 크기",
+  "Reset to original size": "원본 크기로 재설정",
+  "Resize image": "이미지 크기 조절",
+  "Insert link": "링크 삽입",
+  "Edit link": "링크 편집",
+  "Remove link": "링크 제거",
+  "Open link": "링크 열기",
+  "Enter a valid URL.": "유효한 URL을 입력하세요.",
+  "Optional display text": "선택 표시 텍스트",
+  "Remove image": "이미지 제거",
+  "Start a line with #, -, 1., [], or > followed by Space to format as you type.": "줄 시작에 #, -, 1., [] 또는 > 를 입력하고 스페이스를 누르면 입력하면서 서식이 적용됩니다.",
+  "All Signals": "모든 시그널",
+  "Set by project admin": "프로젝트 관리자가 설정",
+  "All Signals (GB per day)": "모든 시그널(일일 GB)",
+  "All Signals (MB per second)": "모든 시그널(초당 MB)",
+  "Maximum Telemetry Retention (Days)": "최대 텔레메트리 보존 기간(일)",
+  "Default Telemetry Retention (Days)": "기본 텔레메트리 보존 기간(일)",
+  "Server maximum": "서버 최대값",
+  "15 (default)": "15(기본값)",
+  "Longest any project may keep logs, traces, metrics, profiles and security events. Leave empty for no limit.": "프로젝트가 로그, 트레이스, 메트릭, 프로파일 및 보안 이벤트를 보관할 수 있는 최대 기간입니다. 제한하지 않으려면 비워 두세요.",
+  "What new projects start with. Cannot exceed the maximum. Leave empty for 15 days.": "새 프로젝트의 초기 설정값입니다. 최대값을 초과할 수 없습니다. 15일을 사용하려면 비워 두세요.",
+  "Leave empty to inherit the server maximum, or enter 0 for no limit on this project.": "서버 최대값을 상속하려면 비워 두고, 이 프로젝트의 제한을 없애려면 0을 입력하세요."
 }

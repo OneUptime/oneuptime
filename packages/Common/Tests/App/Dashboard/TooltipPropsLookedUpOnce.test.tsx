@@ -168,7 +168,7 @@ function dashboardIn(language: Language, sentences: Array<string> = []): i18n {
     interpolation: { escapeValue: false },
     keySeparator: false,
     nsSeparator: false,
-    initImmediate: false,
+    initAsync: false,
   });
 
   instances.set(id, instance);

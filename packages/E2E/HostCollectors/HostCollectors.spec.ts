@@ -533,7 +533,7 @@ test("a new project: the showcase's Add Host opens the one command, and the host
   // No key yet: the command says where the key goes.
   await expect(
     addHost.getByText(
-      `curl -fsSL ${ONEUPTIME_URL}/docs/static/scripts/host-collector/install.sh | sudo sh -s -- --url ${ONEUPTIME_URL} --key '<YOUR_API_KEY>'`,
+      `curl -fsSL ${ONEUPTIME_URL}/docs/static/scripts/host-collector/install.sh | sudo sh -s -- --url ${ONEUPTIME_URL} --key '<YOUR_INGESTION_KEY>'`,
       { exact: true },
     ),
   ).toBeVisible();

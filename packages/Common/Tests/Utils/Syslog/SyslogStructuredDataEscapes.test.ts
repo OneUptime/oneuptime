@@ -168,17 +168,107 @@ describe("what a device writes without its escapes is read as before", () => {
   });
 
   it.each([
-    ['[a@1 x="1" ]', {}],
+    ['[a@1 x="1" ]', { a_1: { x: "1" } }],
     ['[ a@1 x="1"]', {}],
-    ["[a@1 x=1]", {}],
-    ['[a@1 x="1"y="2"]', {}],
+    ["[a@1 x=1]", { a_1: { x: "1" } }],
+    ['[a@1 x="1"y="2"]', { a_1: { x: "1", y: "2" } }],
     ["[origin]", { origin: {} }],
+    ["[origin ]", { origin: {} }],
     ['[a@1 x=""]', { a_1: { x: "" } }],
     ['[a@1 my$key="v"]', { a_1: { my_key: "v" } }],
-  ])("%s reads as it did", (structuredData: string, expected: unknown) => {
-    expect(parse(line(structuredData, "after")).structuredData).toEqual(
+  ])("%s reads cleanly", (structuredData: string, expected: unknown) => {
+    const parsed: ParsedSyslogMessage = parse(line(structuredData, "after"));
+
+    expect(parsed.structuredData).toEqual(expected);
+    expect(parsed.structuredDataRaw).toBe(structuredData);
+    expect(parsed.message).toBe("after");
+  });
+});
+
+describe("lenient structured-data reading for slightly malformed elements (#9076)", () => {
+  it.each([
+    [
+      "a space before the closing bracket",
+      '[auth@1 user="ada" password="hunter2" ]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "an unquoted value",
+      '[auth@1 user="ada" password=hunter2]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "an unquoted value followed by a quoted value and trailing space",
+      '[auth@1 password=hunter2 user="ada" ]',
+      { auth_1: { password: "hunter2", user: "ada" } },
+    ],
+    [
+      "no space between parameters",
+      '[auth@1 user="ada"password="hunter2"]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "no space before an unquoted parameter",
+      '[auth@1 user="ada"password=hunter2]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "well-formed parameters kept before a trailing bare token",
+      '[auth@1 user="ada" password="hunter2" flag]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "well-formed parameters kept around an unescaped quote in another parameter",
+      '[auth@1 user="ada" note="it"s" password="hunter2"]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "well-formed parameters kept before an unterminated quoted value",
+      '[auth@1 user="ada" password="hunter2" note="unterminated]',
+      { auth_1: { user: "ada", password: "hunter2" } },
+    ],
+    [
+      "unquoted value with balanced brackets keeps the same element boundary",
+      '[auth@1 user="ada" password=hunter2[1]]',
+      { auth_1: { user: "ada", password: "hunter2[1]" } },
+    ],
+  ])("%s: %s", (_label: string, structuredData: string, expected: unknown) => {
+    const parsed: ParsedSyslogMessage = parse(line(structuredData, "after"));
+
+    expect(parsed.structuredData).toEqual(expected);
+    expect(parsed.structuredDataRaw).toBe(structuredData);
+    expect(parsed.message).toBe("after");
+    expect(readSyslogStructuredData(structuredData).structuredData).toEqual(
       expected,
     );
+  });
+
+  it("reports valueSpan and isUnquoted accurately for unquoted parameters", () => {
+    const structuredData: string = '[auth@1 user="ada" password=hunter2]';
+    const params: Array<SyslogStructuredDataParam> =
+      readSyslogStructuredData(structuredData).params;
+
+    expect(
+      params.map((param: SyslogStructuredDataParam) => {
+        return {
+          name: param.name,
+          value: param.value,
+          written: structuredData.slice(
+            param.valueSpan.start,
+            param.valueSpan.end,
+          ),
+          isUnquoted: Boolean(param.isUnquoted),
+        };
+      }),
+    ).toEqual([
+      { name: "user", value: "ada", written: "ada", isUnquoted: false },
+      {
+        name: "password",
+        value: "hunter2",
+        written: "hunter2",
+        isUnquoted: true,
+      },
+    ]);
   });
 });
 
@@ -319,6 +409,11 @@ describe("time in line with the text", () => {
     ["escapes", `[a x="${'\\"'.repeat(100_000)}"]`],
     ["names", `[a ${"[".repeat(200_000)}="1"]`],
     ["elements", '[a x="1"]'.repeat(30_000)],
+    [
+      "malformed tokens before a closing bracket",
+      `[a ${"bad ".repeat(50_000)}x="1"]`,
+    ],
+    ["glued unescaped quotes", `[a ${'note="it"s" '.repeat(20_000)}]`],
   ])("%s", (_name: string, structuredData: string) => {
     const read: FastestRun<void> = fastestRun({
       run: (): void => {

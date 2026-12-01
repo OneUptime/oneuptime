@@ -6,6 +6,10 @@ Dell PowerStore(`dell.powerstore`)에서도 Dell의 `powerstore_*` 시리즈로 
 
 Dell PowerScale(`dell.powerscale`)에서도 Dell의 `powerscale_*` 시리즈로 동작합니다.
 
+HPE 3PAR / Primera / Alletra(`hpe.3par`)에서도 HPE의 Web Services API를 통해 읽는 OneUptime의 `hpewsapi_*` 시리즈로 동작합니다.
+
+HPE Alletra 6000 / Nimble(`hpe.nimble`)에서도 Nimble OS REST API를 통해 읽는 OneUptime의 `hpenimble_*` 시리즈로 동작합니다.
+
 :::cards
 - [모니터 만들기](#스토리지-어레이-모니터-만들기): 대시보드에서 여섯 단계.
 - [템플릿](#미리-만든-경고-템플릿): 미리 만든 경고. 볼륨, 호스트, 어플라이언스, 구성 요소마다 인시던트 하나.
@@ -17,7 +21,7 @@ Dell PowerScale(`dell.powerscale`)에서도 Dell의 `powerscale_*` 시리즈로 
 
 OneUptime Storage Array Agent는 어레이의 관리 인터페이스에 닿을 수 있는 머신에서 실행됩니다. 읽기 전용 API 토큰으로 어레이의 메트릭을 읽고(PowerScale은 읽기 전용 커뮤니티 또는 SNMPv3 사용자로 SNMP를 통해 읽음), 어레이 이름 `storage.array.name` 과 플랫폼 `storage.system` 레이블을 붙여 OTLP로 OneUptime에 보냅니다. 첫 데이터가 들어오면 어레이가 등록됩니다.
 
-Dell PowerMax (`dell.powermax`)에는 에이전트가 필요 없습니다. OneUptime 프로브가 5분마다 읽기 전용 계정으로 Unisphere for PowerMax에 로그인하여, Unisphere가 관리하는 모든 어레이를 같은 방식으로 보냅니다. 어레이 이름은 바꾸기 전까지 Symmetrix ID입니다([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+Dell PowerMax (`dell.powermax`)에는 에이전트가 필요 없습니다. OneUptime 프로브가 5분마다 읽기 전용 계정으로 Unisphere for PowerMax에 로그인하여, Unisphere가 관리하는 모든 어레이를 같은 방식으로 보냅니다. 어레이 이름은 바꾸기 전까지 Symmetrix ID입니다([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). HPE 3PAR / Primera / Alletra(`hpe.3par`)는 `browse` 사용자로 WSAPI를 통해([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)), HPE Alletra 6000 / Nimble(`hpe.nimble`)은 `guest` 사용자로 Nimble OS REST API를 통해([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) 같은 방식으로 동작합니다.
 
 스토리지 어레이 모니터는 어레이 하나에 연결됩니다. 매분 그 어레이의 메트릭에 쿼리를 실행하고 결과를 기준과 비교합니다.
 
@@ -39,7 +43,7 @@ flowchart TB
 
 - **Storage Array Agent를 설치하세요**. HTTPS로 어레이에 닿을 수 있는 곳에, 어레이의 **readonly** 역할을 가진 사용자의 API 토큰으로 설치합니다. [Storage Array Agent 가이드](/docs/telemetry/storage-arrays)는 사용자, 토큰, 설치를 `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, 어레이의 주소와 토큰(`PURE_FA_ENDPOINT` 및 `PURE_FA_API_TOKEN`, 또는 `PURE_FB_ENDPOINT` 및 `PURE_FB_API_TOKEN`), ONTAP의 경우 클러스터의 주소와 읽기 전용 REST 사용자(`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME`, `NETAPP_ONTAP_PASSWORD`)와 함께 다룹니다.
 - **어레이가 등록되었는지 확인하세요.** 첫 수집 후 약 1분 뒤에 에이전트의 `STORAGE_ARRAY_NAME` 이름으로 **제품 → 인프라 → 스토리지 어레이 → 모든 스토리지 어레이** 에 나타납니다.
-- **Dell PowerMax의 경우** 대신 그 어레이를 관리하는 Unisphere for PowerMax를 **제품 → 인프라 → 스토리지 어레이 → 연결** 에서 연결하세요. 자세한 내용은 [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) 를 참고하세요.
+- **Dell PowerMax, HPE 3PAR / Primera / Alletra 또는 HPE Alletra 6000 / Nimble의 경우** 대신 **제품 → 인프라 → 스토리지 어레이 → 연결** 에서 서버나 어레이를 연결하세요. 자세한 내용은 [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax), [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) 및 [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)을 참고하세요.
 
 ## 스토리지 어레이 모니터 만들기
 
@@ -81,10 +85,10 @@ flowchart TB
 | 필드 | 탭 | 하는 일 |
 | --- | --- | --- |
 | **스토리지 어레이** | 모두 | 필수. 모든 쿼리를 `resource.storage.array.name` 으로 한정하므로, 둘 다 `vol-01` 이라는 볼륨을 가진 두 어레이가 섞이지 않습니다. |
-| **볼륨** | Custom Metric, 고급 | 볼륨 하나. FlashArray에서는 `name` 레이블로 지정하고(예: `vol-db-01`. 파드나 볼륨 그룹 안의 볼륨은 `pod::volume` 이나 `group/volume` 이라는 이름을 씀), ONTAP에서는 `volume` 레이블로 지정하는데, 이 레이블은 두 SVM이 같은 값을 가질 수 있습니다. PowerMax에서는 `volume` 레이블, 즉 장치 ID로 지정합니다(예: `00847`). |
-| **호스트** | Custom Metric, 고급 | FlashArray만. 어레이가 아는 호스트 하나를 `host` 레이블로(예: `esxi-01`). |
+| **볼륨** | Custom Metric, 고급 | 볼륨 하나. FlashArray에서는 `name` 레이블로 지정하고(예: `vol-db-01`. 파드나 볼륨 그룹 안의 볼륨은 `pod::volume` 이나 `group/volume` 이라는 이름을 씀), ONTAP에서는 `volume` 레이블로 지정하는데, 이 레이블은 두 SVM이 같은 값을 가질 수 있습니다. PowerMax에서는 `volume` 레이블, 즉 장치 ID로 지정하고(예: `00847`), HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble에서는 `volume` 레이블로 지정합니다. |
+| **호스트** | Custom Metric, 고급 | FlashArray, HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble. 어레이가 아는 호스트 또는 이니시에이터 그룹 하나를 `host` 레이블로(예: `esxi-01`). |
 | **파드** | Custom Metric, 고급 | FlashArray만. ActiveCluster 또는 ActiveDR 파드 하나를 `name` 레이블로, 복제 링크 시리즈에서는 `local_pod` 로. |
-| **하드웨어 구성 요소** | Custom Metric, 고급 | 하드웨어 구성 요소 하나(예: `CH0.BAY1`, `CT0`). FlashArray에서는 `component_name` 레이블, FlashBlade에서는 `name`, ONTAP에서는 시리즈가 그것을 가리키는 레이블(`node`, `disk`, `shelf` 또는 `port`), PowerMax에서는 `component`(`FA-1D` 같은 디렉터 또는 `FA-1D:4` 같은 포트), PowerScale에서는 `node`(`ps-prod-2` 같은 노드). |
+| **하드웨어 구성 요소** | Custom Metric, 고급 | 하드웨어 구성 요소 하나(예: `CH0.BAY1`, `CT0`). FlashArray에서는 `component_name` 레이블, FlashBlade에서는 `name`, ONTAP에서는 시리즈가 그것을 가리키는 레이블(`node`, `disk`, `shelf` 또는 `port`), PowerMax, HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble에서는 `component` 레이블입니다(PowerMax는 `FA-1D` 같은 디렉터 또는 `FA-1D:4` 같은 포트, HPE 3PAR / Primera / Alletra는 노드, 물리 드라이브 또는 `node:slot:port` 포트, HPE Alletra 6000 / Nimble은 컨트롤러, 물리 드라이브, 쉘프 또는 포트). PowerScale에서는 `node` 레이블로 노드를 지정합니다(예: `ps-prod-2`). |
 | **파일 시스템** | Custom Metric, 고급 | FlashBlade와 PowerScale. FlashBlade에서는 `name` 레이블로 파일 시스템 하나, PowerScale에서는 `quota` 레이블로 할당량 하나(예: `/ifs/data/home`). |
 | **버킷** | Custom Metric, 고급 | FlashBlade만. `name` 레이블로 객체 저장소 버킷 하나. |
 | **Storage Array Metric** | Custom Metric | [카탈로그](#수집되는-메트릭)의 메트릭 하나. 양식은 그 의미를 주는 레이블 필터를 추가하고, 메트릭이 설명하는 객체로 그룹화하므로, 각 볼륨, 호스트, 구성 요소가 따로 판단됩니다. |
@@ -138,7 +142,7 @@ ONTAP의 상태는 세 가지 방식으로 나타납니다.
 
 ## 미리 만든 경고 템플릿
 
-OneUptime은 템플릿 93개(FlashArray용 12개, FlashBlade용 8개, PowerStore용 16개, ONTAP용 31개, PowerMax용 13개, PowerScale용 13개)를 제공하며, **경고 대상** 목록은 어레이의 플랫폼에 맞는 것을 보여 줍니다. 각 템플릿은 완전한 모니터를 만듭니다. 메트릭 쿼리, 레이블 필터, 객체 자체의 레이블로 하는 그룹화, 발생 기준과 복구 기준입니다. 임계값은 편집할 수 있는 출발점입니다.
+OneUptime은 템플릿 122개(FlashArray용 12개, FlashBlade용 8개, PowerStore용 16개, ONTAP용 31개, PowerMax용 13개, PowerScale용 13개, 3PAR / Primera / Alletra용 15개, Alletra 6000 / Nimble용 14개)를 제공하며, **경고 대상** 목록은 어레이의 플랫폼에 맞는 것을 보여 줍니다. 각 템플릿은 완전한 모니터를 만듭니다. 메트릭 쿼리, 레이블 필터, 객체 자체의 레이블로 하는 그룹화, 발생 기준과 복구 기준입니다. 임계값은 편집할 수 있는 출발점입니다.
 
 기준은 기간 안의 **모든** 값에서 조건이 성립할 때만 발생합니다. 단, ONTAP EMS 템플릿은 예외입니다. Harvest는 이벤트를 한 번의 폴링 동안만 내보내므로 측정값 하나면 충분합니다. 용량, 지연 시간, 지연, 비율 임계값에서 발생한 모니터는 임계값에서 10% 벗어나야 복구되므로, 임계값 근처를 오가는 값 때문에 상태가 흔들리지 않습니다. 경고, 하드웨어, 연결 템플릿은 상태가 5분 창 전체에서 보였을 때 작동하고, 상태가 사라진 뒤 약 5분 후에 복구됩니다.
 
@@ -275,6 +279,45 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | Quota Full | 용량 | 심각 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 5분 | ≥ 100 — 하드 한도에서는 할당량 경로 아래의 쓰기가 실패함. 할당량마다 인시던트 하나. < 90에서 복구 |
 | High Protocol Latency | 성능 | 경고 | `powerscale_protocol_latency_microseconds`, `protocol` 별 Max, 최근 10분 | 가장 느린 노드에서 > 20000 µs (20 ms). 프로토콜마다 인시던트 하나. ≤ 18000에서 복구 |
 
+### 3PAR / Primera / Alletra
+
+| 템플릿 | 범주 | 심각도 | 감시 대상 | 발생 조건 |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | 가용성 | 심각 | `hpewsapi_array_info`, Count, 최근 10분 | 기간 내내 데이터 없음 — 프로브가 어레이 수집을 멈춤. 연결이 실패하거나(**연결** 아래의 해당 페이지에 이유가 표시됨), 프로브의 연결이 끊겼거나, WSAPI가 응답을 멈춤. 데이터가 다시 들어오면 복구 |
+| Critical HPE Array Alert | 어레이 상태 | 심각 | `hpewsapi_alert_open` 을 `severity=critical` 로 필터링, `description` 별 Max, 최근 10분 | > 0 — 어레이에 미확인 상태의 열린 Fatal, Critical 또는 Major 경고가 있음. 경고마다 인시던트 하나. 경고가 해결되거나 인지되면 복구 |
+| Warning HPE Array Alert | 어레이 상태 | 경고 | `hpewsapi_alert_open` 을 `severity=warning` 으로 필터링, `description` 별 Max, 최근 10분 | > 0 — 어레이에 미확인 상태의 열린 Minor 또는 Degraded 경고가 있음. 경고마다 인시던트 하나. 경고가 해결되거나 인지되면 복구 |
+| Controller Node Offline | 하드웨어 | 심각 | `hpewsapi_node_offline`, `component` 별 Max, 최근 10분 | > 0 — 컨트롤러 노드가 오프라인, 성능 저하 또는 장애 상태여서 해당 노드의 캐시 이중화와 호스트 경로가 사라짐. 컨트롤러 노드마다 인시던트 하나. 노드가 다시 온라인이 되면 복구 |
+| Physical Drive Failed or Degraded | 하드웨어 | 심각 | `hpewsapi_disk_unhealthy`, `component` 별 Max, 최근 10분 | > 0 — 물리 드라이브가 성능 저하 또는 장애 상태임. 드라이브마다 인시던트 하나. 드라이브가 정상으로 돌아오면 복구 |
+| Port Down | 하드웨어 | 경고 | `hpewsapi_port_offline`, `component` 별 Max, 최근 10분 | > 0 — 구성된 호스트, 디스크 또는 Remote Copy 포트가 준비되지 않음. 미사용 포트는 무시됨. 포트마다 인시던트 하나. 포트가 다시 준비되면 복구 |
+| CPG Degraded or Failed | 어레이 상태 | 심각 | `hpewsapi_cpg_not_normal`, `cpg` 별 Max, 최근 10분 | > 0 — 공통 프로비저닝 그룹(CPG)이 성능 저하 또는 장애 상태임. CPG마다 인시던트 하나. 정상으로 보고하면 복구 |
+| Array Capacity Above 80% | 용량 | 경고 | `hpewsapi_array_capacity_used_percent`, Max, 최근 15분 | > 80 — 어레이의 드라이브 계층 전반에서 용량이 차고 있음. ≤ 72에서 복구 |
+| Array Capacity Above 90% | 용량 | 심각 | `hpewsapi_array_capacity_used_percent`, Max, 최근 15분 | > 90 — 여유 청클릿(chunklet)이 고갈되면 씬 볼륨이 쓰기를 받지 못함. ≤ 81에서 복구 |
+| Failed Physical Capacity Detected | 하드웨어 | 심각 | `hpewsapi_array_capacity_failed_bytes`, Max, 최근 10분 | > 0 — 장애가 난 드라이브나 청클릿으로 인해 사용할 수 없는 용량이 보고됨. ≤ 0에서 복구 |
+| CPG Growth Limit Above 80% | 용량 | 경고 | `hpewsapi_cpg_capacity_used_percent`, `cpg` 별 Max, 최근 15분 | > 80 — 공통 프로비저닝 그룹이 증가 한도의 80%를 초과해 사용함. CPG마다 인시던트 하나. ≤ 72에서 복구 |
+| Remote Copy Group Not Replicating | 복제 | 심각 | `hpewsapi_rcg_not_healthy`, `rcg` 별 Max, 최근 10분 | > 0 — Remote Copy 그룹이 중지, 페일세이프, 로깅, 비동기화 또는 오래된 상태임. 그룹마다 인시던트 하나. 복제가 정상으로 돌아오면 복구 |
+| High Read Latency | 성능 | 경고 | `hpewsapi_array_latency_usec` 를 `operation=read` 로 필터링, Avg, 최근 15분 | > 5000 µs (5 ms) — 어레이 전체에서 호스트 읽기 평균이 5 ms를 초과함. ≤ 4500에서 복구 |
+| High Write Latency | 성능 | 경고 | `hpewsapi_array_latency_usec` 를 `operation=write` 로 필터링, Avg, 최근 15분 | > 5000 µs (5 ms) — 어레이 전체에서 호스트 쓰기 평균이 5 ms를 초과함. ≤ 4500에서 복구 |
+| High Controller CPU Utilization | 성능 | 경고 | `hpewsapi_array_cpu_busy_percent`, Avg, 최근 15분 | > 85 — 최대 컨트롤러 노드 CPU 사용률이 85%를 계속 초과함. ≤ 76.5에서 복구 |
+
+### Alletra 6000 / Nimble
+
+| 템플릿 | 범주 | 심각도 | 감시 대상 | 발생 조건 |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | 가용성 | 심각 | `hpenimble_array_info`, Count, 최근 10분 | 기간 내내 데이터 없음 — 프로브가 어레이 그룹 수집을 멈춤. 연결이 실패하거나(**연결** 아래의 해당 페이지에 이유가 표시됨), 프로브의 연결이 끊겼거나, 포트 5392가 응답을 멈춤. 데이터가 다시 들어오면 복구 |
+| Critical Nimble Alarm | 어레이 상태 | 심각 | `hpenimble_alarm_open` 을 `severity=critical` 로 필터링, `description` 별 Max, 최근 10분 | > 0 — 어레이 그룹에 미확인 상태의 열린 심각 경보가 있음. 경보마다 인시던트 하나. 경보가 인지되거나 닫히면 복구 |
+| Warning Nimble Alarm | 어레이 상태 | 경고 | `hpenimble_alarm_open` 을 `severity=warning` 으로 필터링, `description` 별 Max, 최근 10분 | > 0 — 어레이 그룹에 미확인 상태의 열린 경고 경보가 있음. 경보마다 인시던트 하나. 경보가 인지되거나 닫히면 복구 |
+| Controller Unhealthy | 하드웨어 | 심각 | `hpenimble_controller_unhealthy`, `component` 별 Max, 최근 10분 | > 0 — 컨트롤러가 성능 저하 또는 장애 상태, 전원 공급 장치, 팬, 온도 또는 NVDIMM 이상을 보고함. 컨트롤러마다 인시던트 하나. 다시 정상 상태가 되면 복구 |
+| Controller Temperature Above 65 °C | 하드웨어 | 경고 | `hpenimble_controller_temperature_celsius`, `component` 별 Max, 최근 10분 | > 65 — 컨트롤러 온도 센서가 65 °C를 계속 초과함. ≤ 58.5에서 복구 |
+| Physical Drive Failed or Degraded | 하드웨어 | 심각 | `hpenimble_disk_unhealthy`, `component` 별 Max, 최근 10분 | > 0 — 물리 SSD 또는 HDD가 장애, 오류 또는 성능 저하 상태임. 드라이브마다 인시던트 하나. 교체되거나 정상 상태가 되면 복구 |
+| Drive Shelf Unhealthy | 하드웨어 | 심각 | `hpenimble_shelf_unhealthy`, `component` 별 Max, 최근 10분 | > 0 — 헤드 또는 확장 드라이브 쉘프가 PSU, 팬, 온도 또는 인클로저 장애를 보고함. 쉘프마다 인시던트 하나. 정상 상태가 되면 복구 |
+| Network or FC Port Down | 하드웨어 | 경고 | `hpenimble_port_offline`, `component` 별 Max, 최근 10분 | > 0 — 구성된 Ethernet 인터페이스 또는 Fibre Channel 포트의 링크가 끊김. 미구성 포트는 무시됨. 포트마다 인시던트 하나. 링크가 복구되면 복구 |
+| Array Capacity Above 80% | 용량 | 경고 | `hpenimble_array_capacity_used_percent`, Max, 최근 15분 | > 80 — 그룹 전체의 가용 스토리지 용량이 80%를 초과함. ≤ 72에서 복구 |
+| Array Capacity Above 90% | 용량 | 심각 | `hpenimble_array_capacity_used_percent`, Max, 최근 15분 | > 90 — 그룹 전체의 가용 스토리지 용량이 90%를 초과함. ≤ 81에서 복구 |
+| Pool Capacity Above 85% | 용량 | 경고 | `hpenimble_pool_capacity_used_percent`, `pool` 별 Max, 최근 15분 | > 85 — 스토리지 풀이 가용 용량의 85%를 초과함. 풀마다 인시던트 하나. ≤ 76.5에서 복구 |
+| Replication Partner Unhealthy | 복제 | 심각 | `hpenimble_partner_unhealthy`, `partner` 별 Max, 최근 10분 | > 0 — 복제 파트너가 연결 불가, 일시 중지 또는 동기화 오류를 보고함. 파트너마다 인시던트 하나. 연결 가능하고 동기화되면 복구 |
+| High Read Latency | 성능 | 경고 | `hpenimble_array_latency_usec` 를 `operation=read` 로 필터링, Avg, 최근 15분 | > 10000 µs (10 ms) — 어레이 읽기 지연 시간이 15분 동안 평균 10 ms를 초과함. ≤ 9000에서 복구 |
+| High Write Latency | 성능 | 경고 | `hpenimble_array_latency_usec` 를 `operation=write` 로 필터링, Avg, 최근 15분 | > 10000 µs (10 ms) — 어레이 쓰기 지연 시간이 15분 동안 평균 10 ms를 초과함. ≤ 9000에서 복구 |
+
 **심각도** 는 선택기가 보여 주는 레이블입니다. 템플릿이 만드는 인시던트와 경고는 프로젝트에서 가장 심각한 인시던트 및 경고 심각도로 시작하며, 기준에서 바꿀 수 있습니다.
 
 - **Array Stopped Reporting** 템플릿은 플랫폼의 식별 시리즈를 셉니다(`purefa_info` 또는 `purefb_info` 는 에이전트가 수집하는 모든 엔드포인트가 수집할 때마다 내보내고, `powermax_array_info` 는 PowerMax 수집마다 기록됩니다). PowerScale의 식별 시리즈는 `powerscale_cluster_health`이며, 에이전트의 클러스터 폴링이 매분 보냅니다. 데이터가 끊기면 다른 템플릿은 비교할 값이 없어 마지막 상태를 그대로 유지하므로, 이를 알려 주는 것은 이 템플릿입니다.
@@ -305,6 +348,10 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powermax_array_performance_collection` | — | PowerMax | `count` | Unisphere가 어레이의 5분 단위 성능 데이터를 수집하는 동안은 1, 수집하지 않는 동안은 0. 꺼져 있으면 OneUptime은 어레이의 인벤토리와 경고는 계속 표시하지만 성능 차트는 그리지 않습니다. Unisphere의 Settings > Performance > System Registrations에서 켜세요 |
 | `powerscale_cluster_health` | — | PowerScale | — | OneFS가 보고하는 클러스터 상태: 0은 OK, 1은 주의 필요, 2는 다운, 3은 유효하지 않음. 변화를 놓치지 않으려면 최댓값을 쓰세요 |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | 클러스터의 노드 중 오프라인인 노드 수. `offline_nodes` 레이블에 그 논리 노드 번호가 나열됩니다 |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | 어레이가 WSAPI로 보고하는 미확인 열린 경고마다 시리즈 하나(값 1), Minor 이상이며 `severity`, `component`, `message_code`, `description` 레이블 포함 |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 어레이에서 System Reporter 고해상도 성능 데이터를 읽었을 때 1, 사용할 수 없거나 샘플을 반환하지 않았을 때 0 |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | 상태가 성능 저하 또는 장애 상태인 공통 프로비저닝 그룹마다 시리즈 하나(값 1), `cpg` 레이블 기준 |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | Nimble OS REST API로 보고되는 미확인 열린 경보마다 시리즈 하나(값 1), 경고 또는 심각이며 `severity`, `category`, `object_name`, `description` 레이블 포함 |
 
 ### 용량
 
@@ -346,6 +393,27 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | 클러스터 전체의 `/ifs` 크기 |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | 각 할당량의 사용량을 하드 한도에 대한 비율로 나타내며, 하드 한도가 없으면 소프트 한도에 대한 비율입니다(어느 쪽인지는 `limit` 레이블이 알려 줍니다). `quota` 로 그룹화하세요 |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | OneFS가 각 할당량에 반영하는 사용량 |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | 어레이의 전체 사용 가능한 용량 중 현재 할당된 비율(%) |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 모든 드라이브 계층에 걸친 어레이의 전체 용량(바이트) |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 볼륨, CPG 및 시스템 메타데이터 전반에 할당된 용량(바이트) |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 어레이에 남아 있는 미할당 여유 용량(바이트) |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 장애가 난 드라이브 또는 청클릿으로 인해 사용할 수 없는 물리 용량(바이트) |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | 어레이가 보고하는 중복 제거 및 압축 통합 비율 |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | 어레이가 보고하는 씬 프로비저닝 및 제로 감지 압축 비율 |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | 각 공통 프로비저닝 그룹의 증가 한도(또는 할당된 풀 크기) 중 현재 사용 중인 비율, `cpg` 레이블 기준 |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 각 공통 프로비저닝 그룹에서 사용자, 스냅샷 및 관리 할당 전반에 사용된 공간, `cpg` 레이블 기준 |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 각 공통 프로비저닝 그룹에 할당된 전체 공간, `cpg` 레이블 기준 |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 그룹 전체에서 압축된 볼륨 및 스냅샷이 현재 사용 중인 가용 용량의 비율(%) |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 어레이 그룹의 전체 가용 스토리지 용량(바이트) |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 그룹 전체에서 압축된 볼륨 및 스냅샷이 사용하는 물리 용량(바이트) |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | 그룹 전체에서 새 쓰기에 사용할 수 있는 남은 가용 용량(바이트) |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 그룹 전체에서 스냅샷이 사용하는 압축 물리 용량(바이트) |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 그룹 전체의 중복 제거 및 압축 통합 데이터 절감률 |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | 그룹 전체의 인라인 압축률 |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | 그룹 전체의 인라인 중복 제거율 |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 각 스토리지 풀의 가용 용량 중 현재 사용 중인 비율, `pool` 레이블 기준 |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 각 스토리지 풀의 전체 가용 용량, `pool` 레이블 기준 |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 각 스토리지 풀에서 사용 중인 물리 용량, `pool` 레이블 기준 |
 
 ### 성능
 
@@ -413,6 +481,19 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | 각 노드의 프로토콜별 초당 작업 수. 최댓값은 가장 바쁜 노드입니다 |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | 클라이언트가 각 노드에 각 프로토콜로 보내는 초당 바이트(쓰기와 요청) |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | 각 노드가 각 프로토콜로 클라이언트에 보내는 초당 바이트(읽기와 응답) |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | 어레이 전체의 IOPS 가중 평균 호스트 읽기 서비스 시간(마이크로초), System Reporter 기준 |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | 어레이 전체의 IOPS 가중 평균 호스트 쓰기 서비스 시간(마이크로초), System Reporter 기준 |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 어레이 전체의 초당 총 호스트 읽기 작업 수, System Reporter 기준 |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 어레이 전체의 초당 총 호스트 쓰기 작업 수, System Reporter 기준 |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 호스트가 어레이에서 읽는 초당 바이트 수, System Reporter 기준 |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 호스트가 어레이에 쓰는 초당 바이트 수, System Reporter 기준 |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 어레이 전체의 최대 컨트롤러 노드 CPU 사용률(%), System Reporter 기준 |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | 최근 5분간 어레이 전체의 IOPS 가중 평균 읽기 지연 시간(마이크로초) |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | 최근 5분간 어레이 전체의 IOPS 가중 평균 쓰기 지연 시간(마이크로초) |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 최근 5분간 어레이 전체의 초당 총 읽기 I/O 작업 수 |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 최근 5분간 어레이 전체의 초당 총 쓰기 I/O 작업 수 |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 최근 5분간 어레이 전체의 총 읽기 대역폭(초당 바이트) |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 최근 5분간 어레이 전체의 총 쓰기 대역폭(초당 바이트) |
 
 ### 볼륨
 
@@ -481,6 +562,23 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | volume 레이블별, 각 볼륨에서 I/O에 걸리는 평균 시간(마이크로초). Unisphere는 실시간 수집에 등록된 스토리지 그룹의 볼륨에 대해서만 이 값을 보고합니다 |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | volume 레이블별, 각 볼륨의 초당 호스트 I/O 수. 실시간 수집에 등록된 스토리지 그룹의 볼륨이 대상입니다 |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | volume 레이블별, 각 볼륨이 사용하는 용량(바이트) |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | 각 가상 볼륨의 평균 읽기 서비스 시간(마이크로초), `volume` 레이블 기준 |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | 각 가상 볼륨의 평균 쓰기 서비스 시간(마이크로초), `volume` 레이블 기준 |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 각 가상 볼륨의 초당 읽기 I/O 수, `volume` 레이블 기준 |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 각 가상 볼륨의 초당 쓰기 I/O 수, `volume` 레이블 기준 |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 각 가상 볼륨에서 읽는 초당 바이트 수, `volume` 레이블 기준 |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 각 가상 볼륨에 쓰는 초당 바이트 수, `volume` 레이블 기준 |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 각 가상 볼륨이 사용자, 스냅샷 및 관리 공간 전반에서 사용하는 공간, `volume` 레이블 기준 |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | 각 볼륨의 프로비저닝 크기, `volume` 레이블 기준 |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 각 볼륨과 스냅샷이 사용하는 압축 물리 공간, `volume` 레이블 기준 |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 각 볼륨의 스냅샷이 사용하는 압축 공간, `volume` 레이블 기준 |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 각 볼륨의 유효 데이터 절감률, `volume` 레이블 기준 |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 각 볼륨의 5분 평균 읽기 지연 시간(마이크로초), `volume` 레이블 기준 |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 각 볼륨의 5분 평균 쓰기 지연 시간(마이크로초), `volume` 레이블 기준 |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 각 볼륨의 5분 평균 읽기 IOPS, `volume` 레이블 기준 |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 각 볼륨의 5분 평균 쓰기 IOPS, `volume` 레이블 기준 |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 각 볼륨의 5분 평균 읽기 대역폭(초당 바이트), `volume` 레이블 기준 |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 각 볼륨의 5분 평균 쓰기 대역폭(초당 바이트), `volume` 레이블 기준 |
 
 ### 호스트
 
@@ -491,6 +589,8 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `purefa_host_performance_latency_usec` | `dimension=usec_per_write_op` | FlashArray | `µs` | 각 호스트가 보는 쓰기 평균 지연 시간 |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | 각 호스트의 초당 읽기 작업 수 |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | 각 호스트의 초당 쓰기 작업 수 |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | 각 호스트에 로그인된 활성 Fibre Channel 및 iSCSI 이니시에이터 경로 수, `host` 레이블 기준 |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | 각 이니시에이터 그룹에 등록된 Fibre Channel 또는 iSCSI 이니시에이터 수, `host` 레이블 기준 |
 
 ### 복제
 
@@ -511,6 +611,8 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | srdf_group 레이블별, 각 비동기 SRDF 그룹의 원격 복사본이 뒤처진 시간(초). 지금 페일오버하면 그 시간만큼의 쓰기를 잃습니다 |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | srdf_group 레이블별, 각 SRDF 그룹이 원격 어레이로 보내는 초당 바이트 수 |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | srdf_group 레이블별, 각 SRDF 그룹에서 복제된 쓰기가 원격 어레이에 도달하는 데 걸리는 평균 시간(마이크로초) |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | 상태가 중지, 페일세이프 또는 로깅이거나 동기화 상태가 비동기화 또는 오래된 상태인 Remote Copy 그룹마다 시리즈 하나(값 1), `rcg` 레이블 기준 |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | 연결 불가, 일시 중지 또는 동기화 오류를 보고하는 복제 파트너마다 시리즈 하나(값 1), `partner` 레이블 기준 |
 
 ### 하드웨어
 
@@ -580,6 +682,21 @@ FlashArray에는 볼륨별 지연 시간 템플릿이 없습니다. 알맞은 �
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | 각 노드에 있는 각 온도 센서의 측정값. 노드별 최댓값은 그 노드에서 가장 뜨거운 센서입니다 |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | 각 노드에 있는 각 팬의 속도. 최솟값으로 느려지는 팬을 찾을 수 있습니다 |
 | `powerscale_interface_status` | — | PowerScale | — | 각 노드 포트의 상태: 1은 업, 2는 다운, 7은 포트 아래 계층이 다운(링크 없음). `admin_status` 는 업이어야 하는 포트에서 1입니다 |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | 오프라인, 성능 저하 또는 장애 상태인 컨트롤러 노드마다 시리즈 하나(값 1), `component` 레이블 기준 |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 각 컨트롤러 노드의 CPU 사용률(%), `component` 레이블 기준 |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | 상태가 성능 저하 또는 장애 상태인 물리 드라이브마다 시리즈 하나(값 1), `component` 레이블 기준 |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | 각 물리 드라이브에 대해 보고된 온도(섭씨), `component` 레이블 기준 |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | 링크 상태가 준비되지 않은 구성된 호스트, 디스크 또는 Remote Copy 포트마다 시리즈 하나(값 1), `component` 레이블 기준(미사용 포트 무시) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 각 컨트롤러 포트의 사용률(%), `component` 레이블 기준 |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 각 컨트롤러 포트를 거치는 초당 총 I/O 작업 수, `component` 레이블 기준 |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 각 컨트롤러 포트를 통해 읽는 초당 바이트 수, `component` 레이블 기준 |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 각 컨트롤러 포트를 통해 쓰는 초당 바이트 수, `component` 레이블 기준 |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | 상태, 전원, 팬, 온도 또는 NVDIMM 배터리 상태가 성능 저하 또는 장애 상태인 컨트롤러마다 시리즈 하나(값 1), `component` 레이블 기준 |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 각 컨트롤러의 최고 온도 센서 측정값(섭씨), `component` 레이블 기준 |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | 상태 또는 RAID 상태가 장애, 오류 또는 성능 저하 상태인 물리 SSD 또는 HDD마다 시리즈 하나(값 1), `component` 레이블 기준 |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 각 물리 드라이브에 대해 보고된 온도(섭씨), `component` 레이블 기준 |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | 인클로저, 전원, 팬 또는 온도 상태가 성능 저하 또는 장애 상태인 드라이브 쉘프마다 시리즈 하나(값 1), `component` 레이블 기준 |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | 링크가 다운된 구성된 Ethernet 인터페이스 또는 Fibre Channel 포트마다 시리즈 하나(값 1), `component` 레이블 기준(미구성 포트 무시) |
 
 ### 파일 시스템
 

@@ -66,6 +66,7 @@ import {
   DOCKER_SWARM_AGENT_VERSION,
   PROXMOX_AGENT_VERSION,
   STORAGE_ARRAY_AGENT_VERSION,
+  VMWARE_AGENT_VERSION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   getKubernetesAgentChartUpgradeCommand,
@@ -751,7 +752,7 @@ describe("the agents that report the collector they pin", () => {
     [AgentKind.HostCollector, COLLECTOR_RELEASE],
     [AgentKind.ProxmoxAgent, PROXMOX_AGENT_VERSION],
     [AgentKind.CephAgent, COLLECTOR_RELEASE],
-    [AgentKind.VMwareAgent, COLLECTOR_RELEASE],
+    [AgentKind.VMwareAgent, VMWARE_AGENT_VERSION],
     [AgentKind.StorageArrayAgent, STORAGE_ARRAY_AGENT_VERSION],
     [AgentKind.XcpNgAgent, COLLECTOR_RELEASE],
   ];
@@ -910,7 +911,7 @@ describe("the agents that report the collector they pin", () => {
     );
 
     const chip: HTMLElement = screen.getByRole("button", {
-      name: OUTDATED_COLLECTOR,
+      name: outdatedName(VMWARE_AGENT_VERSION),
     });
     expect(chip).toHaveTextContent("Agent 0.154.0");
     expect(chip.className).toContain("bg-amber-50");
@@ -971,7 +972,9 @@ describe("the agents that report the collector they pin", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: OUTDATED_COLLECTOR }));
+    fireEvent.click(
+      screen.getByRole("button", { name: outdatedName(VMWARE_AGENT_VERSION) }),
+    );
     const dialog: HTMLElement = await screen.findByRole("dialog");
     const codeClasses: () => Array<string> = (): Array<string> => {
       return Array.from(dialog.querySelectorAll("pre code")).map(

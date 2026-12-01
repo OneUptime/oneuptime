@@ -1,3 +1,5 @@
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   SendGridConfig,
   getEmailServerType,
@@ -156,8 +158,10 @@ export class TransporterPool {
   private static pools: Map<string, PooledTransporter> = new Map();
   private static semaphore: Map<string, number> = new Map();
   private static semaphoreWaiters: Map<string, Array<() => void>> = new Map();
-  private static validatedHostCache: Map<string, ValidatedHostCacheEntry> =
-    new Map();
+  private static validatedHostCache: OldestKeyMap<
+    string,
+    ValidatedHostCacheEntry
+  > = new OldestKeyMap();
   private static readonly MAX_CONCURRENT_CONNECTIONS = 100;
   private static readonly DEFAULT_MAX_POOLS: number = 500;
   private static readonly DNS_VALIDATION_CACHE_TTL_MS: number = 60 * 1000;
@@ -247,9 +251,7 @@ export class TransporterPool {
       !this.validatedHostCache.has(key) &&
       this.validatedHostCache.size >= this.MAX_DNS_CACHE_ENTRIES
     ) {
-      const oldestKey: string | undefined = this.validatedHostCache
-        .keys()
-        .next().value;
+      const oldestKey: string | undefined = this.validatedHostCache.oldestKey();
 
       if (oldestKey !== undefined) {
         this.validatedHostCache.delete(oldestKey);
@@ -1847,6 +1849,7 @@ export default class MailService {
         );
   }
 
+  @CaptureSpan()
   public static async send(
     mail: EmailMessage,
     options?:

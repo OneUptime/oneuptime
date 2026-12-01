@@ -168,6 +168,7 @@ const SESSION_MINTERS: Array<string> = [
   "packages/App/FeatureSet/Identity/API/GlobalSSO.ts",
   "packages/App/FeatureSet/Identity/API/OIDC.ts",
   "packages/App/FeatureSet/Identity/API/SSO.ts",
+  "packages/App/FeatureSet/Identity/Utils/ProviderSignIn.ts",
   COOKIE_MODULE,
 ];
 

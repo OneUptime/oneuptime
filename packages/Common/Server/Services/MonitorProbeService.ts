@@ -51,13 +51,13 @@ import ClaimedMonitor, {
 export const MAX_MONITOR_PROBES_PER_CLAIM: number = 5000;
 
 // Lightweight non-TOAST monitor columns selected under FOR NO KEY UPDATE OF mp (#11746).
-const CLAIMABLE_MONITOR_COLUMNS: ReadonlyArray<string> = [
+export const CLAIMABLE_MONITOR_COLUMNS: ReadonlyArray<string> = [
   `m."_id" AS "monitorId"`,
   `m."projectId" AS "monitorProjectId"`,
   `m."monitorType"`,
 ];
 
-const CLAIMED_MONITOR_COLUMNS: ReadonlyArray<string> = [
+export const CLAIMED_MONITOR_COLUMNS: ReadonlyArray<string> = [
   `c."monitorId"`,
   `c."monitorProjectId"`,
   `c."monitorType"`,
@@ -1485,20 +1485,13 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
       throw new BadDataException("Probe is required.");
     }
 
-    const existingRows: Array<MonitorProbe> = await this.findBy({
-      query: updateBy.query,
-      select: {
+    const existingRows: Array<MonitorProbe> =
+      await this.findRowsAndHoldUpdateToThem(updateBy, {
         _id: true,
         monitorId: true,
         probeId: true,
         projectId: true,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+      });
 
     const attachableByProject: Map<string, boolean> = new Map();
     const monitorsTargetingNewProbe: Set<string> = new Set();

@@ -14,19 +14,45 @@ import {
 } from "../__tests__/testSupport";
 import CreateIncidentScreen from "./CreateIncidentScreen";
 import type { QueryClient } from "@tanstack/react-query";
+import type { ProjectItem } from "../api/types";
 
 const mockCreateIncident: jest.Mock = jest.fn();
 const mockFetchIncidentSeverities: jest.Mock = jest.fn();
+const mockFetchProjectDeclareIncidentSettings: jest.Mock = jest.fn();
 const mockFetchProjectOnCallPolicies: jest.Mock = jest.fn();
 const mockFetchMonitors: jest.Mock = jest.fn();
 
+let mockProjectList: ProjectItem[] = [
+  { _id: "proj-1", name: "Checkout", slug: "checkout" },
+];
+let mockActiveProject: ProjectItem | null = {
+  _id: "proj-1",
+  name: "Checkout",
+  slug: "checkout",
+};
+
 jest.mock("../api/incidentCommander", () => {
   return {
+    DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS: {
+      isOnCallPolicyRequired: false,
+      isDeclaredByHandAcknowledged: false,
+    },
+    isForbiddenError: (err: unknown): boolean => {
+      return (
+        Boolean(err) &&
+        typeof err === "object" &&
+        (err as { isAxiosError?: boolean }).isAxiosError === true &&
+        (err as { response?: { status?: number } }).response?.status === 403
+      );
+    },
     createIncident: (...args: unknown[]) => {
       return mockCreateIncident(...args);
     },
     fetchIncidentSeverities: (...args: unknown[]) => {
       return mockFetchIncidentSeverities(...args);
+    },
+    fetchProjectDeclareIncidentSettings: (...args: unknown[]) => {
+      return mockFetchProjectDeclareIncidentSettings(...args);
     },
     fetchProjectOnCallPolicies: (...args: unknown[]) => {
       return mockFetchProjectOnCallPolicies(...args);
@@ -46,8 +72,8 @@ jest.mock("../hooks/useProject", () => {
   return {
     useProject: () => {
       return {
-        projectList: [{ _id: "proj-1", name: "Checkout" }],
-        activeProject: { _id: "proj-1", name: "Checkout" },
+        projectList: mockProjectList,
+        activeProject: mockActiveProject,
       };
     },
   };
@@ -61,40 +87,18 @@ jest.mock("../hooks/useScreenPadding", () => {
   };
 });
 
+function makeForbiddenError(): Error {
+  return Object.assign(new Error("Request failed with status code 403"), {
+    isAxiosError: true,
+    response: { status: 403 },
+  });
+}
+
 describe("CreateIncidentScreen", () => {
   const mockReplace: jest.Mock = jest.fn();
   const mockGoBack: jest.Mock = jest.fn();
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockFetchIncidentSeverities.mockResolvedValue([
-      {
-        _id: "sev-1",
-        name: "Critical",
-        color: makeColor({ r: 239, g: 68, b: 68 }),
-        order: 1,
-      },
-      {
-        _id: "sev-2",
-        name: "Major",
-        color: makeColor({ r: 245, g: 158, b: 11 }),
-        order: 2,
-      },
-    ]);
-    mockFetchProjectOnCallPolicies.mockResolvedValue([
-      { _id: "pol-1", name: "Payments Primary" },
-    ]);
-    mockFetchMonitors.mockResolvedValue({
-      data: [makeMonitor({ _id: "mon-1", name: "Checkout API" })],
-      count: 1,
-    });
-    mockCreateIncident.mockResolvedValue({
-      _id: "inc-new-1",
-      title: "Checkout 503 outage",
-    });
-  });
-
-  test("declares an incident with title, description, severity, and optional policy & monitor", async () => {
+  function renderScreen(): ReturnType<typeof render> {
     const client: QueryClient = createTestQueryClient();
     const Wrapper: React.ComponentType<{ children: React.ReactNode }> =
       createQueryWrapper(client);
@@ -110,16 +114,61 @@ describe("CreateIncidentScreen", () => {
       },
     } as unknown as React.ComponentProps<typeof CreateIncidentScreen>;
 
-    await render(
+    return render(
       <Wrapper>
         <CreateIncidentScreen {...props} />
       </Wrapper>,
     );
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockProjectList = [{ _id: "proj-1", name: "Checkout", slug: "checkout" }];
+    mockActiveProject = { _id: "proj-1", name: "Checkout", slug: "checkout" };
+    mockFetchIncidentSeverities.mockResolvedValue([
+      {
+        _id: "sev-1",
+        name: "Critical",
+        color: makeColor({ r: 239, g: 68, b: 68 }),
+        order: 1,
+      },
+      {
+        _id: "sev-2",
+        name: "Major",
+        color: makeColor({ r: 245, g: 158, b: 11 }),
+        order: 2,
+      },
+    ]);
+    mockFetchProjectDeclareIncidentSettings.mockResolvedValue({
+      isOnCallPolicyRequired: false,
+      isDeclaredByHandAcknowledged: false,
+    });
+    mockFetchProjectOnCallPolicies.mockResolvedValue([
+      { _id: "pol-1", name: "Payments Primary" },
+    ]);
+    mockFetchMonitors.mockResolvedValue({
+      data: [makeMonitor({ _id: "mon-1", name: "Checkout API" })],
+      count: 1,
+    });
+    mockCreateIncident.mockResolvedValue({
+      _id: "inc-new-1",
+      title: "Checkout 503 outage",
+    });
+  });
+
+  test("declares an incident with title, description, severity, and optional policy & monitor", async () => {
+    await renderScreen();
 
     const sevMajor: ReturnType<typeof screen.getByTestId> =
       await screen.findByTestId("create-incident-severity-sev-2");
 
     expect(screen.getByTestId("create-incident-submit")).toBeDisabled();
+    expect(
+      screen.queryByTestId("create-incident-required-policy-card"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("create-incident-starts-acknowledged-banner"),
+    ).toBeNull();
 
     await fireEvent.changeText(
       screen.getByTestId("create-incident-title"),
@@ -166,26 +215,7 @@ describe("CreateIncidentScreen", () => {
       });
     mockCreateIncident.mockRejectedValue(new Error("Permission denied"));
 
-    const client: QueryClient = createTestQueryClient();
-    const Wrapper: React.ComponentType<{ children: React.ReactNode }> =
-      createQueryWrapper(client);
-    const props: React.ComponentProps<typeof CreateIncidentScreen> = {
-      route: {
-        key: "CreateIncident",
-        name: "CreateIncident",
-        params: undefined,
-      },
-      navigation: {
-        replace: mockReplace,
-        goBack: mockGoBack,
-      },
-    } as unknown as React.ComponentProps<typeof CreateIncidentScreen>;
-
-    await render(
-      <Wrapper>
-        <CreateIncidentScreen {...props} />
-      </Wrapper>,
-    );
+    await renderScreen();
 
     await screen.findByTestId("create-incident-severity-sev-1");
     await fireEvent.changeText(
@@ -202,5 +232,219 @@ describe("CreateIncidentScreen", () => {
     });
     expect(mockReplace).not.toHaveBeenCalled();
     alertSpy.mockRestore();
+  });
+
+  describe("when the project requires an on-call policy", () => {
+    beforeEach(() => {
+      mockFetchProjectDeclareIncidentSettings.mockResolvedValue({
+        isOnCallPolicyRequired: true,
+        isDeclaredByHandAcknowledged: true,
+      });
+    });
+
+    test("promotes On-Call Policy out of More options, requires picking one before submitting, and suppresses the acknowledged-start notice", async () => {
+      await renderScreen();
+
+      await screen.findByTestId("create-incident-severity-sev-1");
+      expect(
+        await screen.findByTestId("create-incident-required-policy-card"),
+      ).toBeTruthy();
+      expect(
+        screen.getByTestId("create-incident-policy-required-pill"),
+      ).toBeTruthy();
+      const policyChip: ReturnType<typeof screen.getByTestId> =
+        await screen.findByTestId("create-incident-policy-pol-1");
+
+      // Acknowledged-start banner is suppressed when on-call policy is required.
+      expect(
+        screen.queryByTestId("create-incident-starts-acknowledged-banner"),
+      ).toBeNull();
+      expect(
+        screen.getByTestId("create-incident-policy-required-hint"),
+      ).toBeTruthy();
+
+      await fireEvent.changeText(
+        screen.getByTestId("create-incident-title"),
+        "Checkout down",
+      );
+
+      // Submit stays disabled until a policy is picked.
+      expect(screen.getByTestId("create-incident-submit")).toBeDisabled();
+      expect(mockCreateIncident).not.toHaveBeenCalled();
+
+      // Picking a policy enables submit and hides the required helper hint.
+      await fireEvent.press(policyChip);
+      expect(
+        screen.queryByTestId("create-incident-policy-required-hint"),
+      ).toBeNull();
+      expect(screen.getByTestId("create-incident-submit")).not.toBeDisabled();
+
+      await fireEvent.press(screen.getByTestId("create-incident-submit"));
+
+      await waitFor(() => {
+        expect(mockCreateIncident).toHaveBeenCalledWith("proj-1", {
+          title: "Checkout down",
+          description: "",
+          incidentSeverityId: "sev-1",
+          monitorIds: [],
+          onCallDutyPolicyIds: ["pol-1"],
+        });
+      });
+    });
+
+    test("shows a clear permission warning and keeps submit disabled when the user cannot view on-call policies (403)", async () => {
+      mockFetchProjectOnCallPolicies.mockRejectedValue(makeForbiddenError());
+
+      await renderScreen();
+
+      await screen.findByTestId("create-incident-severity-sev-1");
+      expect(
+        await screen.findByTestId("create-incident-policy-permission-banner"),
+      ).toBeTruthy();
+
+      await fireEvent.changeText(
+        screen.getByTestId("create-incident-title"),
+        "Checkout down",
+      );
+      expect(screen.getByTestId("create-incident-submit")).toBeDisabled();
+    });
+
+    test("shows an empty-policies warning and keeps submit disabled when zero active policies are readable", async () => {
+      mockFetchProjectOnCallPolicies.mockResolvedValue([]);
+
+      await renderScreen();
+
+      await screen.findByTestId("create-incident-severity-sev-1");
+      expect(
+        await screen.findByTestId("create-incident-policy-empty-banner"),
+      ).toBeTruthy();
+
+      await fireEvent.changeText(
+        screen.getByTestId("create-incident-title"),
+        "Checkout down",
+      );
+      expect(screen.getByTestId("create-incident-submit")).toBeDisabled();
+    });
+
+    test("shows a Retry action on transient policy load failures and recovers when tapped", async () => {
+      mockFetchProjectOnCallPolicies
+        .mockRejectedValueOnce(new Error("Temporary network error"))
+        .mockResolvedValueOnce([{ _id: "pol-1", name: "Payments Primary" }]);
+
+      await renderScreen();
+
+      const retryButton: ReturnType<typeof screen.getByTestId> =
+        await screen.findByTestId("create-incident-policy-retry");
+      await fireEvent.press(retryButton);
+
+      expect(
+        await screen.findByTestId("create-incident-policy-pol-1"),
+      ).toBeTruthy();
+    });
+  });
+
+  describe("when the project starts incidents declared by hand acknowledged", () => {
+    beforeEach(() => {
+      mockFetchProjectDeclareIncidentSettings.mockResolvedValue({
+        isOnCallPolicyRequired: false,
+        isDeclaredByHandAcknowledged: true,
+      });
+    });
+
+    test("shows the starts-acknowledged banner while no policy is picked, and hides it once a policy is selected", async () => {
+      await renderScreen();
+
+      await screen.findByTestId("create-incident-severity-sev-1");
+      expect(
+        await screen.findByTestId("create-incident-starts-acknowledged-banner"),
+      ).toBeTruthy();
+
+      await fireEvent.changeText(
+        screen.getByTestId("create-incident-title"),
+        "Investigating latency",
+      );
+      // Declaring without a policy is allowed (starts acknowledged).
+      expect(screen.getByTestId("create-incident-submit")).not.toBeDisabled();
+
+      // Expand More options: shows hint under policies, and picking one hides the banner.
+      await fireEvent.press(screen.getByTestId("create-incident-more-options"));
+      expect(
+        await screen.findByTestId("create-incident-policy-acknowledged-hint"),
+      ).toBeTruthy();
+
+      const policyChip: ReturnType<typeof screen.getByTestId> =
+        await screen.findByTestId("create-incident-policy-pol-1");
+      await fireEvent.press(policyChip);
+
+      expect(
+        screen.queryByTestId("create-incident-starts-acknowledged-banner"),
+      ).toBeNull();
+    });
+  });
+
+  test("keeps monitors available in More options when optional on-call policy read is forbidden (403)", async () => {
+    mockFetchProjectOnCallPolicies.mockRejectedValue(makeForbiddenError());
+
+    await renderScreen();
+
+    await screen.findByTestId("create-incident-severity-sev-1");
+    await fireEvent.press(screen.getByTestId("create-incident-more-options"));
+
+    expect(
+      await screen.findByTestId("create-incident-monitor-mon-1"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Your role cannot view on-call policies in this project.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("reloads declare settings and resets policy selections when switching projects", async () => {
+    mockProjectList = [
+      { _id: "proj-1", name: "Checkout", slug: "checkout" },
+      { _id: "proj-2", name: "Internal", slug: "internal" },
+    ];
+    mockActiveProject = null;
+
+    mockFetchProjectDeclareIncidentSettings.mockImplementation(
+      async (pid: string) => {
+        if (pid === "proj-1") {
+          return {
+            isOnCallPolicyRequired: true,
+            isDeclaredByHandAcknowledged: false,
+          };
+        }
+        return {
+          isOnCallPolicyRequired: false,
+          isDeclaredByHandAcknowledged: true,
+        };
+      },
+    );
+
+    await renderScreen();
+
+    // Starts on proj-1 where an on-call policy is required.
+    expect(
+      await screen.findByTestId("create-incident-required-policy-card"),
+    ).toBeTruthy();
+    await fireEvent.changeText(
+      screen.getByTestId("create-incident-title"),
+      "Outage",
+    );
+    expect(screen.getByTestId("create-incident-submit")).toBeDisabled();
+
+    // Switch to proj-2 where it is optional and starts acknowledged.
+    await fireEvent.press(screen.getByTestId("create-incident-project-proj-2"));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("create-incident-required-policy-card"),
+      ).toBeNull();
+    });
+    expect(
+      await screen.findByTestId("create-incident-starts-acknowledged-banner"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("create-incident-submit")).not.toBeDisabled();
   });
 });

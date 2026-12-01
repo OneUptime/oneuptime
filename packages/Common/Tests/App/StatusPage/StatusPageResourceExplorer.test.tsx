@@ -3117,6 +3117,8 @@ describe("Status Page > Resources", () => {
         "description",
         "isExpandedByDefault",
         "showCurrentStatus",
+        "statusAggregation",
+        "offlineThresholdPercent",
         "showUptimePercent",
         "uptimePercentPrecision",
       ]);

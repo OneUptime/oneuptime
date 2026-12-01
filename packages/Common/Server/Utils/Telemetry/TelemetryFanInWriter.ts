@@ -1,10 +1,20 @@
 import logger from "../Logger";
 import Sleep from "../../../Types/Sleep";
+import { writeOwnValue } from "../../../Utils/LookupTable";
 import UUID from "../../../Utils/UUID";
 import { JSONObject } from "../../../Types/JSON";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import Telemetry from "../Telemetry";
+import AppMetrics from "./AppMetrics";
+import TelemetryContext from "./TelemetryContext";
+import {
+  COMPONENT_ATTRIBUTE_KEY,
+  TelemetryComponent,
+  UNIT_OF_WORK_ATTRIBUTE_KEY,
+  UnitOfWork,
+} from "../../../Types/Telemetry/UnitOfWork";
 import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
+import { mayRowsBeHeld } from "./FanInHoldContext";
 import TelemetryMilestones, {
   PendingTelemetryMilestones,
 } from "../Activation/TelemetryMilestones";
@@ -50,11 +60,15 @@ export { type ClickHouseSettings } from "@clickhouse/client";
  *   ClickHouse has ACCEPTED the rows (or the insert definitively failed).
  *   What "accepted" means follows TELEMETRY_WAIT_FOR_ASYNC_INSERT
  *   (AnalyticsDatabaseService.shouldWaitForAsyncInsert): by default the
- *   rows are in ClickHouse's async-insert buffer and ClickHouse owns
- *   flushing them (fire-and-forget — flush errors surface only server-side
- *   and a crash before flush loses the buffer); when set to true, the ack
- *   waits for the durable flush. Either way jobs await it before
- *   completing, so BullMQ retries any payload ClickHouse never accepted.
+ *   ack waits for ClickHouse to write the rows' async-insert buffer to
+ *   disk, so a write it refuses fails the insert and is retried; set to
+ *   false, the ack comes once the rows are in the buffer (fire-and-forget —
+ *   flush errors surface only server-side and a crash before flush loses
+ *   the buffer). Either way jobs await it before completing, so BullMQ
+ *   retries any payload ClickHouse never accepted.
+ * - An insert ClickHouse keeps refusing for overload, or cannot reach, is
+ *   held rather than failed when a telemetry job submitted it (HOLD, DON'T
+ *   DROP, below): its ack waits until ClickHouse takes it.
  * - Every job's submissions to a table are merged into one insert a batch,
  *   under a minted per-batch token reused only across the writer's own
  *   in-place retries of it - whatever kind of telemetry the job is
@@ -115,8 +129,8 @@ export interface FanInInsertTarget {
 export interface FanInSubmitResult {
   /**
    * Settles when ClickHouse accepted the rows (or the insert definitively
-   * failed). "Accepted" = buffered for async flush by default; durably
-   * flushed when TELEMETRY_WAIT_FOR_ASYNC_INSERT=true.
+   * failed). "Accepted" = durably flushed by default; buffered for async
+   * flush when TELEMETRY_WAIT_FOR_ASYNC_INSERT=false.
    */
   flushed: Promise<void>;
 }
@@ -194,6 +208,21 @@ export interface FanInWriterOptions {
   retryBaseDelayMs: number;
   retryMaxDelayMs: number;
   /**
+   * How long an insert ClickHouse keeps refusing for overload, or cannot be
+   * reached for, is held and retried after retryMaxAttempts, before the
+   * submissions in it fail (HOLD, DON'T DROP). Only submissions that may be
+   * held (FanInHoldContext) are; 0 or unset holds nothing.
+   */
+  holdMaxMs?: number | undefined;
+  /** The longest wait between two tries of a held insert. */
+  holdRetryMaxDelayMs?: number | undefined;
+  /** Injectable for tests: the clock a hold is measured by. */
+  now?: () => number;
+  /** Injectable for tests: whether the process is shutting down. */
+  isShuttingDown?: () => boolean;
+  /** Injectable for tests: settles when the process starts shutting down. */
+  whenShuttingDown?: () => Promise<void>;
+  /**
    * ClickHouse settings under every insert this writer makes into ClickHouse
    * itself (not through a transport): a submission's own settings are laid
    * over them and win. Production sets the async-insert buffer limits that
@@ -247,6 +276,107 @@ export class FanInInsertError extends Error {
   }
 }
 
+/*
+ * A held insert (HOLD, DON'T DROP) the writer stopped holding because its
+ * process is shutting down. None of its rows were stored. The jobs that
+ * submitted them hand themselves back to their queue (ProcessTelemetry), so
+ * a worker that keeps running stores them, without using up an attempt.
+ */
+export class FanInHoldInterruptedError extends FanInInsertError {
+  public constructor(data: {
+    tableName: string;
+    attempts: number;
+    cause: unknown;
+  }) {
+    super(data);
+    this.name = "FanInHoldInterruptedError";
+  }
+}
+
+/*
+ * The first error in `err`'s chain - itself, then what it wraps (`cause`,
+ * FanInInsertError's `causeError`, an AggregateError's `errors`) - that
+ * `matches`, or null. Bounded, so a cycle in a chain cannot loop.
+ */
+export function findInErrorChain(
+  err: unknown,
+  matches: (candidate: unknown) => boolean,
+): unknown {
+  const pending: Array<unknown> = [err];
+  const seen: Set<unknown> = new Set();
+
+  while (pending.length > 0 && seen.size < 32) {
+    const candidate: unknown = pending.shift();
+
+    if (candidate === null || candidate === undefined || seen.has(candidate)) {
+      continue;
+    }
+
+    seen.add(candidate);
+
+    if (matches(candidate)) {
+      return candidate;
+    }
+
+    if (typeof candidate !== "object") {
+      continue;
+    }
+
+    const record: {
+      cause?: unknown;
+      causeError?: unknown;
+      errors?: unknown;
+    } = candidate as {
+      cause?: unknown;
+      causeError?: unknown;
+      errors?: unknown;
+    };
+
+    pending.push(record.cause, record.causeError);
+
+    if (Array.isArray(record.errors)) {
+      pending.push(...record.errors);
+    }
+  }
+
+  return null;
+}
+
+// Whether `err` is, or wraps, a held insert interrupted by shutdown.
+export function isFanInHoldInterrupted(err: unknown): boolean {
+  return (
+    findInErrorChain(err, (candidate: unknown): boolean => {
+      return (
+        candidate instanceof FanInHoldInterruptedError ||
+        (candidate as { name?: unknown } | null)?.name ===
+          "FanInHoldInterruptedError"
+      );
+    }) !== null
+  );
+}
+
+/*
+ * Whether `err` is, or wraps, an insert the writer gave up on while
+ * ClickHouse was still refusing it for overload or out of reach - storage
+ * pushing back, not anything wrong with the rows.
+ */
+export function isStorageRefusal(err: unknown): boolean {
+  return (
+    findInErrorChain(err, (candidate: unknown): boolean => {
+      const isFanInError: boolean =
+        candidate instanceof FanInInsertError ||
+        (candidate as { name?: unknown } | null)?.name === "FanInInsertError";
+
+      return (
+        isFanInError &&
+        isRetryableInsertError(
+          (candidate as { causeError?: unknown }).causeError,
+        )
+      );
+    }) !== null
+  );
+}
+
 type PendingSubmission = {
   rows: Array<JSONObject>;
   estimatedBytes: number;
@@ -261,6 +391,12 @@ type PendingSubmission = {
    */
   dedupToken: string | undefined;
   coalesce: boolean;
+  /*
+   * Whether an insert of these rows that ClickHouse keeps refusing may be
+   * held (HOLD, DON'T DROP): a telemetry job's untokened rows. A group is
+   * held only when every submission in it may be.
+   */
+  mayBeHeld: boolean;
   resolveAck: () => void;
   rejectAck: (err: Error) => void;
   // The submission's span, when it was submitted inside a trace.
@@ -291,7 +427,7 @@ function canonicalizeClickhouseSettings(
 
   const ordered: Record<string, unknown> = {};
   for (const key of keys) {
-    ordered[key] = record[key];
+    writeOwnValue(ordered, key, record[key]);
   }
   return JSON.stringify(ordered);
 }
@@ -476,6 +612,62 @@ const readPositiveInt: EnvIntReader = (
   return !isNaN(parsed) && parsed > 0 ? parsed : defaultValue;
 };
 
+// As readPositiveInt, but 0 is a value (it turns a feature off).
+const readNonNegativeInt: EnvIntReader = (
+  envKey: string,
+  defaultValue: number,
+): number => {
+  const raw: string | undefined = process.env[envKey];
+  if (!raw) {
+    return defaultValue;
+  }
+  const parsed: number = parseInt(raw, 10);
+  return !isNaN(parsed) && parsed >= 0 ? parsed : defaultValue;
+};
+
+/*
+ * HOLD, DON'T DROP (2026-11-27).
+ *
+ * A telemetry batch is answered 2xx once it is queued, so OneUptime owes it
+ * storage. On 2026-11-27 ClickHouse refused metric inserts (TOO_MANY_PARTS,
+ * MEMORY_LIMIT_EXCEEDED) for over an hour. This writer retried each insert
+ * six times in about half a minute and then failed it; each job it failed
+ * was tried twice more, seconds apart, and then dropped for good. Every
+ * batch that reached ClickHouse in that hour was lost - customers'
+ * heartbeats and host metrics among them - and the monitors watching them
+ * paged.
+ *
+ * So an insert ClickHouse refuses for overload, or cannot be reached for, is
+ * now held once its quick retries are spent: tried again with exponential
+ * backoff (full jitter, at most holdRetryMaxDelayMs between tries) for up
+ * to holdMaxMs, and the submissions in it wait until ClickHouse takes it.
+ * Only rows a telemetry queue job submitted are held (FanInHoldContext);
+ * every other caller, and the writer tier answering a worker, keeps the
+ * quick retries.
+ *
+ * Holding is how the fleet stops, rather than more retries:
+ *   - The rows stay in memory, counted against maxPendingRows and
+ *     maxPendingBytes, so a pod's memory stays bounded: once the writer is
+ *     full, submit() waits, the jobs wait, a worker whose every slot holds a
+ *     job takes no more, and the backlog waits in the queue - where the
+ *     edge refuses new batches with a 429 once Valkey fills
+ *     (TelemetryIngestShedding), so exporters retry instead of OneUptime
+ *     dropping what it acknowledged.
+ *   - A held insert lets go of its insert slot while it waits, so inserts
+ *     into tables ClickHouse still takes go on; and once one insert into a
+ *     table is held, the next ones into it go straight to the held pace
+ *     instead of spending quick retries on a ClickHouse that is refusing.
+ *     A pod still never sends more than maxConcurrentInserts at once.
+ *   - Nothing is decoded twice: the rows wait as they are.
+ *
+ * A held insert stops being held when its process starts shutting down: its
+ * submissions fail with FanInHoldInterruptedError and their jobs go back to
+ * their queue for a worker that keeps running (ProcessTelemetry). One still
+ * refused after holdMaxMs fails as before, and its job's own retries begin.
+ */
+export const DEFAULT_FANIN_HOLD_MAX_MS: number = 60 * 60 * 1000;
+export const DEFAULT_FANIN_HOLD_RETRY_MAX_DELAY_MS: number = 60 * 1000;
+
 /*
  * ONE PART PER FLUSH, NOT ONE PER INSERT (2026-11-27).
  *
@@ -634,6 +826,14 @@ export function readFanInWriterOptionsFromEnv(): FanInWriterOptions {
       "TELEMETRY_FANIN_RETRY_MAX_DELAY_MS",
       10_000,
     ),
+    holdMaxMs: readNonNegativeInt(
+      "TELEMETRY_FANIN_HOLD_MAX_MS",
+      DEFAULT_FANIN_HOLD_MAX_MS,
+    ),
+    holdRetryMaxDelayMs: readPositiveInt(
+      "TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS",
+      DEFAULT_FANIN_HOLD_RETRY_MAX_DELAY_MS,
+    ),
   };
 }
 
@@ -659,6 +859,8 @@ export class TelemetryFanInWriter {
   private acceptingSubmits: number = 0;
   private shutdownHandlerRegistered: boolean = false;
   private insertTransport: FanInInsertTransport | null = null;
+  // How many inserts into each table are being held (HOLD, DON'T DROP).
+  private heldInsertsByTable: Map<string, number> = new Map();
 
   public constructor(options: FanInWriterOptions) {
     this.options = options;
@@ -749,6 +951,13 @@ export class TelemetryFanInWriter {
        * for more rows.
        */
       due?: boolean | undefined;
+      /*
+       * Whether an insert of these rows that ClickHouse keeps refusing may
+       * be held (HOLD, DON'T DROP). Unset: when submitted inside a telemetry
+       * queue job (FanInHoldContext) without a token or coalescing - the
+       * writer tier answering a worker never holds, so the worker does.
+       */
+      mayBeHeld?: boolean | undefined;
     },
   ): Promise<FanInSubmitResult> {
     if (!rows || rows.length === 0) {
@@ -756,11 +965,28 @@ export class TelemetryFanInWriter {
     }
 
     this.registerShutdownHandlerOnce();
+    if (this === defaultWriter) {
+      AppMetrics.registerFanInGauges(() => {
+        const perTable: Array<{ table: string; bufferedRows: number }> = [];
+        for (const [name, buf] of this.buffers) {
+          perTable.push({ table: name, bufferedRows: buf.rowCount });
+        }
+        return {
+          pendingRows: this.pendingRows,
+          pendingBytes: this.pendingBytes,
+          activeInserts: this.activeInserts,
+          capacityWaiters: this.capacityWaiters.size,
+          perTable: perTable,
+        };
+      });
+    }
 
     const tableName: string = target.model.tableName;
 
     const dedupToken: string | undefined = options?.dedupToken;
     const coalesce: boolean = Boolean(options?.coalesce);
+    const mayBeHeld: boolean =
+      options?.mayBeHeld ?? (!dedupToken && !coalesce && mayRowsBeHeld());
 
     /*
      * Which projects' first telemetry of this kind the rows may be (issue
@@ -774,15 +1000,17 @@ export class TelemetryFanInWriter {
     const pendingLlmCalls: PendingTelemetryMilestones | null =
       TelemetryMilestones.collectLlmCalls(tableName, rows);
 
+    const estimatedBytes: number = this.hasByteLimits()
+      ? estimateRowsBytes(rows)
+      : 0;
+
     // Started before the capacity wait, so the span shows that wait too.
     const span: Span | undefined = startSubmissionSpan(
       tableName,
       rows.length,
       dedupToken,
+      estimatedBytes,
     );
-    const estimatedBytes: number = this.hasByteLimits()
-      ? estimateRowsBytes(rows)
-      : 0;
 
     this.acceptingSubmits++;
     try {
@@ -839,6 +1067,7 @@ export class TelemetryFanInWriter {
         clickhouseSettings: options?.clickhouseSettings,
         dedupToken,
         coalesce,
+        mayBeHeld,
         resolveAck,
         rejectAck,
         span,
@@ -1194,48 +1423,95 @@ export class TelemetryFanInWriter {
     batchRows: number,
     batchBytes: number,
   ): Promise<void> {
-    const batchSpan: Span | undefined = startBatchSpan(
-      tableName,
-      batch,
-      batchRows,
-    );
-
-    if (!batchSpan) {
-      return this.insertBatch(
-        target,
-        tableName,
-        batch,
-        batchRows,
-        batchBytes,
-      ).then((): void => {
-        // Outcomes went to the submissions' acks.
+    const startNs: bigint = process.hrtime.bigint();
+    try {
+      AppMetrics.getFanInBatchRows().record(batchRows, {
+        "db.collection.name": tableName,
       });
+      if (batchBytes > 0) {
+        AppMetrics.getFanInBatchBytes().record(batchBytes, {
+          "db.collection.name": tableName,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt fan-in dispatch.
     }
 
+    const recordFlushOutcome: (failedGroups: number) => void = (
+      failedGroups: number,
+    ): void => {
+      try {
+        const durationMs: number =
+          Number(process.hrtime.bigint() - startNs) / 1e6;
+        const attrs: Record<string, string> = {
+          "db.collection.name": tableName,
+          outcome: failedGroups === 0 ? "success" : "failure",
+        };
+        AppMetrics.getFanInFlushCounter().add(1, attrs);
+        AppMetrics.getFanInFlushDuration().record(durationMs, attrs);
+      } catch {
+        // Metrics must never disrupt fan-in completion.
+      }
+    };
+
     /*
-     * The batch's own trace, not the trace of whichever job's submit or
-     * timer happened to cut it: the inserts below are made for every job in
-     * it.
+     * Isolate TelemetryContext when creating and running the multi-tenant
+     * batch span so synchronous cuts triggered from inside one job's submit()
+     * never stamp that single job's projectId/requestId onto the shared batch
+     * span or its logs.
      */
-    return OpenTelemetryAPI.context
-      .with(OpenTelemetryAPI.trace.setSpan(ROOT_CONTEXT, batchSpan), () => {
-        return this.insertBatch(
-          target,
+    return TelemetryContext.runWithIsolatedContext(
+      {
+        [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.WorkerJob,
+        [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Worker,
+      },
+      (): Promise<void> => {
+        const batchSpan: Span | undefined = startBatchSpan(
           tableName,
           batch,
           batchRows,
           batchBytes,
         );
-      })
-      .then((failedGroups: number): void => {
-        if (failedGroups > 0) {
-          batchSpan.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: `${failedGroups} insert(s) into ${tableName} failed`,
+
+        if (!batchSpan) {
+          return this.insertBatch(
+            target,
+            tableName,
+            batch,
+            batchRows,
+            batchBytes,
+          ).then((failedGroups: number): void => {
+            recordFlushOutcome(failedGroups);
           });
         }
-        batchSpan.end();
-      });
+
+        /*
+         * The batch's own trace, not the trace of whichever job's submit or
+         * timer happened to cut it: the inserts below are made for every job in
+         * it.
+         */
+        return OpenTelemetryAPI.context
+          .with(OpenTelemetryAPI.trace.setSpan(ROOT_CONTEXT, batchSpan), () => {
+            return this.insertBatch(
+              target,
+              tableName,
+              batch,
+              batchRows,
+              batchBytes,
+            );
+          })
+          .then((failedGroups: number): void => {
+            recordFlushOutcome(failedGroups);
+            if (failedGroups > 0) {
+              batchSpan.setStatus({
+                code: SpanStatusCode.ERROR,
+                message: `${failedGroups} insert(s) into ${tableName} failed`,
+              });
+            }
+            batchSpan.end();
+          });
+      },
+    );
   }
 
   /*
@@ -1331,11 +1607,12 @@ export class TelemetryFanInWriter {
    * inserts (#11536), so an ambiguous failure (timeout, connection reset)
    * whose rows actually landed lands again on the retry - rather than a
    * retry dropping a whole flush of other groups' rows. The insert slot is
-   * held across backoff sleeps
-   * on purpose: when ClickHouse is saturated, offering it MORE concurrent
-   * load from this pod is the failure mode this component exists to
-   * prevent. Never rejects — outcomes are routed to the group's acks, so
-   * one group's definitive failure does not fail the batch's other groups.
+   * held across the quick retries' backoff sleeps on purpose: when
+   * ClickHouse is saturated, offering it MORE concurrent load from this pod
+   * is the failure mode this component exists to prevent. A group ClickHouse
+   * still refuses after them is held (HOLD, DON'T DROP), waiting without the
+   * slot. Never rejects — outcomes are routed to the group's acks, so one
+   * group's definitive failure does not fail the batch's other groups.
    * Resolves with whether the group was inserted.
    */
   private async insertGroupWithRetry(
@@ -1376,88 +1653,265 @@ export class TelemetryFanInWriter {
       ((ms: number): Promise<void> => {
         return Sleep.sleep(ms);
       });
+    const now: () => number = this.options.now ?? Date.now;
+
+    /*
+     * HOLD, DON'T DROP: a group whose every submission may be held is held
+     * once ClickHouse has refused it for overload (or been out of reach)
+     * through its quick retries - or at once when another insert into the
+     * table is already held - for up to holdMaxMs.
+     */
+    const holdMaxMs: number = Math.max(0, this.options.holdMaxMs ?? 0);
+    const mayHold: boolean =
+      holdMaxMs > 0 &&
+      group.every((submission: PendingSubmission): boolean => {
+        return submission.mayBeHeld;
+      });
+    const holdRetryMaxDelayMs: number = Math.max(
+      1,
+      this.options.holdRetryMaxDelayMs ?? DEFAULT_FANIN_HOLD_RETRY_MAX_DELAY_MS,
+    );
 
     let lastError: unknown = null;
     let attemptsMade: number = 0;
+    let heldSinceMs: number | null = null;
+    let interrupted: boolean = false;
+    // The insert slot is let go of while a held insert waits.
+    let slotReleased: boolean = false;
 
-    for (
-      let attempt: number = 1;
-      attempt <= this.options.retryMaxAttempts;
-      attempt++
-    ) {
-      attemptsMade = attempt;
-      try {
-        if (this.insertTransport) {
-          await this.insertTransport(target, rows, {
-            dedupToken,
-            clickhouseSettings,
-            submissionRowCounts: group.map(
-              (submission: PendingSubmission): number => {
-                return submission.rows.length;
-              },
-            ),
-          });
-        } else {
-          await target.insertJsonRows(rows, {
-            dedupToken,
-            clickhouseSettings: directInsertSettings,
-          });
-        }
+    try {
+      for (let attempt: number = 1; ; attempt++) {
+        attemptsMade = attempt;
+        try {
+          if (this.insertTransport) {
+            await this.insertTransport(target, rows, {
+              dedupToken,
+              clickhouseSettings,
+              submissionRowCounts: group.map(
+                (submission: PendingSubmission): number => {
+                  return submission.rows.length;
+                },
+              ),
+            });
+          } else {
+            await target.insertJsonRows(rows, {
+              dedupToken,
+              clickhouseSettings: directInsertSettings,
+            });
+          }
 
-        for (const submission of group) {
-          submission.resolveAck();
-        }
-        if (attempt > 1) {
-          logger.info(
-            `TelemetryFanInWriter: insert into ${tableName} (${rows.length} rows) succeeded on attempt ${attempt}.`,
+          for (const submission of group) {
+            submission.resolveAck();
+          }
+          if (heldSinceMs !== null) {
+            logger.info(
+              `TelemetryFanInWriter: ClickHouse took the held insert into ${tableName} (${rows.length} rows) on attempt ${attempt}, after holding it for ${Math.round(
+                (now() - heldSinceMs) / 1000,
+              )}s.`,
+            );
+          } else if (attempt > 1) {
+            logger.info(
+              `TelemetryFanInWriter: insert into ${tableName} (${rows.length} rows) succeeded on attempt ${attempt}.`,
+            );
+          }
+          return true;
+        } catch (err) {
+          lastError = err;
+
+          const isRetryable: boolean = isRetryableInsertError(err);
+
+          /*
+           * Refused for overload, or out of reach, twice in a row: ClickHouse
+           * is pushing back, and the autoscaler is to stop scaling workers on
+           * the telemetry waiting for it (TelemetryInsertBackpressure). Not
+           * on the first: one blip that a retry gets past says nothing.
+           */
+          if (isRetryable && (attempt >= 2 || heldSinceMs !== null)) {
+            TelemetryInsertBackpressure.record();
+          }
+
+          if (!isRetryable) {
+            break;
+          }
+
+          if (heldSinceMs === null) {
+            const quickRetriesSpent: boolean =
+              attempt >= this.options.retryMaxAttempts;
+            const tableIsHeld: boolean =
+              (this.heldInsertsByTable.get(tableName) || 0) > 0;
+
+            if (mayHold && (quickRetriesSpent || tableIsHeld)) {
+              if (this.isShuttingDown()) {
+                interrupted = true;
+                break;
+              }
+
+              heldSinceMs = now();
+              this.heldInsertsByTable.set(
+                tableName,
+                (this.heldInsertsByTable.get(tableName) || 0) + 1,
+              );
+              logger.warn(
+                `TelemetryFanInWriter: ClickHouse keeps refusing inserts into ${tableName}; holding ${rows.length} rows from ${group.length} submission(s) and trying again for up to ${Math.round(
+                  holdMaxMs / 60_000,
+                )}\u00a0min instead of dropping them: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+                { tableName, rows: rows.length, attempt },
+              );
+            } else if (quickRetriesSpent) {
+              break;
+            }
+          } else if (now() - heldSinceMs >= holdMaxMs) {
+            break;
+          } else if (this.isShuttingDown()) {
+            interrupted = true;
+            break;
+          }
+
+          const isHeld: boolean = heldSinceMs !== null;
+          const expDelay: number = Math.min(
+            isHeld ? holdRetryMaxDelayMs : this.options.retryMaxDelayMs,
+            this.options.retryBaseDelayMs * Math.pow(2, attempt - 1),
           );
+          const jitteredDelay: number = Math.ceil(Math.random() * expDelay);
+          try {
+            AppMetrics.getFanInRetryCounter().add(1, {
+              "db.collection.name": tableName,
+              ...(isHeld ? { "oneuptime.fanin.held": "true" } : {}),
+            });
+          } catch {
+            // Ignore metric errors on retry path.
+          }
+
+          if (!isHeld) {
+            logger.warn(
+              `TelemetryFanInWriter: transient insert failure on ${tableName} (${rows.length} rows, attempt ${attempt}/${this.options.retryMaxAttempts}); retrying with the same dedup token in ${jitteredDelay}ms: ${err instanceof Error ? err.message : String(err)}`,
+              { tableName, rows: rows.length, attempt },
+            );
+            await sleep(jitteredDelay);
+            continue;
+          }
+
+          logger.debug(
+            `TelemetryFanInWriter: insert into ${tableName} (${rows.length} rows) still refused on attempt ${attempt}; holding it, next try in ${jitteredDelay}ms.`,
+          );
+
+          /*
+           * A held insert waits without its insert slot, so inserts into
+           * tables ClickHouse still takes go on meanwhile. It takes a slot
+           * again before it tries, so this pod still sends no more than
+           * maxConcurrentInserts at once.
+           */
+          this.releaseInsertSlot();
+          slotReleased = true;
+
+          if (await this.sleepUnlessShuttingDown(jitteredDelay)) {
+            interrupted = true;
+            break;
+          }
+
+          await this.acquireInsertSlot();
+          slotReleased = false;
         }
-        return true;
-      } catch (err) {
-        lastError = err;
+      }
 
-        const isRetryable: boolean = isRetryableInsertError(err);
+      const finalError: FanInInsertError = interrupted
+        ? new FanInHoldInterruptedError({
+            tableName,
+            attempts: attemptsMade,
+            cause: lastError,
+          })
+        : new FanInInsertError({
+            tableName,
+            attempts: attemptsMade,
+            cause: lastError,
+          });
 
-        /*
-         * Refused for overload, or out of reach, twice in a row: ClickHouse
-         * is pushing back, and the autoscaler is to stop scaling workers on
-         * the telemetry waiting for it (TelemetryInsertBackpressure). Not
-         * on the first: one blip that a retry gets past says nothing.
-         */
-        if (isRetryable && attempt >= 2) {
-          TelemetryInsertBackpressure.record();
-        }
-
-        if (!isRetryable || attempt === this.options.retryMaxAttempts) {
-          break;
-        }
-
-        const expDelay: number = Math.min(
-          this.options.retryMaxDelayMs,
-          this.options.retryBaseDelayMs * Math.pow(2, attempt - 1),
+      if (interrupted) {
+        logger.info(
+          `TelemetryFanInWriter: shutting down; handing ${group.length} submission(s) of a held insert into ${tableName} (${rows.length} rows) back to their jobs, to be stored by a worker that keeps running.`,
         );
-        const jitteredDelay: number = Math.ceil(Math.random() * expDelay);
-        logger.warn(
-          `TelemetryFanInWriter: transient insert failure on ${tableName} (${rows.length} rows, attempt ${attempt}/${this.options.retryMaxAttempts}); retrying with the same dedup token in ${jitteredDelay}ms: ${err instanceof Error ? err.message : String(err)}`,
+      } else {
+        logger.error(
+          `TelemetryFanInWriter: giving up on insert into ${tableName} (${rows.length} rows)${
+            heldSinceMs !== null
+              ? ` after holding it for ${Math.round((now() - heldSinceMs) / 1000)}s`
+              : ""
+          }; failing ${group.length} submission(s).`,
         );
-        await sleep(jitteredDelay);
+        logger.error(finalError);
+      }
+
+      for (const submission of group) {
+        submission.rejectAck(finalError);
+      }
+
+      return false;
+    } finally {
+      if (heldSinceMs !== null) {
+        const stillHeld: number =
+          (this.heldInsertsByTable.get(tableName) || 1) - 1;
+
+        if (stillHeld > 0) {
+          this.heldInsertsByTable.set(tableName, stillHeld);
+        } else {
+          this.heldInsertsByTable.delete(tableName);
+        }
+      }
+
+      /*
+       * The batch lets go of the slot it was inserted under once its groups
+       * are done (insertBatch), so a group that let go of it while held
+       * takes it back - after its submissions heard their outcome, so a
+       * shutdown never waits on a slot to hand jobs back.
+       */
+      if (slotReleased) {
+        await this.acquireInsertSlot();
       }
     }
+  }
 
-    const finalError: FanInInsertError = new FanInInsertError({
-      tableName,
-      attempts: attemptsMade,
-      cause: lastError,
-    });
-    logger.error(
-      `TelemetryFanInWriter: giving up on insert into ${tableName} (${rows.length} rows); failing ${group.length} submission(s).`,
-    );
-    logger.error(finalError);
-    for (const submission of group) {
-      submission.rejectAck(finalError);
+  // Whether the process is shutting down (GracefulShutdown, or a test's).
+  private isShuttingDown(): boolean {
+    return this.options.isShuttingDown
+      ? this.options.isShuttingDown()
+      : GracefulShutdown.isInProgress();
+  }
+
+  /*
+   * Waits `ms`, or less when the process starts shutting down meanwhile.
+   * Resolves with whether it is shutting down.
+   */
+  private async sleepUnlessShuttingDown(ms: number): Promise<boolean> {
+    const sleep: (ms: number) => Promise<void> =
+      this.options.sleep ??
+      ((sleepMs: number): Promise<void> => {
+        return Sleep.sleep(sleepMs);
+      });
+    const whenShuttingDown: Promise<void> = this.options.whenShuttingDown
+      ? this.options.whenShuttingDown()
+      : GracefulShutdown.whenStarted();
+
+    let shuttingDown: boolean = false;
+
+    await Promise.race([
+      sleep(ms),
+      whenShuttingDown.then((): void => {
+        shuttingDown = true;
+      }),
+    ]);
+
+    return shuttingDown || this.isShuttingDown();
+  }
+
+  // For tests and gauges: how many inserts into each table are held.
+  public getHeldInsertCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const [table, count] of this.heldInsertsByTable) {
+      writeOwnValue(counts, table, count);
     }
-
-    return false;
+    return counts;
   }
 }
 
@@ -1470,6 +1924,7 @@ function startSubmissionSpan(
   tableName: string,
   rowCount: number,
   dedupToken?: string | undefined,
+  byteCount?: number | undefined,
 ): Span | undefined {
   if (
     !Telemetry.isSpanExportEnabled() ||
@@ -1484,6 +1939,9 @@ function startSubmissionSpan(
       attributes: {
         "oneuptime.fanin.table": tableName,
         "oneuptime.fanin.rows": rowCount,
+        ...(byteCount && byteCount > 0
+          ? { "oneuptime.fanin.bytes": byteCount }
+          : {}),
         ...(dedupToken ? { "oneuptime.fanin.token": dedupToken } : {}),
       },
     },
@@ -1522,6 +1980,7 @@ function startBatchSpan(
   tableName: string,
   batch: Array<PendingSubmission>,
   batchRows: number,
+  batchBytes?: number | undefined,
 ): Span | undefined {
   const tracedSubmissions: Array<PendingSubmission> = batch.filter(
     (submission: PendingSubmission): boolean => {
@@ -1547,6 +2006,9 @@ function startBatchSpan(
       attributes: {
         "oneuptime.fanin.table": tableName,
         "oneuptime.fanin.rows": batchRows,
+        ...(batchBytes && batchBytes > 0
+          ? { "oneuptime.fanin.bytes": batchBytes }
+          : {}),
         "oneuptime.fanin.submissions": batch.length,
       },
     },
@@ -1575,7 +2037,20 @@ export function pushObservedAck(
   wrapError: (err: Error) => Error,
 ): void {
   const ack: Promise<void> = flushed.catch((error: Error) => {
-    throw wrapError(error);
+    const wrapped: Error = wrapError(error);
+
+    /*
+     * The job reads what the writer said (a held insert interrupted by
+     * shutdown, ClickHouse still refusing) through the wrapper's chain.
+     */
+    if (
+      wrapped !== error &&
+      (wrapped as { cause?: unknown }).cause === undefined
+    ) {
+      (wrapped as { cause?: unknown }).cause = error;
+    }
+
+    throw wrapped;
   });
   ack.catch(() => {
     // Pre-observed; delivered for real at the job's await point.

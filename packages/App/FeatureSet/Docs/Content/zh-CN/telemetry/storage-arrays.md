@@ -8,6 +8,8 @@ OneUptime Storage Array 代理监控存储阵列：容量和数据缩减、延�
 - [代理收集的内容](#代理采集的内容): 每个端点，以及基于它构建的页面。
 - [监控多个阵列](#监控多个阵列): 每个阵列一个代理，都在同一台机器上。
 - [Dell PowerMax](#dell-powermax): 无需代理：探测器读取 Unisphere 背后的所有阵列。
+- [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): 无需代理：探测器通过 HPE 的 Web Services API (WSAPI) 读取阵列。
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): 无需代理：探测器通过 Nimble OS REST API（端口 5392）读取阵列组。
 - [故障排查](#故障排查): 一个诊断脚本，以及常见问题。
 :::
 
@@ -27,6 +29,10 @@ Storage Arrays 是一个对每个厂商都以相同方式工作的产品。它�
 ONTAP 没有自己的指标端点，因此代理会在 Collector 旁边运行 NetApp 的开源导出器 Harvest。Harvest 读取集群的 REST API，并在 Compose 网络上提供它读取到的内容，每个序列都命名为 `netapp_<object>_<counter>`；Collector 抓取它并将其发送出去。Harvest 从不写入集群，其发送给 NetApp 的 AutoSupport 报告也已关闭。
 
 **Dell PowerMax**（`dell.powermax`）无需代理：OneUptime 探测器使用只读帐户读取 Unisphere for PowerMax 管理的所有阵列。请参阅 [Dell PowerMax](#dell-powermax)。
+
+**HPE 3PAR / Primera / Alletra**（`hpe.3par`）同样无需代理：OneUptime 探测器登录阵列的 Web Services API（WSAPI v1，`/api/v1`），使用只读的 `browse` 帐户读取数据。请参阅 [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra)。
+
+**HPE Alletra 6000 / Nimble**（`hpe.nimble`）同样无需代理：OneUptime 探测器登录阵列组的 Nimble OS REST API v1（`/v1`，位于 HTTPS 端口 `5392`），使用只读的 `guest` 帐户。请参阅 [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble)。
 
 Pure Storage 于 2026 年 2 月更名为 **Everpure**。FlashArray、FlashBlade 和 Purity 保留了原名，`purefa_*` 和 `purefb_*` 指标也没有改名，因此本页的所有内容都适用于以任一名称销售的阵列。
 
@@ -476,6 +482,98 @@ Dell PowerMax 无需代理。OneUptime 探测器每 5 分钟使用只读帐户�
 - **每个阵列最多 5,000 个存储组和 10,000 个卷**，每次采集最多 200 条新警报（其余的在后续采集中到达）。列表被截断时，连接的页面会注明。
 - **Unisphere 10.1 和 10.2** 不向只读帐户列出端口或 SRDF 组：探测器会逐个读取导向器，从存储组中获取 SRDF 组，并注明这一点。
 
+## HPE 3PAR / Primera / Alletra
+
+HPE 3PAR StoreServ、HPE Primera 或 HPE Alletra 9000 无需代理。OneUptime 探测器每 5 分钟登录一次阵列的 Web Services API（WSAPI v1，`/api/v1`），使用只读的 `browse` 用户采集数据，并在每次采集结束时退出登录。该阵列会以其系统名称或序列号出现在 **存储阵列** 中，你可以重命名它。密码加密存储，不会再次显示，并且只发送给你选择的探测器。
+
+- **HPE 3PAR OS 3.2.2 或更高版本、HPE Primera OS 4.x 或 HPE Alletra 9000 OS 9.x**（以及提供 WSAPI 的 Alletra Storage MP），且已启用 WSAPI。**HPE Alletra 6000 和 5000** 运行的是 Nimble OS（端口 5392）而非 WSAPI，不在此连接的涵盖范围内。
+- **一个能访问阵列 WSAPI 端口的探测器**，通常是位于管理网络中的 [自定义探测器](/docs/probe/custom-probe)：Primera 和 Alletra 9000 使用 TCP **443**，3PAR StoreServ 使用 TCP **8080**。在 OneUptime Cloud 上，共享探测器永远不会收到存储密码，因此请选择你项目自己的探测器。
+- **一个在所有域上具有 `browse` 角色的只读用户**。OneUptime 从不更改阵列。
+
+:::steps
+### 创建只读用户并验证 WSAPI
+
+以管理员身份 SSH 登录阵列，确认 WSAPI 已启用（`showwsapi`），并创建一个具有内置 `browse` 角色的本地用户（或在 HPE SSMC 中将目录组映射到 `browse`）：
+
+```bash
+showwsapi
+createuser -c <password> oneuptime all browse
+```
+
+### 连接 HPE 阵列
+
+前往 **产品 → 基础设施 → 存储阵列 → 连接**，然后点击 **连接 HPE 阵列**。输入阵列的管理地址（Primera 或 Alletra 9000 在 443 端口上使用 `https://alletra.example.com`，3PAR StoreServ 使用 `https://3par.example.com:8080`）、用户名和密码，然后选择探测器。
+
+### 测试连接
+
+**测试连接** 会让探测器登录到 `/api/v1/credentials`，检查阵列的系统详情、清单和 System Reporter 访问权限，然后退出登录。阵列默认出示自签名证书：测试会显示该证书，**信任此证书** 会把它的 SHA-256 指纹填入表单。请先在阵列上核对该指纹，例如使用 `showcert` 或 `openssl s_client -connect <array>:443`（3PAR 上为 `:8080`）。
+
+### 命名并连接
+
+为连接命名，或保留主机名，然后点击 **连接**。几分钟内，它的页面会显示第一次采集，并直接链接到 **存储阵列** 中的该阵列。
+:::
+
+探测器读取有文档说明的 WSAPI v1 端点（`/api/v1/system`、`/api/v1/capacity`、`/api/v1/cpgs`、`/api/v1/volumes`、`/api/v1/hosts`、`/api/v1/vluns`、`/api/v1/ports`、`/api/v1/nodes`、`/api/v1/physicaldisks`、`/api/v1/remotecopygroups`、`/api/v1/alerts`，以及可用时的 System Reporter 高分辨率统计数据）并写入以下序列：
+
+| 序列 | 包含内容 |
+| --- | --- |
+| `hpewsapi_array_*` | 阵列：其型号、序列号和操作系统版本，总容量、已分配容量、空闲容量和故障容量，数据缩减率和压缩率，System Reporter 可用性，以及按 IOPS 加权的延迟、IOPS、吞吐量和峰值控制器 CPU |
+| `hpewsapi_alert_open` | 阵列报告的每条未确认警报对应一个序列（值为 1），级别为 Minor 及以上，带有 `severity`、`component`、`message_code` 和 `description` 标签 |
+| `hpewsapi_cpg_*` | 每个 Common Provisioning Group：其已分配空间和已用空间、增长限制百分比，以及其降级或故障期间的 `hpewsapi_cpg_not_normal` |
+| `hpewsapi_volume_*` | 每个虚拟卷：其预配空间和已用空间，以及来自 System Reporter 的读写延迟、IOPS 和吞吐量 |
+| `hpewsapi_host_*` | 每台主机：其 Persona、活动启动器路径数和已导出的卷数 |
+| `hpewsapi_node_*` | 每个控制器节点：其在线状态、主节点角色、CPU 繁忙百分比，以及它不在线期间的 `hpewsapi_node_offline` |
+| `hpewsapi_disk_*` | 每个物理驱动器：其介质类型、容量、温度、型号和固件，以及其降级或故障期间的 `hpewsapi_disk_unhealthy` |
+| `hpewsapi_port_*` | 每个控制器端口（`node:slot:port`）：其协议、链路状态、速度、IOPS、吞吐量、繁忙百分比，以及已配置的在用端口未就绪期间的 `hpewsapi_port_offline` |
+| `hpewsapi_rcg_*` | 每个 Remote Copy 复制组：其目标、模式和同步状态，以及它处于已停止、failsafe、日志记录或陈旧状态期间的 `hpewsapi_rcg_not_healthy` |
+
+- **每 5 或 10 分钟**：System Reporter 写入 5 分钟高分辨率样本，因此每 5 分钟轮询一次（或在 **更多字段** 下设为 10 分钟）能与阵列整齐对齐。
+- **较旧的 3PAR OS 版本**：如果 `/api/v1/nodes`、`/api/v1/physicaldisks`、`/api/v1/remotecopygroups` 或 System Reporter 端点返回 `404` 或 `403`，探测器会在连接的页面上记录一条警告，并继续采集所有受支持的端点。
+
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**、**HPE Alletra 5000** 和 **HPE Nimble Storage**（运行 Nimble OS 5.0 或更高版本的 AF、HF 和 CS 系列）无需代理或 sidecar 导出器：OneUptime 探测器直接登录阵列组原生的 Nimble OS REST API v1（`/v1`，位于 HTTPS 端口 **5392**），使用只读的 `guest` 帐户，采集容量、清单、5 分钟卷性能、硬件健康状况、复制伙伴和活动警报，完成后删除其会话令牌。
+
+:::steps
+### 创建只读用户
+
+以管理员身份 SSH 登录 Nimble 组管理 IP（或在 Nimble UI 中打开 **Administration → Security → Users**），并创建一个具有内置 `guest` 角色（或 `operator`）的专用用户：
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### 连接 HPE Nimble
+
+前往 **产品 → 基础设施 → 存储阵列 → 连接**，然后点击 **连接 HPE Nimble**。输入组管理地址（`https://alletra6000.example.com:5392`；如省略端口，会自动添加 `5392`）、用户名和密码，然后选择探测器。
+
+### 测试连接
+
+**测试连接** 会让探测器通过 `/v1/tokens` 登录，读取组、成员阵列、存储池和卷，然后删除其会话令牌。阵列默认出示自签名证书：测试会显示该证书，**信任此证书** 会把它的 SHA-256 指纹填入表单。请先在阵列上核对该指纹，例如使用 `cert --list` 或 `openssl s_client -connect <array>:5392`。
+
+### 命名并连接
+
+为连接命名，或保留主机名，然后点击 **连接**。几分钟内，它的页面会显示第一次采集，并直接链接到 **存储阵列** 中的该阵列组。
+:::
+
+探测器读取 Nimble OS REST API v1 的详细信息端点（`/v1/groups/detail`、`/v1/arrays/detail`、`/v1/pools/detail`、`/v1/volumes/detail`、`/v1/initiator_groups/detail`、`/v1/controllers/detail`、`/v1/disks/detail`、`/v1/shelves/detail`、`/v1/network_interfaces/detail`、`/v1/fibre_channel_ports/detail`、`/v1/replication_partners/detail` 和 `/v1/alarms/detail`）并写入以下序列：
+
+| 序列 | 包含内容 |
+| --- | --- |
+| `hpenimble_array_*` | 阵列组：其型号、序列号和 Nimble OS 版本，可用、已用、空闲和快照容量，数据缩减率、压缩率和重复数据删除率，以及 5 分钟按 IOPS 加权的延迟、IOPS 和吞吐量 |
+| `hpenimble_alarm_open` | 每条未关闭且未确认的警报对应一个序列（值为 1），级别为 warning 或 critical，带有 `severity`、`category`、`object_name` 和 `description` 标签 |
+| `hpenimble_pool_*` | 每个存储池：其可用容量、已用字节数、利用率百分比和卷数 |
+| `hpenimble_volume_*` | 每个卷：其预配大小、压缩后的已用空间和快照空间、数据缩减率，以及 5 分钟平均读写延迟、IOPS 和吞吐量 |
+| `hpenimble_host_*` | 每个启动器组：其访问协议（`FC` 或 `iSCSI`）、已注册的启动器数和已映射的卷数 |
+| `hpenimble_controller_*` | 每个活动或备用控制器：其电源、风扇、温度和 NVDIMM 健康状况、峰值温度，以及其降级或故障期间的 `hpenimble_controller_unhealthy` |
+| `hpenimble_disk_*` | 每个物理 SSD 或 HDD：其介质类型、容量、插槽、RAID 健康状况、温度，以及其故障、异常或降级期间的 `hpenimble_disk_unhealthy` |
+| `hpenimble_shelf_*` | 每个主磁盘架或扩展磁盘架：其 PSU、风扇和温度状态、温度，以及其降级或故障期间的 `hpenimble_shelf_unhealthy` |
+| `hpenimble_port_*` | 每个以太网 NIC 或 Fibre Channel 端口：其链路状态、速度，以及已配置的在用端口断开期间的 `hpenimble_port_offline` |
+| `hpenimble_partner_*` | 每个复制伙伴：其主机名、类型、同步错误详情，以及其不可达、已暂停或同步失败期间的 `hpenimble_partner_unhealthy` |
+
+- **每 5 或 10 分钟**：Nimble OS 会维护滚动的 5 分钟卷统计数据（`avg_stats_last_5mins`），因此每 5 分钟轮询一次（或在 **更多字段** 下设为 10 分钟）能与阵列整齐对齐。
+- **横向扩展组**：多阵列 Nimble 组会作为一个统一的阵列组进行监控，控制器、驱动器、磁盘架和端口标签中会包含成员阵列名称。
+
 ## Dell PowerScale
 
 代理通过 SNMP 读取 Dell PowerScale（Isilon）集群，数据来自 Dell 的 ISILON-MIB，使用 Collector 自带的 SNMP 接收器：不需要 API 令牌，Collector 旁边也不运行任何东西。一个集群就是一个存储阵列，它的节点、配额、驱动器、传感器和端口就是它的清单。
@@ -616,6 +714,14 @@ OneUptime 根据 `storage.array.name` 注册存储阵列，代理从 `STORAGE_AR
 
 :::details PowerMax 不显示响应时间或 IOPS
 Unisphere 没有为该阵列采集性能数据，或者该帐户缺少 **PerfMonitor**：连接的页面会说明是哪种情况。请在 **Settings → Performance → System Registrations** 下开启 **Diagnostic** 采集。卷的数值以及存储组每 5 秒的数值，还需要在那里为该存储组注册 **Real Time**。
+:::
+
+:::details HPE 3PAR、Primera 或 Alletra 连接拒绝登录或不显示性能数据
+使用 `showwsapi` 验证阵列上是否正在运行 WSAPI，并检查端口：Primera 和 Alletra 9000 默认监听 HTTPS **443**，而 3PAR StoreServ 监听 HTTPS **8080**（`https://<array>:8080`）。为该用户在所有域上授予内置的 `browse` 角色。如果清单显示出来了，但没有延迟、IOPS 或 CPU 图表，请确认阵列上已启用 System Reporter；**HPE Alletra 6000 / 5000** 运行的是 Nimble OS 而非 WSAPI — 请改用 [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble) 连接。
+:::
+
+:::details HPE Alletra 6000 或 Nimble 连接在 5392 端口上失败
+请将连接指向 Nimble 的 **组管理 IP**（而非控制器支持 IP 或数据子网 IP），并允许探测器访问 HTTPS TCP **5392**。确认该帐户具有内置的 `guest` 或 `operator` 角色且未被锁定。自签名证书是正常现象：点击 **测试连接** 即可检查并信任其 SHA-256 指纹。
 :::
 
 ## 后续步骤

@@ -307,6 +307,15 @@ const FriendlyLabelNames: Record<string, string> = {
   srdf_group: "SRDF Group",
   component: "Component",
   description: "Description",
+  /*
+   * HPE 3PAR, Primera and Alletra 9000 (WSAPI) and HPE Alletra 6000 / Nimble
+   * (Nimble OS REST API): a CPG by `cpg`, a Remote Copy group by `rcg`, a
+   * Nimble replication partner by `partner`, and pools/volumes/hosts/hardware
+   * by the labels above.
+   */
+  cpg: "CPG",
+  rcg: "Remote Copy Group",
+  partner: "Replication Partner",
 
   // --- IoT ---
   "iot.fleet.name": "Fleet",
@@ -498,10 +507,14 @@ const LabelPriority: Record<string, number> = {
   shelf: 25,
   destination_location: 25,
   message: 25,
-  // PowerMax: the pool, the group, the director or port, or the open alert.
+  // PowerMax & HPE: the pool/CPG, the group/partner, the component, or the open alert.
   srp: 25,
   storage_group: 25,
   srdf_group: 25,
+  cpg: 25,
+  rcg: 25,
+  pool: 25,
+  partner: 25,
   component: 25,
   description: 25,
   host: 30,

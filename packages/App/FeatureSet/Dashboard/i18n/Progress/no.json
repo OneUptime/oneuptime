@@ -514,6 +514,7 @@
     "{{amount}} under",
     "{{capacity}} CPU",
     "{{count}} B",
+    "{{count}} CPG",
     "{{count}} CPU",
     "{{count}} KB",
     "{{count}} Kubernetes",

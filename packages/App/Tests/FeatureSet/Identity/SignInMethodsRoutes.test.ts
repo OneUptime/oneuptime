@@ -176,6 +176,8 @@ describe("GET /sign-in-methods", () => {
       ssoProviders: [DRAWN_PROVIDER],
       hasProjectSsoProviders: true,
       isMagicLinkLoginEnabled: false,
+      isGoogleSignInEnabled: false,
+      isMicrosoftSignInEnabled: false,
       isMobileSsoHandOffSupported: true,
     });
   });
@@ -217,6 +219,8 @@ describe("GET /sign-in-methods", () => {
       ssoProviders: [],
       hasProjectSsoProviders: false,
       isMagicLinkLoginEnabled: true,
+      isGoogleSignInEnabled: false,
+      isMicrosoftSignInEnabled: false,
       isMobileSsoHandOffSupported: true,
     });
     expect(

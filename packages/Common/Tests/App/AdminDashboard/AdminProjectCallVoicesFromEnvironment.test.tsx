@@ -39,6 +39,27 @@ import { escapeRegExp } from "../../../Utils/RegExpEscape";
 
 jest.setTimeout(60000);
 
+/*
+ * Common Test runs with BILLING_ENABLED=true in CI, where ProjectCallVoicesCard
+ * hides itself on OneUptime Cloud. Pin BILLING_ENABLED to false so the full
+ * self-hosted page renders deterministically; the Cloud case passes
+ * isBillingEnabled={true} directly to ProjectCallVoicesCard.
+ */
+jest.mock("../../../UI/Config", () => {
+  const actualConfig: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Config",
+  ) as Record<string, unknown>;
+  const mockedConfig: Record<string, unknown> = { ...actualConfig };
+
+  Object.defineProperty(mockedConfig, "BILLING_ENABLED", {
+    get: (): boolean => {
+      return false;
+    },
+  });
+
+  return mockedConfig;
+});
+
 const mockGetItem: MockFunction = getJestMockFunction();
 const mockUpdateById: MockFunction = getJestMockFunction();
 

@@ -678,14 +678,6 @@ const CHOSEN_ON_CREATE: ReadonlyArray<{ column: string; why: string }> = [
     column: "Incident.currentIncidentState",
     why: "The state a new incident starts in is its declarer's pick: the declare form's Initial State sends it under this name, the API under currentIncidentStateId (the same reference, which takes the same list). IncidentService checks it is one of the project's states; OneUptime moves it on from there.",
   },
-  {
-    column: "StatusPage.downtimeMonitorStatuses",
-    why: "A setting: the monitor statuses that count as downtime on the page. OneUptime fills it in only when the create names none (every status of the project that is not operational).",
-  },
-  {
-    column: "ServiceLevelObjective.downtimeMonitorStatuses",
-    why: "A setting: the monitor statuses that spend the SLO's error budget. OneUptime fills it in only when the create names none (every status of the project that is not operational).",
-  },
 ];
 
 describe("the computed columns a creator chooses", () => {

@@ -23,6 +23,8 @@ import FormTargetType from "../../../Types/Form/FormTargetType";
 import { FORM_MAX_TEMPLATES } from "../../../Types/Form/FormTemplate";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
+import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 import {
   afterEach,
   beforeEach,
@@ -63,7 +65,22 @@ const IMPACT_FIELD_ID: string = "d0000000-0000-4000-8000-0000000000f2";
 const ADMIN_PROPS: DatabaseCommonInteractionProps = {
   userId: new ObjectID("5d7f3c0a-4c55-4d3e-9a3e-2d4a7d1c9f03"),
   tenantId: PROJECT_ID,
-};
+  ...ON_HIGHEST_PLAN,
+  userTenantAccessPermission: {
+    [PROJECT_ID.toString()]: {
+      projectId: PROJECT_ID,
+      permissions: [
+        {
+          permission: Permission.ProjectAdmin,
+          labelIds: [],
+          isBlockPermission: false,
+          _type: "UserPermission",
+        },
+      ],
+      _type: "UserTenantAccessPermission",
+    },
+  },
+} as DatabaseCommonInteractionProps;
 
 type OnBeforeCreate = (createBy: CreateBy<Form>) => Promise<OnCreate<Form>>;
 type OnBeforeUpdate = (updateBy: UpdateBy<Form>) => Promise<OnUpdate<Form>>;

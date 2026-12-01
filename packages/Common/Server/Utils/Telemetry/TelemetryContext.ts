@@ -28,6 +28,11 @@ export interface TelemetryContextAttributes {
   alertEpisodeId?: string | undefined;
   workspaceType?: string | undefined;
   channelId?: string | undefined;
+  workflowId?: string | undefined;
+  workflowLogId?: string | undefined;
+  runbookId?: string | undefined;
+  runbookExecutionId?: string | undefined;
+  probeId?: string | undefined;
   [key: string]: TelemetryContextAttributeValue;
 }
 
@@ -73,6 +78,11 @@ export default class TelemetryContext {
     "workspaceType",
     "channelId",
     "requestId",
+    "workflowId",
+    "workflowLogId",
+    "runbookId",
+    "runbookExecutionId",
+    "probeId",
   ];
 
   /**
@@ -93,6 +103,30 @@ export default class TelemetryContext {
 
     const store: TelemetryContextStore = {
       attributes: { ...inherited },
+    };
+
+    this.mergeInto(store.attributes, attributes);
+
+    return this.storage.run(store, fn);
+  }
+
+  /**
+   * Run `fn` within a fresh telemetry-context scope that does NOT inherit
+   * attributes from any enclosing scope — use for multi-tenant background
+   * batches (e.g. fan-in ClickHouse flushes or realtime broadcast drains)
+   * triggered synchronously from one request/job so that one caller's
+   * projectId/requestId does not pollute the shared batch span or logs.
+   */
+  public static runWithIsolatedContext<T>(
+    attributes: TelemetryContextAttributes,
+    fn: () => T,
+  ): T {
+    if (DisableTelemetry) {
+      return fn();
+    }
+
+    const store: TelemetryContextStore = {
+      attributes: {},
     };
 
     this.mergeInto(store.attributes, attributes);

@@ -5,6 +5,9 @@ import ApiKeyService from "../../../Server/Services/ApiKeyService";
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import UserService from "../../../Server/Services/UserService";
 import MasterApiKey from "../../../Server/Utils/MasterApiKey";
+import RealtimeAccessChanges, {
+  RealtimeAccessChangeKind,
+} from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -161,6 +164,30 @@ describe("ProjectMiddleware 60s Master API Key & Master-Admin User cache", () =>
     expect(
       await ProjectMiddleware.isMasterApiKey(new ObjectID(createdKey)),
     ).toBe(true);
+    expect(findConfigSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts cached master API key config across pods on RealtimeAccessChanges MasterApiKeyChanged", async () => {
+    const findConfigSpy: jest.SpyInstance = jest
+      .spyOn(GlobalConfigService, "findOneBy")
+      .mockResolvedValue(makeConfig({ key: MASTER_KEY, enabled: true }));
+
+    expect(
+      await ProjectMiddleware.isMasterApiKey(new ObjectID(MASTER_KEY)),
+    ).toBe(true);
+    expect(findConfigSpy).toHaveBeenCalledTimes(1);
+
+    // Simulates another pod turning off the master API key and broadcasting the change.
+    findConfigSpy.mockResolvedValue(
+      makeConfig({ key: MASTER_KEY, enabled: false }),
+    );
+    RealtimeAccessChanges.apply({
+      kind: RealtimeAccessChangeKind.MasterApiKeyChanged,
+    });
+
+    expect(
+      await ProjectMiddleware.isMasterApiKey(new ObjectID(MASTER_KEY)),
+    ).toBe(false);
     expect(findConfigSpy).toHaveBeenCalledTimes(2);
   });
 });

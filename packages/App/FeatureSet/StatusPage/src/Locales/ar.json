@@ -62,7 +62,17 @@
     "noResourcesTitle": "لا شيء لعرضه بعد",
     "noResourcesDescription": "لا تعرض هذه الصفحة أي خدمات بعد.",
     "noResourcesPreviewDescription": "يرى الزوار هذا إلى أن تضيف موارد.",
-    "noResourcesPreviewLink": "أضف موارد في لوحة المعلومات"
+    "noResourcesPreviewLink": "أضف موارد في لوحة المعلومات",
+    "heroOneServiceOperational": "خدمة واحدة تعمل بشكل طبيعي",
+    "heroAllServicesOperational": "جميع الخدمات ({{count}}) تعمل بشكل طبيعي",
+    "heroImpactedOfTotal": "{{impacted}} من أصل {{total}} خدمات متأثرة",
+    "heroOneActiveIncident": "حادث نشط واحد",
+    "heroActiveIncidentsCount": "{{count}} حوادث نشطة",
+    "heroOneOngoingMaintenance": "صيانة جارية واحدة",
+    "heroOngoingMaintenanceCount": "{{count}} عمليات صيانة جارية",
+    "heroOneServiceImpacted": "خدمة واحدة متأثرة",
+    "heroServicesImpactedCount": "{{count}} خدمات متأثرة",
+    "heroLastDays": "آخر {{days}} يومًا"
   },
   "eventItem": {
     "affectedResources": "الموارد المتأثرة",
@@ -261,8 +271,8 @@
       "webhookUrl": "عنوان URL لخطاف الويب",
       "webhookUrlDescription": "سيُرسل طلب JSON POST إلى عنوان URL هذا عند كل حدث في صفحة الحالة.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
-      "managePrompt": "يرجى إدخال رابط Webhook الذي اشتركت به",
-      "manageDescription": "سنرسل رابط إدارة الاشتراك إلى رابط Webhook هذا."
+      "managePrompt": "يُرجى إدخال رابط خطاف الويب الذي اشتركت به",
+      "manageDescription": "سنرسل رابط إدارة الاشتراك إلى رابط خطاف الويب هذا."
     },
     "resources": {
       "all": "الاشتراك في جميع الموارد",

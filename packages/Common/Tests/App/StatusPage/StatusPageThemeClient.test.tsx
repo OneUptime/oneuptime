@@ -653,11 +653,11 @@ describe("the footer's controls for the visitor", () => {
     expect(button.className).toBe(THEME_SWITCH_CLASS_NAME);
     // 28px square, around a 16px icon.
     expect(button).toHaveClass("h-7", "w-7", "-my-1.5");
-    // A soft ground on hover, and the keyboard's ring.
+    // A soft ground on hover, and the neutral keyboard ring.
     expect(button).toHaveClass(
       "hover:bg-gray-100",
       "focus-visible:ring-2",
-      "focus-visible:ring-indigo-500",
+      "focus-visible:ring-gray-500",
     );
   });
 });

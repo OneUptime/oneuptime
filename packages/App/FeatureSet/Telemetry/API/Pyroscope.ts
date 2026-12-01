@@ -12,6 +12,7 @@ import Express, {
   RequestHandler,
 } from "Common/Server/Utils/Express";
 import PyroscopeIngestService from "../Services/PyroscopeIngestService";
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import MultipartFormDataMiddleware from "Common/Server/Middleware/MultipartFormData";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
@@ -95,6 +96,7 @@ const pushIngestionDisabledMiddleware: RequestHandler = (
 router.post(
   "/pyroscope/ingest",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("profiles", TelemetryIngestSurface.Pyroscope),
   mapAuthorizationTokenMiddleware,
   setProfilesProductType,
   TelemetryIngest.forSurface(TelemetryIngestSurface.Pyroscope),
@@ -132,6 +134,7 @@ const readPushBody: RequestHandler = RequestBodyAfterAuthentication.readBody(
 router.post(
   "/pyroscope/push.v1.PusherService/Push",
   pushIngestionDisabledMiddleware,
+  ingestMetricsMiddleware("profiles", TelemetryIngestSurface.Pyroscope),
   mapAuthorizationTokenMiddleware,
   setProfilesProductType,
   TelemetryIngest.forSurface(TelemetryIngestSurface.Pyroscope, readPushBody),

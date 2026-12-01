@@ -1048,6 +1048,11 @@ export function useDashboardNavigationItems(): DashboardNavigationItems {
         "everpure",
         "flasharray",
         "flashblade",
+        "hpe",
+        "3par",
+        "primera",
+        "alletra",
+        "nimble",
         "volumes",
       ],
       description: t(

@@ -145,6 +145,31 @@ describe("ThreatIntelEnricher.enrichNormalizedEvents", () => {
     expect(unmatched.attributes["threat.matched"]).toBeUndefined();
   });
 
+  test("canonicalizes IPv4-mapped IPv6 and expanded IPv6 observables on lookup and stamp", async () => {
+    lookupSpy.mockResolvedValue([
+      buildIndicator("198.51.100.7", 85),
+      buildIndicator("2001:db8::1", 90, { indicatorType: "ipv6-addr" }),
+    ] as never);
+
+    const mapped: NormalizedSecurityEvent = buildEvent(["::ffff:198.51.100.7"]);
+    const expanded: NormalizedSecurityEvent = buildEvent(["2001:0DB8:0:0::1"]);
+
+    const result: EnrichmentResult =
+      await ThreatIntelEnricher.enrichNormalizedEvents({
+        projectId: PROJECT_ID,
+        events: [mapped, expanded],
+      });
+
+    expect(lookupSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        values: ["198.51.100.7", "2001:db8::1"],
+      }),
+    );
+    expect(result.eventsMatched).toBe(2);
+    expect(mapped.attributes["threat.indicator_value"]).toBe("198.51.100.7");
+    expect(expanded.attributes["threat.indicator_value"]).toBe("2001:db8::1");
+  });
+
   test("matches case-insensitively — observables keep source casing, indicators are canonical", async () => {
     lookupSpy.mockResolvedValue([
       buildIndicator("evil.example", 60, { indicatorType: "domain-name" }),

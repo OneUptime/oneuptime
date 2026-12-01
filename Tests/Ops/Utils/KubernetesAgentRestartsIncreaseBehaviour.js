@@ -52,8 +52,8 @@ const LIFTED_PROCESSORS = [
 
 /*
  * The metrics pipeline's processors, as the chart renders them for the
- * script (eBPF on, as by default), by the types the chart's pinned collector
- * knows: this runs all but memory_limiter and batch, with
+ * script (with its defaults, eBPF off), by the types the chart's pinned
+ * collector knows: this runs all but memory_limiter and batch, with
  * K8S_ATTRIBUTES_STAND_IN in k8s_attributes' place.
  */
 const METRICS_PIPELINE_PROCESSORS = [
@@ -64,7 +64,6 @@ const METRICS_PIPELINE_PROCESSORS = [
   "k8s_attributes",
   "transform/pod-level-unmark",
   "resource",
-  "filter/ebpf-node-inspector",
   "batch",
 ];
 const K8S_ATTRIBUTES = "k8s_attributes";

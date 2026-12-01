@@ -58,6 +58,7 @@ import { SCHEDULED_NOTIFICATION_DESCRIPTION } from "../../../Components/Schedule
 import { getMaintenanceStatusPagesFormField } from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
 import ObjectID from "Common/Types/ObjectID";
 import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
+import MaintenanceTemplateSchedule from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 
 // What the template's time zone does, under its picker and on its page.
@@ -635,6 +636,44 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       title: "Recurring Event",
       stepId: "recurring",
       fieldType: FormFieldSchemaType.Toggle,
+      /*
+       * Turning Recurring Event on starts How often should this event recur?
+       * on every 1 week (most maintenance windows are weekly) whenever the
+       * template has no interval yet - both on Create and when turning an
+       * existing non-recurring template recurring in Edit (#10082) - and
+       * starts Timezone on the reader's own time zone if none is set yet. A
+       * template that stays non-recurring stores no interval, and an
+       * existing interval or time zone is kept.
+       */
+      onChange: (
+        value: unknown,
+        currentFormValues: FormValues<ScheduledMaintenanceTemplate>,
+        setNewFormValues: (
+          values: FormValues<ScheduledMaintenanceTemplate>,
+        ) => void,
+      ) => {
+        if (value === true) {
+          const updated: FormValues<ScheduledMaintenanceTemplate> = {
+            ...currentFormValues,
+          };
+          let hasUpdates: boolean = false;
+
+          if (!currentFormValues.recurringInterval) {
+            updated.recurringInterval =
+              MaintenanceTemplateSchedule.getDefaultRecurringInterval();
+            hasUpdates = true;
+          }
+
+          if (!currentFormValues.timezone) {
+            updated.timezone = OneUptimeDate.getCurrentTimezone();
+            hasUpdates = true;
+          }
+
+          if (hasUpdates) {
+            setNewFormValues(updated);
+          }
+        }
+      },
     },
     {
       field: {

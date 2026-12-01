@@ -1398,7 +1398,7 @@ describe("MonitorRecommendationCatalog", () => {
     });
 
     it("the platforms' sets partition the whole catalog", () => {
-      // FlashArray, FlashBlade, PowerStore, ONTAP, PowerMax (read by a probe) and PowerScale.
+      // FlashArray, FlashBlade, PowerStore, ONTAP, PowerMax, PowerScale and HPE 3PAR / Primera / Alletra.
       const sets: Array<Array<string>> = [
         StorageSystem.PureStorageFlashArray,
         StorageSystem.PureStorageFlashBlade,
@@ -1406,6 +1406,8 @@ describe("MonitorRecommendationCatalog", () => {
         StorageSystem.NetAppOntap,
         StorageSystem.DellPowerMax,
         StorageSystem.DellPowerScale,
+        StorageSystem.Hpe3par,
+        StorageSystem.HpeNimble,
       ].map((storageSystem: StorageSystem): Array<string> => {
         return storageArrayTemplateIds({ storageSystem });
       });
@@ -1429,6 +1431,24 @@ describe("MonitorRecommendationCatalog", () => {
       expect(powerMax[0]).toBe("powermax-array-stopped-reporting");
       for (const id of powerMax) {
         expect(id.startsWith("powermax-")).toBe(true);
+      }
+      // An HPE 3PAR / Primera / Alletra 9000 array is offered HPE's own (#11842), its heartbeat first.
+      const hpe: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.Hpe3par,
+      });
+      expect(hpe[0]).toBe("hpewsapi-array-stopped-reporting");
+      expect(hpe).toHaveLength(15);
+      for (const id of hpe) {
+        expect(id.startsWith("hpewsapi-")).toBe(true);
+      }
+      // An HPE Alletra 6000 / Nimble group is offered Nimble's own (#11856), its heartbeat first.
+      const nimble: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.HpeNimble,
+      });
+      expect(nimble[0]).toBe("hpenimble-array-stopped-reporting");
+      expect(nimble).toHaveLength(14);
+      for (const id of nimble) {
+        expect(id.startsWith("hpenimble-")).toBe(true);
       }
     });
 

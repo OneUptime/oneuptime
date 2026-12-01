@@ -414,6 +414,7 @@
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import {
   BrowserRouter,
   Route,
@@ -10743,6 +10744,7 @@ function FixtureApp() {
           />
         </Routes>
       </div>
+      <ToastRegion />
     </>
   );
 }

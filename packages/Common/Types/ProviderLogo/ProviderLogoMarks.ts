@@ -172,6 +172,12 @@ export const PROVIDER_LOGO_STAND_IN_ICONS: Readonly<
    * crowd, for the crowd its signals come from.
    */
   [ProviderLogo.CrowdSec]: IconProp.UserGroup,
+  /*
+   * NeuVector (SUSE Security): no one-colour mark of its own in Simple Icons,
+   * and SUSE trademark rules require permission for brand artwork. A cube,
+   * for the containers it protects.
+   */
+  [ProviderLogo.NeuVector]: IconProp.Cube,
   // Groq: its logos are for licensed partners only.
   [ProviderLogo.Groq]: IconProp.Bolt,
   /*

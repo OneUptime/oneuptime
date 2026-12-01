@@ -11,7 +11,7 @@ Alcune cose in OneUptime si somigliano. Questa pagina mette ogni gruppo fianco a
 - [Monitor Server / VM o Host?](#monitor-server-vm-o-host): Due modi per osservare una macchina.
 - [Monitor Sito Web, API, Sintetico o Real User Monitoring?](#monitor-sito-web-api-sintetico-o-real-user-monitoring): Come monitorare ciò che raggiungono gli utenti.
 - [Filtro di scarto, regola di oscuramento, pipeline di log o Scrub It?](#filtro-di-scarto-regola-di-oscuramento-pipeline-di-log-o-scrub-it): Dove filtrare, mascherare o trasformare la telemetria.
-- [Quale funzione AI devo usare?](#quale-funzione-ai-devo-usare): Tutte le capacità AI di OneUptime affiancate.
+- [Quale funzione IA devo usare?](#quale-funzione-ia-devo-usare): Tutte le capacità IA di OneUptime affiancate.
 - [Cloud, App Platforms o Serverless?](#cloud-app-platforms-o-serverless): Quale vista cloud aprire.
 - [Quale prodotto per database devo usare?](#quale-prodotto-per-database-devo-usare): Osservabilità, controlli di salute, asserzioni SQL, qualità dei dati e sicurezza.
 :::
@@ -124,20 +124,20 @@ Tutti e quattro controllano ciò che viene archiviato nella telemetria. Scegli s
 
 Filtri di scarto e regole di oscuramento agiscono in ingresso prima dello storage; le pipeline di log trasformano il resto.
 
-## Quale funzione AI devo usare?
+## Quale funzione IA devo usare?
 
-OneUptime include sei capacità AI per scopi diversi: fare domande, indagare incidenti, eseguire attività operative, correggere codice, collegare agenti esterni e osservare i tuoi LLM.
+OneUptime include sei capacità IA per scopi diversi: fare domande, indagare incidenti, eseguire attività operative, correggere codice, collegare agenti esterni e osservare i tuoi LLM.
 
 | Funzione | Cosa fa | Usalo quando |
 | --- | --- | --- |
 | [Ask AI](/docs/ai/ask-ai) | Chat interattiva su log, metriche, trace, incidenti e monitor del tuo progetto, con citazioni. | Vuoi risposte rapide e query sui tuoi dati operativi in tempo reale. |
 | [OneUptime AI](/docs/ai/ai-sre) | Indaga automaticamente nuovi incidenti e avvisi attraverso la telemetria e pubblica i risultati nella timeline. | Vuoi un'analisi automatica della causa principale ogni volta che parte un avviso. |
 | [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Agenti autonomi che diagnosticano e risolvono problemi infrastrutturali usando i tuoi runbook e Runner. | Vuoi correzioni operative guidate o automatiche su host e cluster. |
-| [Code](/docs/ai/ai-agent) | Si collega ai tuoi repository di codice, diagnostica bug da eccezioni o incidenti e apre pull request. | Vuoi che l'AI risalga al codice sorgente e prepari correzioni. |
-| [MCP Server](/docs/ai/mcp-server) | Espone gli strumenti OneUptime tramite Model Context Protocol a client AI esterni come Claude, Cursor e VS Code. | Vuoi che il tuo assistente di codice o operativo legga e agisca su OneUptime. |
-| [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | Monitora le tue app AI: latenza dei modelli, consumo di token, costi, prompt ed errori via OpenTelemetry. | Sviluppi funzionalità LLM e vuoi osservarne prestazioni e spesa. |
+| [Code](/docs/ai/ai-agent) | Si collega ai tuoi repository di codice, diagnostica bug da eccezioni o incidenti e apre pull request. | Vuoi che l'IA risalga al codice sorgente e prepari correzioni. |
+| [MCP Server](/docs/ai/mcp-server) | Espone gli strumenti OneUptime tramite Model Context Protocol a client IA esterni come Claude, Cursor e VS Code. | Vuoi che il tuo assistente di codice o operativo legga e agisca su OneUptime. |
+| [Osservabilità IA / LLM](/docs/telemetry/ai-llm-observability) | Monitora le tue app IA: latenza dei modelli, consumo di token, costi, prompt ed errori via OpenTelemetry. | Sviluppi funzionalità LLM e vuoi osservarne prestazioni e spesa. |
 
-Le prime cinque ti aiutano a usare OneUptime; AI / LLM Observability monitora le app AI che costruisci.
+Le prime cinque ti aiutano a usare OneUptime; Osservabilità IA / LLM monitora le app IA che costruisci.
 
 ## Cloud, App Platforms o Serverless?
 

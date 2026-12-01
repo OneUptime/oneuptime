@@ -625,7 +625,7 @@ describe("the map draws each card's line as the layout worded it", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
 
     return { instance };

@@ -258,6 +258,8 @@ describe("API Get By ID, the step", () => {
       // A self-hosted service's own certificate, allowed or trusted (#10440).
       "allow-self-signed-certificates",
       "ca-certificate",
+      "retry-count",
+      "retry-delay-ms",
     ]);
     // The headers carry tokens, so they are kept out of the run's log.
     expect(

@@ -1,3 +1,4 @@
+import { getFormTargetSetUpGate } from "./FormTargetChoices";
 import Form from "Common/Models/DatabaseModels/Form";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import {
@@ -90,10 +91,19 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
     setTriggerWorkflowId(refreshed.triggerWorkflowId || "");
   }, [props.targetType, settingsKey]);
 
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  /*
+   * Edit Form, then what setting a form up for its target takes: saving
+   * targetSettings takes permission to create that kind of record, as the
+   * server asks (FormService.assertMaySetUpTarget).
+   */
+  const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),
     ModelAction.Update,
   );
+
+  const updateGate: PermissionGateResult = formUpdateGate.isAllowed
+    ? getFormTargetSetUpGate(props.targetType)
+    : formUpdateGate;
 
   const isDirty: boolean =
     webhookUrl.trim() !== (stored.webhookUrl || "") ||
@@ -170,7 +180,6 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
               type={InputType.URL}
               value={webhookUrl}
               placeholder={WEBHOOK_URL_PLACEHOLDER}
-              isPlaceholderTranslated={true}
               disabled={isSaving || !updateGate.isAllowed}
               dataTestId="form-automation-webhook-url"
               onChange={(value: string) => {
@@ -239,7 +248,7 @@ const FormAutomationCard: FunctionComponent<ComponentProps> = (
             </span>
           )}
           <Button
-            title={translator.translateText(SAVE_BUTTON_LABEL)}
+            title={SAVE_BUTTON_LABEL}
             icon={IconProp.Check}
             buttonStyle={ButtonStyleType.PRIMARY}
             buttonSize={ButtonSize.Small}

@@ -106,6 +106,7 @@ export interface ComponentProps {
    * "Test Connection" inside Database Health). Defaults to "Test Monitor".
    */
   buttonTitle?: string | undefined;
+  isButtonTitleTranslated?: boolean | undefined;
   dataTestId?: string | undefined;
   /*
    * Classes for the wrapper around the trigger button. None by default: the
@@ -423,6 +424,9 @@ const MonitorTestForm: FunctionComponent<ComponentProps> = (
           buttonStyle={ButtonStyleType.NORMAL}
           buttonSize={props.buttonSize}
           title={props.buttonTitle || "Test Monitor"}
+          isTitleTranslated={
+            props.buttonTitle ? props.isButtonTitleTranslated : false
+          }
           dataTestId={props.dataTestId || "test-monitor-button"}
           icon={IconProp.Play}
           onClick={() => {

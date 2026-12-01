@@ -718,7 +718,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.Server,
         title: "Server / VM",
         description:
-          "Legacy lightweight server monitor using the Infrastructure Agent. Use Hosts and Host monitors for new servers.",
+          "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.",
         icon: IconProp.Cube,
         keywords: [
           "vm",
@@ -819,7 +819,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.SyntheticMonitor,
         title: "Synthetic Monitor",
         description:
-          "Run a Playwright script in a real browser (Chromium or Firefox) and alert when the user journey fails.",
+          "Run a Playwright script in a real browser (Chromium or Firefox) and alert when a user journey fails.",
         icon: IconProp.Window,
         keywords: [
           "browser",

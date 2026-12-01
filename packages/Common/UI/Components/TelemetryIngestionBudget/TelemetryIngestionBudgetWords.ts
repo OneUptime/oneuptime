@@ -6,6 +6,7 @@ import {
   TelemetryIngestionBudgetSignalStatus,
   TelemetryIngestionBudgetState,
   TelemetryIngestionBudgetStatus,
+  TelemetryIngestionBudgetTotalStatus,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 import { Translator } from "../../../Types/Translator";
 import Color from "../../../Types/Color";
@@ -52,6 +53,10 @@ export const TELEMETRY_INGESTION_BUDGET_SOURCE_LABELS: Record<
   [TelemetryIngestionBudgetLimitSource.Project]: translationKey(
     "Set for this project",
   ),
+  // A project admin's per-signal share of the project's daily budget (#11838).
+  [TelemetryIngestionBudgetLimitSource.ProjectShare]: translationKey(
+    "Set by project admin",
+  ),
   [TelemetryIngestionBudgetLimitSource.IngestionKey]:
     translationKey("This key's own"),
   // A team's or a label's budget (#6386).
@@ -59,6 +64,9 @@ export const TELEMETRY_INGESTION_BUDGET_SOURCE_LABELS: Record<
   [TelemetryIngestionBudgetLimitSource.Label]:
     translationKey("This label's own"),
 };
+
+// The combined daily / rate budget row across every signal (#11838).
+export const ALL_SIGNALS_TOTAL_TITLE: string = translationKey("All Signals");
 
 const RATE_TEMPLATE: string = translationKey("{{size}} per second");
 
@@ -101,11 +109,30 @@ export const isTelemetryIngestionBudgetSignalShown: (
   );
 };
 
+// Whether a project's total budget row has anything in force to show.
+export const isTelemetryIngestionBudgetTotalShown: (
+  total: TelemetryIngestionBudgetTotalStatus | null | undefined,
+) => boolean = (
+  total: TelemetryIngestionBudgetTotalStatus | null | undefined,
+): boolean => {
+  if (!total) {
+    return false;
+  }
+
+  return (
+    total.dailyBudgetBytes !== null ||
+    total.rateLimitBytesPerSecond !== null ||
+    (total.droppedRequests ?? 0) > 0 ||
+    (total.throttledRequests ?? 0) > 0
+  );
+};
+
 // Whether a status has anything in force to show at all.
 export const hasTelemetryIngestionBudgets: (
   status: TelemetryIngestionBudgetStatus,
 ) => boolean = (status: TelemetryIngestionBudgetStatus): boolean => {
   return (
+    isTelemetryIngestionBudgetTotalShown(status.projectTotal) ||
     status.project.signals.some(isTelemetryIngestionBudgetSignalShown) ||
     [...status.ingestionKeys, ...(status.teamsAndLabels || [])].some(
       (scope: TelemetryIngestionBudgetScopeStatus) => {
@@ -117,8 +144,10 @@ export const hasTelemetryIngestionBudgets: (
 
 // The bar under a day's usage: its share of the budget, capped for drawing.
 export const getTelemetryIngestionBudgetBarPercent: (
-  signal: TelemetryIngestionBudgetSignalStatus,
-) => number = (signal: TelemetryIngestionBudgetSignalStatus): number => {
+  signal: Pick<TelemetryIngestionBudgetSignalStatus, "percentUsed">,
+) => number = (
+  signal: Pick<TelemetryIngestionBudgetSignalStatus, "percentUsed">,
+): number => {
   if (signal.percentUsed === null) {
     return 0;
   }

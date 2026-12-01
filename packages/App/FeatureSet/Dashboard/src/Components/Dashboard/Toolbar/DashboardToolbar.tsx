@@ -3,6 +3,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -858,11 +859,13 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           aria-label={undoTitle}
                           title={undoTitle}
                           data-testid="dashboard-undo-button"
-                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                            props.canUndo
-                              ? "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm cursor-pointer"
-                              : "text-gray-500 opacity-40 cursor-not-allowed"
-                          }`}
+                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${getHandDrawnButtonStateClassName(
+                            {
+                              isLocked: !props.canUndo,
+                              hoverClassName:
+                                "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm",
+                            },
+                          )}`}
                           onClick={() => {
                             if (props.canUndo) {
                               props.onUndoClick?.();
@@ -880,11 +883,13 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           aria-label={redoTitle}
                           title={redoTitle}
                           data-testid="dashboard-redo-button"
-                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                            props.canRedo
-                              ? "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm cursor-pointer"
-                              : "text-gray-500 opacity-40 cursor-not-allowed"
-                          }`}
+                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${getHandDrawnButtonStateClassName(
+                            {
+                              isLocked: !props.canRedo,
+                              hoverClassName:
+                                "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm",
+                            },
+                          )}`}
                           onClick={() => {
                             if (props.canRedo) {
                               props.onRedoClick?.();

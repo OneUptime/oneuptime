@@ -497,9 +497,9 @@ export default class SecurityUserErasureRederive {
       set["notifiedSecurityCasePriorityId"] = derived.id.toString();
     }
 
-    const columns: Array<string> = Object.keys(set);
-    const assignments: string = columns
-      .map((column: string, index: number): string => {
+    const entries: Array<[string, unknown]> = Object.entries(set);
+    const assignments: string = entries
+      .map(([column]: [string, unknown], index: number): string => {
         return `"${column}" = $${index + 4}`;
       })
       .join(", ");
@@ -510,8 +510,8 @@ export default class SecurityUserErasureRederive {
         caseId,
         data.projectId.toString(),
         securityCase.securityCasePriorityId,
-        ...columns.map((column: string): unknown => {
-          return set[column];
+        ...entries.map(([, value]: [string, unknown]): unknown => {
+          return value;
         }),
       ],
     );

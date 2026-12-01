@@ -41,6 +41,7 @@ jobs:
           # Pin to the module's own Go version instead of drifting with whatever
           # the runner image happens to ship.
           go-version-file: agents/InfrastructureAgent/go.mod
+          cache-dependency-path: agents/InfrastructureAgent/go.sum
       # The suite includes the secret-key redaction guards, which are what keep
       # the agent's secret out of its world-readable log file. -race is cheap
       # here and the agent runs a scheduler, so it is worth the coverage.
@@ -100,5 +101,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: agents/InfrastructureAgent/go.mod
+          cache-dependency-path: agents/InfrastructureAgent/go.sum
       - working-directory: agents/InfrastructureAgent
         run: go test ./utils/ -count=1 -v -run "^Test(ListDiskMetrics|Disk|WindowsDisk|LookupIOCounters|IOCountersKeyCandidates|DescribeDiskError|MissingDrives)"

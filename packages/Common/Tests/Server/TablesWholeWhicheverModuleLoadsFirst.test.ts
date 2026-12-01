@@ -151,7 +151,7 @@ const FIRST_MODULES: ReadonlyArray<FirstModule> = [
         setupTools.getSetupTools().map((tool: Tool): number | undefined => {
           return tool.setupAction?.planOrder;
         }),
-      ).toEqual([5, 10, 12, 15, 20, 25, 30, 40]);
+      ).toEqual([5, 10, 12, 14, 15, 20, 22, 25, 28, 30, 40]);
     },
   },
   {

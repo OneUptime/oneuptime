@@ -1,4 +1,6 @@
 import { ClientType } from "../../Infrastructure/Redis";
+import Telemetry from "../Telemetry";
+import AppMetrics from "../Telemetry/AppMetrics";
 import {
   getIpv6NetworkRateLimit,
   getRateLimitClient,
@@ -158,6 +160,42 @@ const REFUSED_BY_ADDRESS: number = 1;
 const REFUSED_BY_NETWORK: number = 2;
 
 export default class ClientRateLimitCounter {
+  private static recordRefusal(
+    scope: unknown,
+    granularity: "address" | "ipv6_network" | "fixed",
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getRateLimitRejectedCounter === "function"
+      ) {
+        const rawScope: string = String(scope || "unknown");
+        AppMetrics.getRateLimitRejectedCounter().add(1, {
+          "rate_limit.scope":
+            rawScope.length > 64 ? rawScope.slice(0, 64) : rawScope,
+          "rate_limit.granularity": granularity,
+        });
+      }
+    } catch {
+      // Metrics must never break rate limiting.
+    }
+  }
+
+  private static recordUnavailable(): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getRateLimitUnavailableCounter === "function"
+      ) {
+        AppMetrics.getRateLimitUnavailableCounter().add(1);
+      }
+    } catch {
+      // Metrics must never break rate limiting.
+    }
+  }
+
   /*
    * How a log line names the limit that refused a request: "ip limit", or
    * "ip limit of 2001:db8:0:1::/64" when the addresses of the client's /64
@@ -223,6 +261,7 @@ export default class ClientRateLimitCounter {
       );
 
       if (full) {
+        ClientRateLimitCounter.recordRefusal(full.scope, "ipv6_network");
         return {
           scope: full.scope,
           ipv6Network64: network,
@@ -315,18 +354,24 @@ export default class ClientRateLimitCounter {
       keys.push(data.counter.keyFor(network));
     }
 
-    const answer: unknown = await data.redis.eval(
-      DIFFERENT_VALUES_SCRIPT,
-      keys.length,
-      ...keys,
-      data.value === null ? "" : data.value,
-      String(data.counter.limit),
-      String(
-        data.counter.ipv6NetworkLimit ??
-          getIpv6NetworkRateLimit(data.counter.limit),
-      ),
-      String(data.ttlSeconds),
-    );
+    let answer: unknown;
+    try {
+      answer = await data.redis.eval(
+        DIFFERENT_VALUES_SCRIPT,
+        keys.length,
+        ...keys,
+        data.value === null ? "" : data.value,
+        String(data.counter.limit),
+        String(
+          data.counter.ipv6NetworkLimit ??
+            getIpv6NetworkRateLimit(data.counter.limit),
+        ),
+        String(data.ttlSeconds),
+      );
+    } catch (err) {
+      ClientRateLimitCounter.recordUnavailable();
+      throw err;
+    }
 
     if (
       !Array.isArray(answer) ||
@@ -339,6 +384,7 @@ export default class ClientRateLimitCounter {
       ) ||
       (answer[0] === REFUSED_BY_NETWORK && !network)
     ) {
+      ClientRateLimitCounter.recordUnavailable();
       throw new Error("The different values counter answered something else");
     }
 
@@ -347,6 +393,11 @@ export default class ClientRateLimitCounter {
     if (refusedBy === NOT_REFUSED) {
       return null;
     }
+
+    ClientRateLimitCounter.recordRefusal(
+      data.counter.scope,
+      refusedBy === REFUSED_BY_NETWORK ? "ipv6_network" : "address",
+    );
 
     return {
       scope: data.counter.scope,
@@ -379,6 +430,7 @@ export default class ClientRateLimitCounter {
       ),
       ttlSeconds: data.ttlSeconds,
       ipv6Network64: undefined,
+      isFixed: true,
     });
   }
 
@@ -450,6 +502,7 @@ export default class ClientRateLimitCounter {
     keys: Array<CountedKey<TScope>>;
     ttlSeconds: number;
     ipv6Network64: string | undefined;
+    isFixed?: boolean | undefined;
   }): Promise<ClientRateLimitRefusal<TScope> | null> {
     if (data.keys.length === 0) {
       return null;
@@ -461,8 +514,16 @@ export default class ClientRateLimitCounter {
       pipeline.incr(countedKey.key);
     }
 
+    let rawResults: PipelineResults | null;
+    try {
+      rawResults = (await pipeline.exec()) as PipelineResults | null;
+    } catch (err) {
+      ClientRateLimitCounter.recordUnavailable();
+      throw err;
+    }
+
     const results: PipelineResults = ClientRateLimitCounter.readResults(
-      (await pipeline.exec()) as PipelineResults | null,
+      rawResults,
       data.keys.length,
     );
 
@@ -527,6 +588,11 @@ export default class ClientRateLimitCounter {
 
     const refusedBy: CountedKey<TScope> = data.keys[refusedIndex]!;
 
+    ClientRateLimitCounter.recordRefusal(
+      refusedBy.scope,
+      data.ipv6Network64 ? "ipv6_network" : data.isFixed ? "fixed" : "address",
+    );
+
     return {
       scope: refusedBy.scope,
       ipv6Network64: data.ipv6Network64,
@@ -545,8 +611,16 @@ export default class ClientRateLimitCounter {
       pipeline.get(countedKey.key);
     }
 
+    let rawResults: PipelineResults | null;
+    try {
+      rawResults = (await pipeline.exec()) as PipelineResults | null;
+    } catch (err) {
+      ClientRateLimitCounter.recordUnavailable();
+      throw err;
+    }
+
     const results: PipelineResults = ClientRateLimitCounter.readResults(
-      (await pipeline.exec()) as PipelineResults | null,
+      rawResults,
       data.keys.length,
     );
 
@@ -578,6 +652,7 @@ export default class ClientRateLimitCounter {
     expectedLength: number,
   ): PipelineResults {
     if (!results || results.length < expectedLength) {
+      ClientRateLimitCounter.recordUnavailable();
       throw new Error("Rate limit pipeline returned no result");
     }
 
@@ -588,12 +663,14 @@ export default class ClientRateLimitCounter {
     result: [Error | null, unknown] | undefined,
   ): unknown {
     if (!result) {
+      ClientRateLimitCounter.recordUnavailable();
       throw new Error("Rate limit counter returned no result");
     }
 
     const [error, value] = result;
 
     if (error) {
+      ClientRateLimitCounter.recordUnavailable();
       throw error;
     }
 

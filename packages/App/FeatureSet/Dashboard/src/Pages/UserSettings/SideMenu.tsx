@@ -57,6 +57,15 @@ const DashboardSideMenu: () => ReactElement = (): ReactElement => {
       items: [
         {
           link: {
+            title: "Guided Onboarding",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route,
+            ),
+          },
+          icon: IconProp.RocketLaunch,
+        },
+        {
+          link: {
             title: "Setup Checklist",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.USER_SETTINGS_SETUP] as Route,

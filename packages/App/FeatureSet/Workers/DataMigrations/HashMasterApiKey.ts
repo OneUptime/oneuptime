@@ -1,9 +1,13 @@
 import DataMigrationBase from "./DataMigrationBase";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import ProjectMiddleware from "Common/Server/Middleware/ProjectAuthorization";
 import DatabaseService from "Common/Server/Services/DatabaseService";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import logger from "Common/Server/Utils/Logger";
 import MasterApiKey from "Common/Server/Utils/MasterApiKey";
+import RealtimeAccessChanges, {
+  RealtimeAccessChangeKind,
+} from "Common/Server/Utils/Realtime/RealtimeAccessChanges";
 import crypto from "crypto";
 
 // Taken from Common's service so App does not resolve its own typeorm copy.
@@ -102,6 +106,11 @@ export default class HashMasterApiKey extends DataMigrationBase {
             digestOfValueRead(value),
           ],
         );
+
+        ProjectMiddleware.forgetMasterApiKeyConfig();
+        RealtimeAccessChanges.announce({
+          kind: RealtimeAccessChangeKind.MasterApiKeyChanged,
+        });
       } catch (err) {
         /*
          * A key that cannot be hashed must not halt every migration queued

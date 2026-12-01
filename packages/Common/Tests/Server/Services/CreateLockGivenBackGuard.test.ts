@@ -380,7 +380,7 @@ describe("DatabaseService hands every failure of a create to onCreateError", () 
      * been told, and even when it throws - a step that cannot throw, below.
      */
     expect(create).toMatch(
-      /try\s*\{\s*return await this\._create\(createBy, handedBack\);\s*\}\s*catch \(error\)\s*\{\s*await this\.onCreateError\(\s*error as Exception,\s*handedBack\.onCreate,\s*handedBack\.progress\.getFailedStatement\(\),?\s*\);\s*throw this\.getException\(error as Exception\);\s*\}\s*finally\s*\{(?:\s*\/\*[\s\S]*?\*\/)?\s*await this\.giveBackUniqueNameOfCreate\(handedBack, createBy\.props\);\s*\}/,
+      /try\s*\{\s*return await this\._create\(createBy, handedBack\);\s*\}\s*catch \(error\)\s*\{\s*await this\.onCreateError\(\s*error as Exception,\s*handedBack\.onCreate,\s*handedBack\.progress\.getFailedStatement\(\),?\s*\);\s*throw await this\.getExceptionOfWrite\(\s*error as Exception,\s*\{\s*data: createBy\.data as unknown as Record<string, unknown>,\s*props: createBy\.props,?\s*\},?\s*\);\s*\}\s*finally\s*\{(?:\s*\/\*[\s\S]*?\*\/)?\s*await this\.giveBackUniqueNameOfCreate\(handedBack, createBy\.props\);\s*\}/,
     );
     // One record of the create's steps, from its start.
     expect(create).toMatch(

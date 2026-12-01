@@ -106,24 +106,43 @@ export class TextReadings {
   private digitReadings: Array<TextReading> | undefined = undefined;
   private decodedDigitReadings: Array<TextReading> | undefined = undefined;
   // Each reading's fullwidth reading (FullwidthForms), or null for none.
-  private readonly fullwidthOf: Map<TextReading, TextReading | null> = new Map<
-    TextReading,
-    TextReading | null
-  >();
+  private fullwidthOf: Map<TextReading, TextReading | null> | null = null;
   // The digit readings of each fullwidth reading.
-  private readonly fullwidthDigitsOf: Map<TextReading, Array<TextReading>> =
-    new Map<TextReading, Array<TextReading>>();
+  private fullwidthDigitsOf: Map<TextReading, Array<TextReading>> | null = null;
   // Each reading's fullwidth letters' reading (FullwidthForms), or null for none.
-  private readonly fullwidthLettersOf: Map<TextReading, TextReading | null> =
-    new Map<TextReading, TextReading | null>();
+  private fullwidthLettersOf: Map<TextReading, TextReading | null> | null =
+    null;
   // Each reading in lower case, made the first time its words are read.
-  private readonly lowerCase: Map<TextReading, string> = new Map<
-    TextReading,
-    string
-  >();
+  private lowerCase: Map<TextReading, string> | null = null;
+  /*
+   * Whether the text is pure ASCII with no "%" and no "+": such a text has no
+   * escape, no "+" for a space, no non-ASCII digit and no fullwidth form, so
+   * every detector reads it as written alone.
+   */
+  private plainAscii: boolean | undefined = undefined;
 
   public constructor(text: string) {
     this.written = { text: text, toWritten: samePosition };
+  }
+
+  public isPlainAscii(): boolean {
+    if (this.plainAscii === undefined) {
+      const text: string = this.written.text;
+      let plain: boolean = true;
+
+      for (let index: number = 0; index < text.length; index++) {
+        const code: number = text.charCodeAt(index);
+
+        if (code >= 0x80 || code === 0x25 || code === 0x2b) {
+          plain = false;
+          break;
+        }
+      }
+
+      this.plainAscii = plain;
+    }
+
+    return this.plainAscii;
   }
 
   /*
@@ -131,10 +150,15 @@ export class TextReadings {
    * for (isWordNear): made once a reading, whoever asks.
    */
   public lowerCaseOf(reading: TextReading): string {
-    let lower: string | undefined = this.lowerCase.get(reading);
+    let lower: string | undefined = this.lowerCase?.get(reading);
 
     if (lower === undefined) {
       lower = reading.text.toLowerCase();
+
+      if (this.lowerCase === null) {
+        this.lowerCase = new Map<TextReading, string>();
+      }
+
       this.lowerCase.set(reading, lower);
     }
 
@@ -150,12 +174,17 @@ export class TextReadings {
    * as the reading it folds, so placed as that one places it.
    */
   public getFullwidthFormsOf(base: TextReading): TextReading | null {
-    let folded: TextReading | null | undefined = this.fullwidthOf.get(base);
+    let folded: TextReading | null | undefined = this.fullwidthOf?.get(base);
 
     if (folded === undefined) {
       const text: string | null = readFullwidthForms(base.text);
 
       folded = text === null ? null : { text, toWritten: base.toWritten };
+
+      if (this.fullwidthOf === null) {
+        this.fullwidthOf = new Map<TextReading, TextReading | null>();
+      }
+
       this.fullwidthOf.set(base, folded);
     }
 
@@ -177,12 +206,17 @@ export class TextReadings {
    */
   public getFullwidthLettersOf(base: TextReading): TextReading | null {
     let folded: TextReading | null | undefined =
-      this.fullwidthLettersOf.get(base);
+      this.fullwidthLettersOf?.get(base);
 
     if (folded === undefined) {
       const text: string | null = readFullwidthLetters(base.text);
 
       folded = text === null ? null : { text, toWritten: base.toWritten };
+
+      if (this.fullwidthLettersOf === null) {
+        this.fullwidthLettersOf = new Map<TextReading, TextReading | null>();
+      }
+
       this.fullwidthLettersOf.set(base, folded);
     }
 
@@ -199,7 +233,7 @@ export class TextReadings {
     folded: TextReading,
   ): Array<TextReading> {
     let readings: Array<TextReading> | undefined =
-      this.fullwidthDigitsOf.get(folded);
+      this.fullwidthDigitsOf?.get(folded);
 
     if (readings === undefined) {
       readings = readDigitsOfEveryScript(folded.text).map(
@@ -207,6 +241,11 @@ export class TextReadings {
           return { text: reading, toWritten: folded.toWritten };
         },
       );
+
+      if (this.fullwidthDigitsOf === null) {
+        this.fullwidthDigitsOf = new Map<TextReading, Array<TextReading>>();
+      }
+
       this.fullwidthDigitsOf.set(folded, readings);
     }
 
@@ -485,6 +524,10 @@ export class TextReadings {
    * (readsDigitsInFullwidthOf).
    */
   public readingsFor(needs: ReadingNeeds): Array<TextReading> {
+    if (this.isPlainAscii()) {
+      return [this.written];
+    }
+
     const readings: Array<TextReading> = this.baseReadingsFor(needs);
     const folded: Array<TextReading> = this.fullwidthReadingsFor(
       needs,
@@ -571,6 +614,10 @@ export class TextReadings {
    * holds the address whole there alone.
    */
   public detectorReadingsFor(needs: ReadingNeeds): Array<TextReading> {
+    if (this.isPlainAscii()) {
+      return [this.written];
+    }
+
     const readings: Array<TextReading> = this.readingsFor(needs);
 
     if (
@@ -586,13 +633,13 @@ export class TextReadings {
     const decodedDigits: Array<TextReading> =
       this.getDigitsOfEveryScriptPercentDecoded();
     const decodedFolded: TextReading | null = decoded
-      ? this.fullwidthOf.get(decoded) ?? null
+      ? this.fullwidthOf?.get(decoded) ?? null
       : null;
     const decodedFoldedDigits: Array<TextReading> = decodedFolded
-      ? this.fullwidthDigitsOf.get(decodedFolded) || []
+      ? this.fullwidthDigitsOf?.get(decodedFolded) || []
       : [];
     const decodedLetters: TextReading | null = decoded
-      ? this.fullwidthLettersOf.get(decoded) ?? null
+      ? this.fullwidthLettersOf?.get(decoded) ?? null
       : null;
 
     return readings.filter((reading: TextReading): boolean => {
@@ -617,6 +664,10 @@ export class TextReadings {
    * and date+of+birth are the words date of birth (#11199).
    */
   public wordReadingsFor(needs: ReadingNeeds): Array<TextReading> {
+    if (this.isPlainAscii()) {
+      return [this.written];
+    }
+
     return this.readingsFor({
       readsPercentEncoded: needs.readsPercentEncoded,
       readsPlusAsSpace: needs.readsPlusAsSpace,
@@ -697,10 +748,14 @@ export function isGluedToAnEscape(
  * detectors share is one range, so a value is hidden whole.
  */
 export function mergeRanges(ranges: Array<TextRange>): Array<TextRange> {
-  if (ranges.length < 2) {
-    return ranges.map((range: TextRange): TextRange => {
-      return [range[0], range[1]];
-    });
+  if (ranges.length === 0) {
+    return [];
+  }
+
+  if (ranges.length === 1) {
+    const only: TextRange = ranges[0]!;
+
+    return [[only[0], only[1]]];
   }
 
   const sorted: Array<TextRange> = ranges
@@ -717,7 +772,9 @@ export function mergeRanges(ranges: Array<TextRange>): Array<TextRange> {
     const last: TextRange = merged[merged.length - 1]!;
 
     if (range[0] < last[1]) {
-      last[1] = Math.max(last[1], range[1]);
+      if (range[1] > last[1]) {
+        last[1] = range[1];
+      }
     } else {
       merged.push(range);
     }
@@ -783,29 +840,40 @@ export function acceptedRangesIn(
   }
 
   const pattern: RegExp = detector.pattern;
+  const group: number = detector.valueGroup || 0;
+  const normalize: ((value: string) => string) | undefined = detector.normalize;
+  const validate: ((normalized: string, raw: string) => boolean) | undefined =
+    detector.validate;
 
   pattern.lastIndex = 0;
 
-  for (const match of text.matchAll(pattern)) {
-    const group: number = detector.valueGroup || 0;
+  for (
+    let match: RegExpExecArray | null = pattern.exec(text);
+    match !== null;
+    match = pattern.global ? pattern.exec(text) : null
+  ) {
+    if (match[0].length === 0) {
+      pattern.lastIndex = match.index + 1;
+    }
+
     const value: string | undefined = match[group];
 
-    if (value === undefined || match.index === undefined || value === "") {
+    if (value === undefined || value === "") {
       continue;
     }
 
     const offset: number = group === 0 ? 0 : match[0].indexOf(value);
-    const start: number = match.index + Math.max(0, offset);
-    const normalized: string = detector.normalize
-      ? detector.normalize(value)
-      : value;
+    const start: number = match.index + (offset > 0 ? offset : 0);
+    const normalized: string = normalize ? normalize(value) : value;
 
-    if (detector.validate && !detector.validate(normalized, value)) {
+    if (validate && !validate(normalized, value)) {
       continue;
     }
 
     ranges.push([start, start + value.length]);
   }
+
+  pattern.lastIndex = 0;
 
   return ranges;
 }
@@ -955,26 +1023,29 @@ export function findDetectorRanges(
   }
 
   const readings: TextReadings = readingsOfText || new TextReadings(text);
+  const isPlainAscii: boolean = readings.isPlainAscii();
   const hintedDataTypeIds: ReadonlySet<string> | undefined =
     options?.hintedDataTypeIds;
+  const hasHinted: boolean = Boolean(
+    hintedDataTypeIds && hintedDataTypeIds.size > 0,
+  );
   const found: Array<TextRange> = [];
   // The types a detector found a value of in the text.
-  const typesFound: Set<string> = new Set<string>();
+  const typesFound: Set<string> | null = hasHinted ? new Set<string>() : null;
 
   for (const detector of detectors) {
     const hinted: boolean = Boolean(
       hintedDataTypeIds?.has(detector.dataTypeId),
     );
+    const needsContext: boolean = Boolean(detector.requiresContext) && !hinted;
 
-    if (
-      detector.requiresContext &&
-      !hinted &&
-      !holdsWordsOf(readings, detector)
-    ) {
+    if (needsContext && !holdsWordsOf(readings, detector)) {
       continue;
     }
 
-    const reach: { before: number; after: number } = contextReachOf(detector);
+    const reach: { before: number; after: number } | null = needsContext
+      ? contextReachOf(detector)
+      : null;
 
     for (const reading of readings.detectorReadingsFor(detector)) {
       for (const [start, end] of acceptedRangesIn(detector, reading.text)) {
@@ -982,9 +1053,9 @@ export function findDetectorRanges(
         const writtenEnd: number = reading.toWritten(end);
 
         if (
-          isGluedToAnEscape(detector, text, writtenStart, writtenEnd) ||
-          (detector.requiresContext &&
-            !hinted &&
+          (!isPlainAscii &&
+            isGluedToAnEscape(detector, text, writtenStart, writtenEnd)) ||
+          (reach !== null &&
             !isWordNear({
               readings,
               reading,
@@ -999,12 +1070,15 @@ export function findDetectorRanges(
         }
 
         found.push([writtenStart, writtenEnd]);
-        typesFound.add(detector.dataTypeId);
+
+        if (typesFound !== null) {
+          typesFound.add(detector.dataTypeId);
+        }
       }
     }
   }
 
-  if (hintedDataTypeIds && hintedDataTypeIds.size > 0) {
+  if (hasHinted && hintedDataTypeIds && typesFound !== null) {
     const whole: TextRange | null = trimmedRange(text);
 
     for (const detector of detectors) {

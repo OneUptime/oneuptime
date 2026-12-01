@@ -4,6 +4,7 @@ import AIService, {
   AI_INVESTIGATION_TLDR_FEATURE,
 } from "../../../Services/AIService";
 import logger from "../../Logger";
+import LLMService from "../../LLM/LLMService";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import { codesOf, withoutTrailingRun } from "../../../../Utils/TrailingRuns";
 import { isWhiteSpaceCode } from "../../../../Utils/RegExpCharacterClasses";
@@ -471,8 +472,10 @@ export default class InvestigationTldr {
         analysisMarkdown: analysisMarkdown.substring(0, MAX_ANALYSIS_CHARS),
       });
 
-      const summarization: Promise<AILogResponse> =
-        AIService.executeWithLogging({
+      const requestTldr: (maxTokens: number) => Promise<AILogResponse> = async (
+        maxTokens: number,
+      ): Promise<AILogResponse> => {
+        return await AIService.executeWithLogging({
           projectId: data.projectId,
           /*
            * Persisted LlmLog label, and a member of AUTONOMOUS_AI_FEATURES
@@ -490,7 +493,7 @@ export default class InvestigationTldr {
           // The output is displayed verbatim; no prompt previews in LlmLog.
           storeContentPreviews: false,
           temperature: 0,
-          maxTokens: MAX_TLDR_COMPLETION_TOKENS,
+          maxTokens: maxTokens,
           requestTimeoutInMs: INVESTIGATION_TLDR_TIMEOUT_MS,
           requestRetries: 0,
           protectRequestParameters: true,
@@ -517,6 +520,27 @@ export default class InvestigationTldr {
             },
           ],
         });
+      };
+
+      const summarization: Promise<AILogResponse> =
+        (async (): Promise<AILogResponse> => {
+          const first: AILogResponse = await requestTldr(
+            MAX_TLDR_COMPLETION_TOKENS,
+          );
+
+          /*
+           * A reasoning model called with the tight TL;DR cap may spend it
+           * thinking and come back cut off with reasoning in the reply
+           * (#11446). Ask once more with room to think on top.
+           */
+          if (first.stopReason === "length" && first.reasoning) {
+            return await requestTldr(
+              MAX_TLDR_COMPLETION_TOKENS + LLMService.THINKING_ROOM_TOKENS,
+            );
+          }
+
+          return first;
+        })();
 
       const deadline: Promise<never> = new Promise<never>(
         (_resolve: (value: never) => void, reject: (error: Error) => void) => {

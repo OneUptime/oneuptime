@@ -63,6 +63,18 @@ jest.mock("../../../UI/Components/Detail/RecordActivityLine", () => {
   };
 });
 
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/DatabaseCrossLinks/DatabasePerspectiveBar",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
 /*
  * THE TABLES A DATABASE KEEPS REFUSING, ON ITS PAGE (#9541).
  *

@@ -182,6 +182,8 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
         PUBLIC_PAGE,
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/resources/:statusPageId`":
         PUBLIC_PAGE,
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/resources/:statusPageId/:subscriberId/:token`":
+        PUBLIC_PAGE,
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/uptime/:statusPageId`":
         PUBLIC_PAGE,
       overviewApiPath: PUBLIC_PAGE,
@@ -1222,6 +1224,12 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       '"/inventory-item/overview"': READ,
     },
   },
+  "packages/App/FeatureSet/BaseAPI/API/InventoryPlacementOptions.ts": {
+    products: [ProductKey.Inventory],
+    leftAlone: {
+      INVENTORY_PLACEMENT_OPTIONS_ROUTE: READ,
+    },
+  },
   "packages/App/FeatureSet/BaseAPI/API/MessageQueueTopology.ts": {
     products: [ProductKey.Queues],
     leftAlone: {
@@ -1384,6 +1392,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          */
         "packages/Common/Server/API/UserAPI.ts": 10,
         "packages/Common/Server/API/WelcomeChecklistAPI.ts": 4,
+        "packages/Common/Server/API/MemberOnboardingAPI.ts": 3,
       },
     ),
     ...decided(
@@ -1575,7 +1584,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
     ...decided(
       "Telemetry's queries, as POSTs for their bodies - attributes, histograms, facets, analytics, session counts, an export, a flame graph, a replay's manifest and chunks, and which addresses a log, trace or exception search matched by the token an IP Address rule hashed them to (#10418), which reads the project's scrub rules and no record: they only read. A replay's heartbeat is the audit of a person watching it, which a read keeps, as the server.",
       {
-        "packages/Common/Server/API/TelemetryAPI.ts": 75,
+        "packages/Common/Server/API/TelemetryAPI.ts": 76,
       },
     ),
     ...decided(
@@ -2146,17 +2155,22 @@ describe("what the decisions stand on", () => {
    * changes what the route refuses while a product is off, so it is a
    * decision written here.
    */
-  test("the setup actions' route names Monitors, Services, On-Call and Status Pages, and its people and How to Reach Me no product", () => {
+  test("the setup actions' route names Monitors, Services, SLOs, On-Call and Status Pages, and its people, How to Reach Me and setup health fix no product", () => {
     expect([...SETUP_ACTION_PRODUCTS].sort()).toEqual(
       [
         ProductKey.Monitors,
         ProductKey.Services,
+        ProductKey.Slos,
         ProductKey.OnCall,
         ProductKey.StatusPages,
       ].sort(),
     );
 
-    for (const action of ["invite_people", "set_how_to_reach_me"]) {
+    for (const action of [
+      "apply_setup_health_fix",
+      "invite_people",
+      "set_how_to_reach_me",
+    ]) {
       expect(SETUP_ACTIONS_RUN_OUTSIDE_CHAT).toContain(action);
       expect([action, getToolProducts(action)]).toEqual([action, []]);
     }

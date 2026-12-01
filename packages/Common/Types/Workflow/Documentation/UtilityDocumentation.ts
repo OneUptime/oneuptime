@@ -576,9 +576,11 @@ export const getMergeJsonDocumentation: UtilityDocumentationFunction = (
 export const getTransformDataDocumentation: UtilityDocumentationFunction = (
   context: ComponentDocumentationContext,
 ): ComponentDocumentation => {
+  const sample: SampleValue | null = getSampleValue(context);
+
   return {
     summary:
-      "Formats dates, extracts text with regular expressions, replaces text, splits or joins lists, or provides a default fallback value without writing JavaScript.",
+      "Formats dates, extracts or replaces text, splits or joins lists, or applies a fallback without JavaScript.",
     steps: [
       "Choose an **Operation** such as Default / Fallback, Format Date, Regex Extract, Find and Replace, Split Text, or Join List.",
       "Pick the **Input Value** from an earlier step using { }.",
@@ -591,17 +593,18 @@ export const getTransformDataDocumentation: UtilityDocumentationFunction = (
           { name: "Operation", value: "Default / Fallback" },
           {
             name: "Input Value",
-            value:
-              "{{local.components.webhook-1.returnValues.request-body.owner}}",
+            value: sample ? sample.reference : "",
           },
           { name: "Fallback Value", value: "Unassigned" },
         ],
-        description: `\`${ownReference(context, "result")}\` holds the owner if present, or \`Unassigned\` if empty.`,
+        description: `\`${ownReference(context, "result")}\` holds ${sample ? sample.description : "the input value"} if present, or \`Unassigned\` if empty.`,
       },
     ],
     notes: [],
     learnMore: [],
-    links: [],
+    links: [
+      docsLink("Component outputs guide", WorkflowDocsPaths.componentOutputs),
+    ],
   };
 };
 
@@ -610,7 +613,7 @@ export const getForEachDocumentation: UtilityDocumentationFunction = (
 ): ComponentDocumentation => {
   return {
     summary:
-      "Iterates over a list of items to format each entry with a template, extract one field from each object, or filter matching entries.",
+      "Iterates over a list to format each item with a template, extract a field, or filter matching entries.",
     steps: [
       "Pass a list (or JSON array) into **Items List** from an earlier step.",
       "Choose **Format Each Item**, **Extract Field**, or **Filter Items** under **Operation**.",
@@ -618,11 +621,11 @@ export const getForEachDocumentation: UtilityDocumentationFunction = (
     ],
     examples: [
       {
-        title: "Format a list of monitors for Slack",
+        title: "Format a list of items as bullet points",
         fields: [
           {
             name: "Items List",
-            value: "{{local.components.monitor-find-many-1.returnValues.data}}",
+            value: '[{"name": "API"}, {"name": "Web"}]',
           },
           { name: "Operation", value: "Format Each Item" },
           { name: "Item Template", value: "- {{name}}" },
@@ -632,7 +635,7 @@ export const getForEachDocumentation: UtilityDocumentationFunction = (
     ],
     notes: [],
     learnMore: [],
-    links: [],
+    links: [docsLink("Looping over arrays", WorkflowDocsPaths.loops)],
   };
 };
 
@@ -667,6 +670,8 @@ export const getRunRunbookDocumentation: UtilityDocumentationFunction = (
       },
     ],
     learnMore: [],
-    links: [],
+    links: [
+      docsLink("Execute Workflow guide", WorkflowDocsPaths.executeWorkflow),
+    ],
   };
 };

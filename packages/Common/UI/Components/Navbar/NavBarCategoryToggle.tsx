@@ -200,7 +200,7 @@ const NavBarCategoryToggle: FunctionComponent<ComponentProps> = (
       <Icon
         icon={IconProp.ChevronDown}
         isMirroredRightToLeft={true}
-        className={`h-4 w-4 transition-transform duration-200 ${
+        className={`h-4 w-4 transition-transform duration-200 ease-out motion-reduce:transition-none ${
           props.isOpen ? "rotate-0" : "-rotate-90"
         } ${isActive ? "text-indigo-500" : "text-gray-400"}`}
       />
