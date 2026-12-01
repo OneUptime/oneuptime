@@ -91,6 +91,11 @@ export interface TelemetryIngestionBudgetCounterScope {
   scope: TelemetryIngestionBudgetScope;
   // The project's id, or the ingestion key's.
   scopeId: string;
+  /*
+   * Override the request's signalSlug for this scope (e.g. "total" for a
+   * project's across-all-signals budget, #11838). Defaults to request.signalSlug.
+   */
+  signalSlug?: string | undefined;
   dailyBudgetBytes: number | null;
   warningBytes: number | null;
   rateLimitBytesPerSecond: number | null;
@@ -431,17 +436,19 @@ export default class TelemetryIngestionBudgetCounter {
     ];
 
     for (const scope of request.scopes) {
+      const scopeSignalSlug: string = scope.signalSlug || request.signalSlug;
+
       keys.push(
         this.getDayKey({
           dayId: request.dayId,
           scope: scope.scope,
           scopeId: scope.scopeId,
-          signalSlug: request.signalSlug,
+          signalSlug: scopeSignalSlug,
         }),
         this.getRateKey({
           scope: scope.scope,
           scopeId: scope.scopeId,
-          signalSlug: request.signalSlug,
+          signalSlug: scopeSignalSlug,
         }),
       );
 
@@ -455,7 +462,7 @@ export default class TelemetryIngestionBudgetCounter {
           projectId: request.projectId,
           scope: scope.scope,
           scopeId: scope.scopeId,
-          signalSlug: request.signalSlug,
+          signalSlug: scopeSignalSlug,
         }),
       );
     }
@@ -487,6 +494,7 @@ export default class TelemetryIngestionBudgetCounter {
     scopes: Array<{
       scope: TelemetryIngestionBudgetScope;
       scopeId: string;
+      signalSlug?: string | undefined;
       warningBytes: number | null;
     }>;
     deltaBytes: number;
@@ -513,12 +521,13 @@ export default class TelemetryIngestionBudgetCounter {
           (scope: {
             scope: TelemetryIngestionBudgetScope;
             scopeId: string;
+            signalSlug?: string | undefined;
           }): string => {
             return this.getDayKey({
               dayId: data.dayId,
               scope: scope.scope,
               scopeId: scope.scopeId,
-              signalSlug: data.signalSlug,
+              signalSlug: scope.signalSlug || data.signalSlug,
             });
           },
         ),
