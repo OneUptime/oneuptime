@@ -62,7 +62,17 @@
     "noResourcesTitle": "لا شيء لعرضه بعد",
     "noResourcesDescription": "لا تعرض هذه الصفحة أي خدمات بعد.",
     "noResourcesPreviewDescription": "يرى الزوار هذا إلى أن تضيف موارد.",
-    "noResourcesPreviewLink": "أضف موارد في لوحة المعلومات"
+    "noResourcesPreviewLink": "أضف موارد في لوحة المعلومات",
+    "heroOneServiceOperational": "خدمة واحدة تعمل بشكل طبيعي",
+    "heroAllServicesOperational": "جميع الخدمات ({{count}}) تعمل بشكل طبيعي",
+    "heroImpactedOfTotal": "{{impacted}} من أصل {{total}} خدمات متأثرة",
+    "heroOneActiveIncident": "حادث نشط واحد",
+    "heroActiveIncidentsCount": "{{count}} حوادث نشطة",
+    "heroOneOngoingMaintenance": "صيانة جارية واحدة",
+    "heroOngoingMaintenanceCount": "{{count}} عمليات صيانة جارية",
+    "heroOneServiceImpacted": "خدمة واحدة متأثرة",
+    "heroServicesImpactedCount": "{{count}} خدمات متأثرة",
+    "heroLastDays": "آخر {{days}} يومًا"
   },
   "eventItem": {
     "affectedResources": "الموارد المتأثرة",

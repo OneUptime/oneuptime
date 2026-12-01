@@ -62,7 +62,17 @@
     "noResourcesTitle": "Intet at vise endnu",
     "noResourcesDescription": "Denne side viser endnu ingen tjenester.",
     "noResourcesPreviewDescription": "Besøgende ser denne besked, indtil du tilføjer ressourcer.",
-    "noResourcesPreviewLink": "Tilføj ressourcer i Dashboard"
+    "noResourcesPreviewLink": "Tilføj ressourcer i Dashboard",
+    "heroOneServiceOperational": "1 tjeneste fungerer normalt",
+    "heroAllServicesOperational": "Alle {{count}} tjenester fungerer normalt",
+    "heroImpactedOfTotal": "{{impacted}} af {{total}} tjenester berørt",
+    "heroOneActiveIncident": "1 aktiv hændelse",
+    "heroActiveIncidentsCount": "{{count}} aktive hændelser",
+    "heroOneOngoingMaintenance": "1 igangværende vedligeholdelse",
+    "heroOngoingMaintenanceCount": "{{count}} igangværende vedligeholdelser",
+    "heroOneServiceImpacted": "1 tjeneste berørt",
+    "heroServicesImpactedCount": "{{count}} tjenester berørt",
+    "heroLastDays": "Sidste {{days}} dage"
   },
   "eventItem": {
     "affectedResources": "Berørte ressourcer",
