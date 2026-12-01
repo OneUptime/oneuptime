@@ -408,7 +408,8 @@ const configPath = args[configIdx + 1];
 const targets = parseTargetsFromConfig(fs.readFileSync(configPath, "utf8"));
 const tag = process.env.GORELEASER_CURRENT_TAG || "";
 const commitDate = execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"], { encoding: "utf8" }).trim();
-fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, tag, commitDate, targets }, null, 2));
+const remoteUrl = execFileSync("git", ["ls-remote", "--get-url"], { encoding: "utf8" }).trim();
+fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, tag, commitDate, remoteUrl, targets }, null, 2));
 
 const version = tag.replace(/^v/, "");
 const dist = path.join(process.cwd(), "dist");
@@ -478,6 +479,9 @@ for (const target of targets) {
         new Date(commitDate).toISOString(),
       );
       expect(recorded.targets).toEqual(["linux_amd64", "solaris_amd64"]);
+      expect(recorded.remoteUrl).toBe(
+        "https://github.com/OneUptime/terraform-provider-oneuptime.git",
+      );
       expect(recorded.args).toContain("--parallelism");
       expect(recorded.args).toContain("2");
       expect(recorded.args).toContain("--skip=publish,sign,validate");
