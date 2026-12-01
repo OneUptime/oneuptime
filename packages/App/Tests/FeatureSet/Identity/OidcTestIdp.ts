@@ -18,37 +18,100 @@ import http, { IncomingMessage, Server, ServerResponse } from "http";
 import { AddressInfo } from "net";
 import { JSONObject } from "Common/Types/JSON";
 
+export type IdpSigningAlgorithm =
+  | "RS256"
+  | "RS384"
+  | "RS512"
+  | "PS256"
+  | "PS384"
+  | "PS512"
+  | "ES256"
+  | "ES384"
+  | "ES512"
+  | "EdDSA";
+
+export type IdpEdDsaCurve = "Ed25519" | "Ed448";
+
 export interface IdpKeyPair {
   privateKey: string;
   publicKey: string;
   kid: string;
+  algorithm: IdpSigningAlgorithm;
+  curve?: IdpEdDsaCurve | undefined;
 }
 
-export function generateIdpKeyPair(kid: string): IdpKeyPair {
+export function generateIdpKeyPair(
+  kid: string,
+  algorithm: IdpSigningAlgorithm = "RS256",
+  curve?: IdpEdDsaCurve | undefined,
+): IdpKeyPair {
+  if (algorithm === "ES256" || algorithm === "ES384" || algorithm === "ES512") {
+    const namedCurve: string =
+      algorithm === "ES256"
+        ? "prime256v1"
+        : algorithm === "ES384"
+          ? "secp384r1"
+          : "secp521r1";
+    const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", {
+      namedCurve,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+
+    return { privateKey, publicKey, kid, algorithm };
+  }
+
+  if (algorithm === "EdDSA") {
+    const edCurve: IdpEdDsaCurve = curve ?? "Ed25519";
+    const { privateKey, publicKey } =
+      edCurve === "Ed448"
+        ? crypto.generateKeyPairSync("ed448", {
+            publicKeyEncoding: { type: "spki", format: "pem" },
+            privateKeyEncoding: { type: "pkcs8", format: "pem" },
+          })
+        : crypto.generateKeyPairSync("ed25519", {
+            publicKeyEncoding: { type: "spki", format: "pem" },
+            privateKeyEncoding: { type: "pkcs8", format: "pem" },
+          });
+
+    return { privateKey, publicKey, kid, algorithm, curve: edCurve };
+  }
+
   const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", {
     modulusLength: 2048,
     publicKeyEncoding: { type: "spki", format: "pem" },
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
   });
 
-  return { privateKey, publicKey, kid };
+  return { privateKey, publicKey, kid, algorithm };
 }
 
 /*
- * The JWKS key is shared across providers and generated once. Every test
+ * JWKS keys are cached per (algorithm, curve) and generated once. Every test
  * starts its own provider, and a 2048-bit RSA keygen per start would dominate
  * the suite's runtime for no benefit — the tests that need a *different* key
  * (a token signed by something the JWKS does not publish) pass their own in
  * via signingKeyOverride.
  */
-let sharedJwksKey: IdpKeyPair | null = null;
+const sharedJwksKeys: Map<string, IdpKeyPair> = new Map<string, IdpKeyPair>();
 
-function getSharedJwksKey(): IdpKeyPair {
-  if (!sharedJwksKey) {
-    sharedJwksKey = generateIdpKeyPair("test-signing-key-1");
+function getSharedJwksKey(
+  algorithm: IdpSigningAlgorithm = "RS256",
+  curve?: IdpEdDsaCurve | undefined,
+): IdpKeyPair {
+  const cacheKey: string = curve ? `${algorithm}:${curve}` : algorithm;
+  let existing: IdpKeyPair | undefined = sharedJwksKeys.get(cacheKey);
+
+  if (!existing) {
+    const kid: string =
+      algorithm === "RS256"
+        ? "test-signing-key-1"
+        : `test-signing-key-${cacheKey.toLowerCase()}`;
+    existing = generateIdpKeyPair(kid, algorithm, curve);
+    sharedJwksKeys.set(cacheKey, existing);
   }
 
-  return sharedJwksKey;
+  return existing;
 }
 
 export function base64Url(input: Buffer | string): string {
@@ -69,8 +132,9 @@ export function signIdToken(data: {
   key: IdpKeyPair;
   algorithm?: string | undefined;
 }): string {
+  const algorithm: string = data.algorithm ?? data.key.algorithm ?? "RS256";
   const header: JSONObject = {
-    alg: data.algorithm ?? "RS256",
+    alg: algorithm,
     typ: "JWT",
     kid: data.key.kid,
   };
@@ -79,11 +143,107 @@ export function signIdToken(data: {
     JSON.stringify(data.claims),
   )}`;
 
-  const signature: Buffer = crypto.sign(
-    "RSA-SHA256",
-    Buffer.from(signingInput),
-    data.key.privateKey,
-  );
+  let signature: Buffer;
+
+  switch (algorithm) {
+    case "RS256":
+      signature = crypto.sign(
+        "RSA-SHA256",
+        Buffer.from(signingInput),
+        data.key.privateKey,
+      );
+      break;
+    case "RS384":
+      signature = crypto.sign(
+        "RSA-SHA384",
+        Buffer.from(signingInput),
+        data.key.privateKey,
+      );
+      break;
+    case "RS512":
+      signature = crypto.sign(
+        "RSA-SHA512",
+        Buffer.from(signingInput),
+        data.key.privateKey,
+      );
+      break;
+    case "PS256":
+    case "PS384":
+    case "PS512": {
+      const digest: string =
+        algorithm === "PS256"
+          ? "sha256"
+          : algorithm === "PS384"
+            ? "sha384"
+            : "sha512";
+      signature = crypto.sign(digest, Buffer.from(signingInput), {
+        key: data.key.privateKey,
+        padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
+        saltLength: crypto.constants.RSA_PSS_SALTLEN_DIGEST,
+      });
+      break;
+    }
+    case "ES256":
+    case "ES384":
+    case "ES512": {
+      const digest: string =
+        algorithm === "ES256"
+          ? "sha256"
+          : algorithm === "ES384"
+            ? "sha384"
+            : "sha512";
+      signature = crypto.sign(digest, Buffer.from(signingInput), {
+        key: data.key.privateKey,
+        dsaEncoding: "ieee-p1363",
+      });
+      break;
+    }
+    case "EdDSA":
+      signature = crypto.sign(
+        null,
+        Buffer.from(signingInput),
+        data.key.privateKey,
+      );
+      break;
+    default:
+      signature = crypto.sign(
+        "RSA-SHA256",
+        Buffer.from(signingInput),
+        data.key.privateKey,
+      );
+      break;
+  }
+
+  return `${signingInput}.${base64Url(signature)}`;
+}
+
+/*
+ * Sign a JWT with a symmetric HMAC secret (HS256/HS384/HS512), used by
+ * negative security tests to prove OIDCUtil never accepts symmetric ID tokens
+ * even when signed with the real client_secret.
+ */
+export function signSymmetricIdToken(data: {
+  claims: JSONObject;
+  secret: string;
+  algorithm: "HS256" | "HS384" | "HS512";
+}): string {
+  const header: JSONObject = {
+    alg: data.algorithm,
+    typ: "JWT",
+  };
+  const signingInput: string = `${base64Url(JSON.stringify(header))}.${base64Url(
+    JSON.stringify(data.claims),
+  )}`;
+  const hashAlg: string =
+    data.algorithm === "HS256"
+      ? "sha256"
+      : data.algorithm === "HS384"
+        ? "sha384"
+        : "sha512";
+  const signature: Buffer = crypto
+    .createHmac(hashAlg, data.secret)
+    .update(signingInput)
+    .digest();
 
   return `${signingInput}.${base64Url(signature)}`;
 }
@@ -93,25 +253,58 @@ export const TEST_ACCESS_TOKEN: string = "test-access-token";
 
 /*
  * The `at_hash` binding an ID token to its access token: base64url of the
- * left-most half of SHA-256 over the token (OIDC Core 3.1.3.6, for RS256).
- * Providers that send at_hash have it validated by openid-client, so a
- * fixture carrying a placeholder would be rejected for the wrong reason.
+ * left-most half of the hash corresponding to the ID token's signing algorithm
+ * (OIDC Core 3.1.3.6). Providers that send at_hash have it validated by
+ * openid-client, so a fixture carrying a placeholder would be rejected for
+ * the wrong reason.
  */
-export function computeAtHash(accessToken: string = TEST_ACCESS_TOKEN): string {
-  const digest: Buffer = crypto
-    .createHash("sha256")
-    .update(accessToken)
-    .digest();
+export function computeAtHash(
+  accessToken: string = TEST_ACCESS_TOKEN,
+  algorithm: string = "RS256",
+  curve?: IdpEdDsaCurve | undefined,
+): string {
+  let digest: Buffer;
+
+  if (algorithm === "RS384" || algorithm === "PS384" || algorithm === "ES384") {
+    digest = crypto.createHash("sha384").update(accessToken).digest();
+  } else if (
+    algorithm === "RS512" ||
+    algorithm === "PS512" ||
+    algorithm === "ES512" ||
+    (algorithm === "EdDSA" && (curve ?? "Ed25519") === "Ed25519")
+  ) {
+    digest = crypto.createHash("sha512").update(accessToken).digest();
+  } else if (algorithm === "EdDSA" && curve === "Ed448") {
+    digest = crypto
+      .createHash("shake256", { outputLength: 114 })
+      .update(accessToken)
+      .digest();
+  } else {
+    digest = crypto.createHash("sha256").update(accessToken).digest();
+  }
 
   return base64Url(digest.subarray(0, digest.length / 2));
 }
 
-export function publicKeyToJwk(key: IdpKeyPair): JSONObject {
+export function publicKeyToJwk(
+  key: IdpKeyPair,
+  options?: { omitAlg?: boolean | undefined },
+): JSONObject {
   const jwk: JSONObject = crypto
     .createPublicKey(key.publicKey)
     .export({ format: "jwk" }) as unknown as JSONObject;
 
-  return { ...jwk, kid: key.kid, use: "sig", alg: "RS256" };
+  const result: JSONObject = {
+    ...jwk,
+    kid: key.kid,
+    use: "sig",
+  };
+
+  if (!options?.omitAlg) {
+    result["alg"] = key.algorithm;
+  }
+
+  return result;
 }
 
 export interface TokenRequest {
@@ -129,12 +322,31 @@ export interface IdpOptions {
   clientId: string;
   // Overrides the `issuer` advertised by discovery (default: the live origin).
   issuerOverride?: string | undefined;
+  // Asymmetric algorithm for the ID token & default JWKS key (default: "RS256").
+  signingAlgorithm?: IdpSigningAlgorithm | undefined;
+  // EdDSA curve when signingAlgorithm is "EdDSA" (default: "Ed25519").
+  edDsaCurve?: IdpEdDsaCurve | undefined;
   // Signing key for the ID token (default: the key the JWKS publishes).
   signingKeyOverride?: IdpKeyPair | undefined;
+  // Additional public keys published in /jwks alongside the primary signing key.
+  additionalJwksKeys?: Array<IdpKeyPair> | undefined;
+  // Omit the optional `alg` property on JWKs published by /jwks.
+  omitJwkAlg?: boolean | undefined;
+  /*
+   * Discovery `id_token_signing_alg_values_supported`:
+   *  - undefined -> `[signingAlgorithm ?? "RS256"]`
+   *  - null      -> omit the field from discovery altogether
+   *  - value     -> send verbatim (arrays, empty arrays, or malformed values)
+   */
+  supportedIdTokenSigningAlgorithms?: unknown;
+  // Optional overrides for `token_endpoint_auth_methods_supported`.
+  tokenEndpointAuthMethodsSupported?: Array<string> | undefined;
   // Merged over the default ID token claims; an explicit undefined drops one.
   idTokenClaims?: JSONObject | undefined;
   // Replaces the ID token entirely (for structurally broken tokens).
   rawIdToken?: string | undefined;
+  // Builds a custom raw ID token with access to the live claims (e.g. live iss).
+  buildRawIdToken?: ((claims: JSONObject) => string) | undefined;
   userInfo?: JSONObject | undefined;
   // 500 from /userinfo, to prove the fallback is non-fatal.
   failUserInfo?: boolean | undefined;
@@ -227,7 +439,16 @@ const DEFAULT_SUBJECT: string = "00u1a2b3c4D5E6F7g8h9";
  * --detectOpenHandles and a leaked listener fails the run.
  */
 export async function startTestIdp(options: IdpOptions): Promise<TestIdp> {
-  const jwksKey: IdpKeyPair = getSharedJwksKey();
+  const signingAlgorithm: IdpSigningAlgorithm =
+    options.signingAlgorithm ?? "RS256";
+  const jwksKey: IdpKeyPair = getSharedJwksKey(
+    signingAlgorithm,
+    options.edDsaCurve,
+  );
+  const publishedKeys: Array<IdpKeyPair> = [
+    jwksKey,
+    ...(options.additionalJwksKeys ?? []),
+  ];
   const tokenRequests: Array<TokenRequest> = [];
   const authorizationRequests: Array<AuthorizationRequest> = [];
   const issuedCodes: Map<string, IssuedCode> = new Map<string, IssuedCode>();
@@ -296,9 +517,16 @@ export async function startTestIdp(options: IdpOptions): Promise<TestIdp> {
       }
     }
 
+    if (options.buildRawIdToken) {
+      return options.buildRawIdToken(claims);
+    }
+
+    const activeKey: IdpKeyPair = options.signingKeyOverride ?? jwksKey;
+
     return signIdToken({
       claims,
-      key: options.signingKeyOverride ?? jwksKey,
+      key: activeKey,
+      algorithm: activeKey.algorithm,
     });
   };
 
@@ -314,7 +542,6 @@ export async function startTestIdp(options: IdpOptions): Promise<TestIdp> {
           jwks_uri: `${issuerUrl}/jwks`,
           response_types_supported: ["code", "id_token", "code id_token"],
           subject_types_supported: ["public"],
-          id_token_signing_alg_values_supported: ["RS256"],
           scopes_supported: ["openid", "email", "profile"],
           claims_supported: [
             "sub",
@@ -325,13 +552,23 @@ export async function startTestIdp(options: IdpOptions): Promise<TestIdp> {
             "email",
             "name",
           ],
-          token_endpoint_auth_methods_supported: [
-            "client_secret_basic",
-            "client_secret_post",
-          ],
+          token_endpoint_auth_methods_supported:
+            options.tokenEndpointAuthMethodsSupported ?? [
+              "client_secret_basic",
+              "client_secret_post",
+            ],
           code_challenge_methods_supported: ["S256"],
           grant_types_supported: ["authorization_code", "refresh_token"],
         };
+
+        if (options.supportedIdTokenSigningAlgorithms === undefined) {
+          discovery["id_token_signing_alg_values_supported"] = [
+            signingAlgorithm,
+          ];
+        } else if (options.supportedIdTokenSigningAlgorithms !== null) {
+          discovery["id_token_signing_alg_values_supported"] =
+            options.supportedIdTokenSigningAlgorithms as JSONObject["x"];
+        }
 
         if (!options.omitUserInfoEndpoint) {
           discovery["userinfo_endpoint"] = `${issuerUrl}/userinfo`;
@@ -346,7 +583,9 @@ export async function startTestIdp(options: IdpOptions): Promise<TestIdp> {
 
       if (pathname === "/jwks") {
         return sendJson(res, 200, {
-          keys: [publicKeyToJwk(jwksKey)],
+          keys: publishedKeys.map((key: IdpKeyPair): JSONObject => {
+            return publicKeyToJwk(key, { omitAlg: options.omitJwkAlg });
+          }),
         });
       }
 
