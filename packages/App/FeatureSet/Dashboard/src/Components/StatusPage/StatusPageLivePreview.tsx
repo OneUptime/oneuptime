@@ -14,6 +14,9 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import StatusPageTheme from "Common/Types/StatusPage/StatusPageTheme";
+import StatusPageVisualTheme, {
+  parseStatusPageVisualTheme,
+} from "Common/Types/StatusPage/StatusPageVisualTheme";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -167,6 +170,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
               copyrightText: true,
               defaultBarColor: true,
               theme: true,
+              visualTheme: true,
               headerHTML: true,
               footerHTML: true,
               customCSS: true,
@@ -241,6 +245,12 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
 
   const statusPage: StatusPage | null = data?.statusPage || null;
   const isDark: boolean = previewMode === "dark";
+  const visualTheme: StatusPageVisualTheme = parseStatusPageVisualTheme(
+    statusPage?.visualTheme,
+  );
+  const isBold: boolean = visualTheme === StatusPageVisualTheme.Bold;
+  const isMinimal: boolean = visualTheme === StatusPageVisualTheme.Minimal;
+  const isCompact: boolean = visualTheme === StatusPageVisualTheme.Compact;
 
   const logoUrl: string | null = useFilePreviewUrl(statusPage?.logoFile);
   const darkLogoUrl: string | null = useFilePreviewUrl(
@@ -405,13 +415,18 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
         <div
           data-testid={STATUS_PAGE_LIVE_PREVIEW_CANVAS_TEST_ID}
           data-preview-theme={previewMode}
+          data-preview-style={visualTheme.toLowerCase()}
           onClickCapture={blockPreviewInteraction}
           onSubmitCapture={blockPreviewInteraction}
           className={`${PREVIEW_SCOPE_CLASS} ${
             isDark
-              ? `${PREVIEW_DARK_CLASS} bg-slate-950 text-slate-100`
-              : "bg-gray-50 text-gray-900"
-          } min-h-[26rem] select-none p-5 text-sm transition-colors`}
+              ? `${PREVIEW_DARK_CLASS} ${
+                  isMinimal ? "bg-zinc-950" : "bg-slate-950"
+                } text-slate-100`
+              : `${isMinimal ? "bg-white" : "bg-gray-50"} text-gray-900`
+          } min-h-[26rem] select-none ${
+            isCompact ? "p-3.5" : "p-5"
+          } text-sm transition-colors`}
         >
           {scopedCss ? (
             <style data-testid={STATUS_PAGE_LIVE_PREVIEW_STYLE_TEST_ID}>
@@ -508,19 +523,56 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
           )}
 
           {/* Sample overall status banner */}
-          <div className="mb-4 flex items-center justify-between rounded-lg bg-emerald-600 px-3.5 py-2.5 text-white shadow-sm">
+          <div
+            className={`${isCompact ? "mb-2.5 px-3 py-2" : "mb-4 px-3.5 py-2.5"} flex items-center justify-between ${
+              isBold
+                ? "rounded-xl bg-emerald-600 text-white shadow-sm"
+                : isMinimal
+                  ? `border-b px-0 ${
+                      isDark
+                        ? "border-zinc-800 text-slate-100"
+                        : "border-gray-200 text-gray-900"
+                    }`
+                  : `rounded-xl border ${
+                      isDark
+                        ? "border-emerald-800/60 bg-emerald-950/40 text-slate-100"
+                        : "border-emerald-200 bg-emerald-50/70 text-gray-900"
+                    }`
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <Icon icon={IconProp.CheckCircle} className="h-4 w-4 flex-none" />
+              <Icon
+                icon={IconProp.CheckCircle}
+                className={`h-4 w-4 flex-none ${
+                  isBold ? "text-white" : "text-emerald-600"
+                }`}
+              />
               <span className="text-xs font-semibold">
                 {translator.translateText("All Systems Operational")}
               </span>
             </div>
-            <span className="text-xs text-emerald-100">99.98%</span>
+            <span
+              className={`text-xs font-medium tabular-nums ${
+                isBold
+                  ? "text-emerald-100"
+                  : isDark
+                    ? "text-slate-300"
+                    : "text-gray-600"
+              }`}
+            >
+              99.98%
+            </span>
           </div>
 
           {/* Sample resource cards with default bar color */}
           <div
-            className={`divide-y rounded-lg border ${
+            className={`divide-y border ${
+              isMinimal
+                ? "rounded-md"
+                : isBold
+                  ? "rounded-xl shadow-sm"
+                  : "rounded-lg"
+            } ${
               isDark
                 ? "divide-slate-800 border-slate-800 bg-slate-900"
                 : "divide-gray-100 border-gray-200 bg-white"
@@ -531,8 +583,13 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
               translator.translateText(translationKey("Web Application")) || "",
             ].map((sampleName: string, index: number) => {
               return (
-                <div key={index} className="px-3.5 py-3">
-                  <div className="mb-2 flex items-center justify-between gap-2">
+                <div
+                  key={index}
+                  className={isCompact ? "px-3 py-2" : "px-3.5 py-3"}
+                >
+                  <div
+                    className={`${isCompact ? "mb-1.5" : "mb-2"} flex items-center justify-between gap-2`}
+                  >
                     <span className="text-xs font-medium">{sampleName}</span>
                     <span className="text-xs font-medium text-emerald-600">
                       {translator.translateText("Operational")}
@@ -547,7 +604,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
                       return (
                         <span
                           key={barIndex}
-                          className="h-4 flex-1 rounded-sm"
+                          className={`${isCompact ? "h-3" : "h-4"} flex-1 rounded-sm`}
                           style={{ backgroundColor: barColorHex }}
                         />
                       );

@@ -7206,7 +7206,7 @@
   "Body format": "Formato del corpo",
   "Body of the email": "Corpo dell'email",
   "Boiler room temperature sensor": "Boiler room temperature sensor",
-  "Bold": "Grassetto",
+  "Bold": "Deciso",
   "Bolivia": "Bolivia",
   "Bonaire, Sint Eustatius and Saba": "Bonaire, Sint Eustatius and Saba",
   "Boolean": "Booleano",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} pool",
   "{{count}} replication partner": "{{count}} partner di replica",
   "{{count}} replication partners": "{{count}} partner di replica",
-  "{{count}} replication partners_one": "{{count}} partner di replica"
+  "{{count}} replication partners_one": "{{count}} partner di replica",
+  "Page Style": "Stile pagina",
+  "Choose a curated layout and visual theme for your status page.": "Scegli un layout e un tema visivo curati per la tua pagina di stato.",
+  "Status page visual theme": "Tema visivo della pagina di stato",
+  "Modern": "Moderno",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "Intestazione definita, hero di stato delicato con alone e schede bordate.",
+  "Full-color semantic status hero banner with prominent cover framing.": "Banner hero di stato semantico a colore pieno con copertina in evidenza.",
+  "Minimal": "Minimale",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Sfondo monocromatico pulito, bordi sottili e hero editoriale.",
+  "Compact": "Compatto",
+  "High-density layout with tighter spacing so more services fit above the fold.": "Layout ad alta densità con spaziature ridotte per mostrare più servizi."
 }

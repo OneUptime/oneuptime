@@ -8,6 +8,7 @@ import {
 import SearchEngineIndexingCard from "../../../Components/StatusPage/SearchEngineIndexingCard";
 import StatusPageLivePreview from "../../../Components/StatusPage/StatusPageLivePreview";
 import StatusPageThemeCard from "../../../Components/StatusPage/StatusPageThemeCard";
+import StatusPageVisualThemeCard from "../../../Components/StatusPage/StatusPageVisualThemeCard";
 import {
   STATUS_PAGE_APPEARANCE_TAB_NAMES,
   STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM,
@@ -368,6 +369,11 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
       <StatusPageThemeCard
         statusPageId={modelId}
         onThemeSaved={bumpPreviewRefresh}
+      />
+
+      <StatusPageVisualThemeCard
+        statusPageId={modelId}
+        onVisualThemeSaved={bumpPreviewRefresh}
       />
 
       <ModelTable<StatusPageHeaderLink>

@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} pool",
   "{{count}} replication partner": "{{count}} replication partner",
   "{{count}} replication partners": "{{count}} replication partners",
-  "{{count}} replication partners_one": "{{count}} replication partner"
+  "{{count}} replication partners_one": "{{count}} replication partner",
+  "Page Style": "Page Style",
+  "Choose a curated layout and visual theme for your status page.": "Choose a curated layout and visual theme for your status page.",
+  "Status page visual theme": "Status page visual theme",
+  "Modern": "Modern",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "Elevated header, soft-tinted status hero with live halo, and bordered cards.",
+  "Full-color semantic status hero banner with prominent cover framing.": "Full-color semantic status hero banner with prominent cover framing.",
+  "Minimal": "Minimal",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.",
+  "Compact": "Compact",
+  "High-density layout with tighter spacing so more services fit above the fold.": "High-density layout with tighter spacing so more services fit above the fold."
 }

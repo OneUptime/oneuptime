@@ -7206,7 +7206,7 @@
   "Body format": "صيغة النص",
   "Body of the email": "نص البريد الإلكتروني",
   "Boiler room temperature sensor": "مستشعر حرارة غرفة الغلايات",
-  "Bold": "غامق",
+  "Bold": "جريء",
   "Bolivia": "بوليفيا",
   "Bonaire, Sint Eustatius and Saba": "بونير وسينت أوستاتيوس وسابا",
   "Boolean": "منطقي",
@@ -70624,5 +70624,15 @@
   "{{count}} pool": "{{count}} تجمّع",
   "{{count}} replication partner": "{{count}} شريك نسخ متماثل",
   "{{count}} replication partners": "{{count}} من شركاء النسخ المتماثل",
-  "{{count}} replication partners_one": "{{count}} شريك نسخ متماثل"
+  "{{count}} replication partners_one": "{{count}} شريك نسخ متماثل",
+  "Page Style": "نمط الصفحة",
+  "Choose a curated layout and visual theme for your status page.": "اختر تخطيطًا ومظهرًا بصريًا منسقًا لصفحة الحالة الخاصة بك.",
+  "Status page visual theme": "المظهر البصري لصفحة الحالة",
+  "Modern": "حديث",
+  "Elevated header, soft-tinted status hero with live halo, and bordered cards.": "رأس بارز ولافتة حالة بلون ناعم مع هالة حية وبطاقات بإطار.",
+  "Full-color semantic status hero banner with prominent cover framing.": "لافتة حالة ملونة بالكامل مع إطار غلاف بارز.",
+  "Minimal": "بسيط",
+  "Pure flat monochrome canvas, crisp hairline borders, and editorial hero.": "خلفية أحادية اللون مسطحة وحدود دقيقة ورأس تحريري.",
+  "Compact": "مضغوط",
+  "High-density layout with tighter spacing so more services fit above the fold.": "تخطيط عالي الكثافة بمسافات أضيق لعرض المزيد من الخدمات فورًا."
 }
