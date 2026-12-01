@@ -82,7 +82,7 @@ Todo incidente novo começa no seu estado de criação e espera ali até ser con
 
 :::steps
 1. Abra **Incidentes → Configurações → Estado do incidente** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Abaixo da lista de estados, ative **Start incidents declared by hand acknowledged**. Ele é salvo assim que você o altera.
+2. Abaixo da lista de estados, ative **Iniciar incidentes declarados manualmente como reconhecidos**. Ele é salvo assim que você o altera.
 :::
 
 Ele fica desativado em todos os projetos até você ativá-lo, então atualizar o OneUptime nunca muda quem é acionado. Só Proprietários do projeto e Administradores do projeto podem alterá-lo; para todos os outros, o interruptor fica bloqueado e diz qual permissão é necessária.

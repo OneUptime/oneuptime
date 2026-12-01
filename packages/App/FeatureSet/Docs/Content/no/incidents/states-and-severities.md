@@ -82,7 +82,7 @@ Hver ny hendelse starter i opprettelsestilstanden din og venter der på å bli b
 
 :::steps
 1. Åpne **Hendelser → Innstillinger → Hendelsesstatus** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Slå på **Start incidents declared by hand acknowledged** under listen over tilstander. Den lagres så snart du slår den om.
+2. Slå på **Start manuelt erklærte hendelser som bekreftet** under listen over tilstander. Den lagres så snart du slår den om.
 :::
 
 Den er slått av i alle prosjekter til du slår den på, så en oppgradering endrer aldri hvem som blir tilkalt. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever.

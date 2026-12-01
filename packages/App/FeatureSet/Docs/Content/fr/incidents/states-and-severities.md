@@ -82,7 +82,7 @@ Tout nouvel incident démarre dans votre état de création et y attend d'être 
 
 :::steps
 1. Ouvrez **Incidents → Paramètres → État de l'incident** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Sous la liste des états, activez **Start incidents declared by hand acknowledged**. L'interrupteur s'enregistre dès que vous le basculez.
+2. Sous la liste des états, activez **Démarrer les incidents déclarés manuellement à l'état acquitté**. L'interrupteur s'enregistre dès que vous le basculez.
 :::
 
 Il est désactivé dans chaque projet tant que vous ne l'activez pas, si bien qu'une mise à niveau ne change jamais qui est alerté. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer ; pour tous les autres, l'interrupteur est verrouillé et indique la permission nécessaire.

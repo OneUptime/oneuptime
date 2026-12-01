@@ -82,7 +82,7 @@ Todo incidente nuevo empieza en tu estado de creación y espera ahí a que algui
 
 :::steps
 1. Abre **Incidentes → Ajustes → Estado del incidente** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Bajo la lista de estados, activa **Start incidents declared by hand acknowledged**. El interruptor se guarda en cuanto lo cambias.
+2. Bajo la lista de estados, activa **Iniciar como reconocidos los incidentes declarados manualmente**. El interruptor se guarda en cuanto lo cambias.
 :::
 
 Está desactivado en todos los proyectos hasta que lo actives, así que una actualización nunca cambia a quién se avisa. Solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo; para todos los demás, el interruptor está bloqueado y dice qué permiso necesita.
