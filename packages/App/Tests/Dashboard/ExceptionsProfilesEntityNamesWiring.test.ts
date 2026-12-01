@@ -442,7 +442,7 @@ describe("profile page summary card names its source", () => {
   test("REGRESSION: the card prints the name, keeping the id only as a fallback and tooltip", () => {
     expect(PROFILE_VIEW).not.toContain("{p.primaryEntityId.toString()}");
     expect(PROFILE_VIEW).toContain(
-      "{source.isResolved ? source.primary : entityId}",
+      '{source.isResolved ? ( entityRoute ? ( <Link to={entityRoute} className="text-indigo-600 hover:text-indigo-800 hover:underline" dataTestId="profile-entity-link" > {source.primary} </Link> ) : ( source.primary ) ) : ( entityId )}',
     );
     // Its kind, a key, in the reader's words (#10921).
     expect(PROFILE_VIEW).toContain(
