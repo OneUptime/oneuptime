@@ -859,6 +859,10 @@ describe("a runbook's name and description in the runbook picker", () => {
         within(runBoxOf(ARABIC_NAME)).getByRole("button", { name: "Run" }),
       );
 
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Run Runbook" }),
+      );
+
       await waitFor(() => {
         expect(onStarted).toHaveBeenCalledTimes(1);
       });

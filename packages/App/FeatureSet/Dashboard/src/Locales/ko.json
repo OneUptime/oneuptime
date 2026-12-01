@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "포스트모템, 조치 항목 또는 상태 페이지 게시 여부를 검토하세요.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "이 인시던트가 해결되었습니다. 자동 포스트모템 초안이 통화 기록을 기다리고 있으며, 지금 바로 포스트모템을 열 수도 있습니다.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "이 인시던트가 해결되었습니다. 세부 내용이 생생할 때 발생한 일, 근본 원인 및 후속 조치 항목을 기록하세요.",
-  "Write a postmortem": "포스트모템 작성"
+  "Write a postmortem": "포스트모템 작성",
+  "Review Runbook Steps": "런북 단계 검토",
+  "Review the steps this runbook will run before starting it.": "시작하기 전에 이 런북이 실행할 단계를 검토하세요.",
+  "Runbook started": "런북이 시작되었습니다",
+  "This runbook has no steps listed yet.": "이 런북에는 아직 등록된 단계가 없습니다.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "이 런북에는 인프라에서 명령이나 스크립트를 실행하는 단계가 포함되어 있습니다."
 }

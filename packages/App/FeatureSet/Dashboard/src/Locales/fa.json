@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "گزارش پس از حادثه، موارد پیگیری یا انتشار در صفحه وضعیت را بررسی کنید.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "این حادثه برطرف شده است. پیش‌نویس خودکار گزارش پس از حادثه منتظر رونوشت تماس است، یا می‌توانید همین حالا گزارش پس از حادثه را باز کنید.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "این حادثه برطرف شده است. تا زمانی که جزئیات در ذهن شما تازه است، آنچه رخ داده، علت ریشه‌ای و موارد پیگیری را ثبت کنید.",
-  "Write a postmortem": "نوشتن گزارش پس از حادثه"
+  "Write a postmortem": "نوشتن گزارش پس از حادثه",
+  "Review Runbook Steps": "بررسی مراحل رانبوک",
+  "Review the steps this runbook will run before starting it.": "پیش از شروع، مراحلی را که این رانبوک اجرا می‌کند بررسی کنید.",
+  "Runbook started": "رانبوک شروع شد",
+  "This runbook has no steps listed yet.": "هنوز هیچ مرحله‌ای برای این رانبوک ثبت نشده است.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "این رانبوک شامل مراحلی است که دستورات یا اسکریپت‌هایی را روی زیرساخت شما اجرا می‌کنند."
 }

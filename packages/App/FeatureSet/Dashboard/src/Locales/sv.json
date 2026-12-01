@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "Granska postmortem, åtgärdspunkter eller publicering på statussidan.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "Denna incident är löst. Ett automatiskt utkast till postmortem väntar på samtalstranskriptet, eller så kan du öppna postmortem nu.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "Denna incident är löst. Dokumentera vad som hände, grundorsaken och uppföljningsåtgärder medan detaljerna är färska.",
-  "Write a postmortem": "Skriv en postmortem"
+  "Write a postmortem": "Skriv en postmortem",
+  "Review Runbook Steps": "Granska runbook-steg",
+  "Review the steps this runbook will run before starting it.": "Granska de steg som den här runbooken kommer att köra innan du startar den.",
+  "Runbook started": "Runbook startad",
+  "This runbook has no steps listed yet.": "Den här runbooken har inga steg listade ännu.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "Den här runbooken innehåller steg som kör kommandon eller skript på din infrastruktur."
 }

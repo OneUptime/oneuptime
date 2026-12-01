@@ -70714,5 +70714,10 @@
   "Review the postmortem, action items, or status page publication.": "Review the postmortem, action items, or status page publication.",
   "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.": "This incident is resolved. An automatic postmortem draft is waiting for the call transcript, or you can open the postmortem now.",
   "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.": "This incident is resolved. Capture what happened, root cause, and follow-up action items while details are fresh.",
-  "Write a postmortem": "Write a postmortem"
+  "Write a postmortem": "Write a postmortem",
+  "Review Runbook Steps": "Review Runbook Steps",
+  "Review the steps this runbook will run before starting it.": "Review the steps this runbook will run before starting it.",
+  "Runbook started": "Runbook started",
+  "This runbook has no steps listed yet.": "This runbook has no steps listed yet.",
+  "This runbook includes steps that run commands or scripts on your infrastructure.": "This runbook includes steps that run commands or scripts on your infrastructure."
 }
