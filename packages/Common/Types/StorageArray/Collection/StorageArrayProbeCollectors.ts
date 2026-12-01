@@ -1,5 +1,6 @@
 import { StorageArrayProbeCollector } from "./StorageArrayProbeCollector";
 import POWERMAX_PROBE_COLLECTOR from "../Platforms/Dell/PowerMax/PowerMaxProbeCollector";
+import HPE_WSAPI_PROBE_COLLECTOR from "../Platforms/HPE/Wsapi/HpeWsapiProbeCollector";
 
 /*
  * EVERY STORAGE PLATFORM A PROBE COLLECTS (#11004), one line each. A
@@ -12,6 +13,7 @@ import POWERMAX_PROBE_COLLECTOR from "../Platforms/Dell/PowerMax/PowerMaxProbeCo
  */
 const BUILT_IN_PROBE_COLLECTORS: ReadonlyArray<StorageArrayProbeCollector> = [
   POWERMAX_PROBE_COLLECTOR,
+  HPE_WSAPI_PROBE_COLLECTOR,
 ];
 
 export default class StorageArrayProbeCollectors {

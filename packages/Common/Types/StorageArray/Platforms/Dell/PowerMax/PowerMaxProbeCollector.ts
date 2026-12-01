@@ -52,6 +52,27 @@ const POWERMAX_PROBE_COLLECTOR: StorageArrayProbeCollector = {
     intervalDescription: translationKey(
       "Every 5 or 10 minutes. Unisphere computes performance every 5 minutes; read a busy Unisphere every 10 to go easier on it.",
     ),
+    stepTitle: translationKey("Unisphere"),
+    descriptionPlaceholder: translationKey(
+      "Unisphere for PowerMax of the primary datacenter",
+    ),
+    versionLabel: translationKey("Unisphere version"),
+    collectingTitle: translationKey(
+      "The probe is reading every array behind this Unisphere.",
+    ),
+    testRunningTitle: translationKey("The probe is connecting to Unisphere…"),
+    connectionCardDescription: translationKey(
+      "How the probe reaches Unisphere and logs in. The password is never shown.",
+    ),
+    savedTestDescription: translationKey(
+      "The probe logs in to Unisphere with the saved settings and password, reads what the account can see on each array, and leaves.",
+    ),
+    arraysCardDescription: translationKey(
+      "Every array this Unisphere manages, as the last collection found it. Each local array appears in Storage Arrays under its Symmetrix ID.",
+    ),
+    noConnectionDescription: translationKey(
+      "No connection lists this array any more, so nothing reads it. Connect the Unisphere that manages it, or check the one that did.",
+    ),
   },
 };
 
