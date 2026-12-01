@@ -8,8 +8,8 @@ import {
   readExternalMcpServerTools,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerTool";
 import {
-  ExternalMcpToolMarkRefusal,
-  ExternalMcpToolMarkRefusalKind,
+  ExternalMcpToolMarkCaution,
+  ExternalMcpToolMarkCautionKind,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
@@ -258,6 +258,8 @@ export const EXTERNAL_MCP_TOOL_MARK_COPY: {
   serverMarksChange: string;
   refusedSentence: string;
   dialogTitle: string;
+  dialogCautionTitle: string;
+  dialogCautionConfirm: string;
   dialogWhatItSays: string;
   dialogNoDescription: string;
   dialogArguments: string;
@@ -297,6 +299,12 @@ export const EXTERNAL_MCP_TOOL_MARK_COPY: {
     "You do not have permission to mark tools read-only.",
   ),
   dialogTitle: translationKey("Mark {{tool}} as read-only?"),
+  dialogCautionTitle: translationKey(
+    "This tool looks like it may change things",
+  ),
+  dialogCautionConfirm: translationKey(
+    "I have checked this tool and know it only reads.",
+  ),
   dialogWhatItSays: translationKey("What the server says it does"),
   dialogNoDescription: translationKey("The server gives no description."),
   dialogArguments: translationKey("Its arguments: {{arguments}}"),
@@ -326,51 +334,51 @@ export const EXTERNAL_MCP_TOOL_MARK_HINT: PluralTemplate = {
     "The server doesn't say whether {{count}} tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
 };
 
-// Why OneUptime never lets a tool be marked, under it, for whoever may mark.
-export const EXTERNAL_MCP_TOOL_MARK_REFUSALS: {
+// Why OneUptime warns a Project Admin before marking a tool read-only.
+export const EXTERNAL_MCP_TOOL_MARK_CAUTIONS: {
   nameSaysItChanges: string;
   runsWhatItIsGiven: string;
   argumentCanChange: string;
   argumentValueCanChange: string;
 } = {
   nameSaysItChanges: translationKey(
-    "Can't be marked read-only: “{{word}}” in its name says it changes things.",
+    "“{{word}}” in its name suggests it may change things.",
   ),
   runsWhatItIsGiven: translationKey(
-    "Can't be marked read-only: it runs whatever its {{word}} argument says.",
+    "It runs whatever its {{word}} argument says.",
   ),
   argumentCanChange: translationKey(
-    "Can't be marked read-only: its {{word}} argument can make it change things.",
+    "Its {{word}} argument can make it change things.",
   ),
   argumentValueCanChange: translationKey(
-    "Can't be marked read-only: its {{argument}} argument can ask it to “{{word}}”.",
+    "Its {{argument}} argument can ask it to “{{word}}”.",
   ),
 };
 
-// The sentence that says why a tool can never be marked, and its values.
-export function getExternalMcpToolMarkRefusalSentence(
-  refusal: ExternalMcpToolMarkRefusal,
+// The sentence that says why OneUptime warns about marking a tool, and its values.
+export function getExternalMcpToolMarkCautionSentence(
+  caution: ExternalMcpToolMarkCaution,
 ): { template: string; values: Record<string, string> } {
-  switch (refusal.kind) {
-    case ExternalMcpToolMarkRefusalKind.NameSaysItChanges:
+  switch (caution.kind) {
+    case ExternalMcpToolMarkCautionKind.NameSaysItChanges:
       return {
-        template: EXTERNAL_MCP_TOOL_MARK_REFUSALS.nameSaysItChanges,
-        values: { word: refusal.word },
+        template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.nameSaysItChanges,
+        values: { word: caution.word },
       };
-    case ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven:
+    case ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven:
       return {
-        template: EXTERNAL_MCP_TOOL_MARK_REFUSALS.runsWhatItIsGiven,
-        values: { word: refusal.word },
+        template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.runsWhatItIsGiven,
+        values: { word: caution.word },
       };
-    case ExternalMcpToolMarkRefusalKind.ArgumentCanChange:
-      return refusal.argument
+    case ExternalMcpToolMarkCautionKind.ArgumentCanChange:
+      return caution.argument
         ? {
-            template: EXTERNAL_MCP_TOOL_MARK_REFUSALS.argumentValueCanChange,
-            values: { word: refusal.word, argument: refusal.argument },
+            template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.argumentValueCanChange,
+            values: { word: caution.word, argument: caution.argument },
           }
         : {
-            template: EXTERNAL_MCP_TOOL_MARK_REFUSALS.argumentCanChange,
-            values: { word: refusal.word },
+            template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.argumentCanChange,
+            values: { word: caution.word },
           };
   }
 }

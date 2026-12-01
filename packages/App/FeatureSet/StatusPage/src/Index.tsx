@@ -2,6 +2,7 @@ import App from "./App";
 import { i18nReady } from "./Utils/i18n";
 import StatusPageThemeUtil from "./Utils/StatusPageTheme";
 import "Common/UI/Styles/Theme.css";
+import "./Styles/StatusPageNeutral.css";
 import Telemetry from "Common/UI/Utils/Telemetry/Telemetry";
 import ErrorBoundary from "Common/UI/Components/ErrorBoundary";
 import ToastRegion from "Common/UI/Components/Toast/ToastRegion";

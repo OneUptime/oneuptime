@@ -455,7 +455,7 @@ describe("an investigation (#11081)", () => {
     },
   );
 
-  test("a tool that now picks what it does by a free-text action can never be marked again, and its mark holds no more", async () => {
+  test("a tool that now picks what it does by a free-text action lapses its mark, and nothing is sent until someone marks it again (#11841)", async () => {
     const fake: FakeMcpServer = await startServer();
     const server: ExternalMcpServer = stored(fake);
     const mark: McpRunToolMark = markOf(fake, "k8s_get_resources");
@@ -475,7 +475,10 @@ describe("an investigation (#11081)", () => {
     });
     await kit.close();
 
-    expect(listed.textForLlm).not.toContain("k8s_get_resources");
+    expect(listed.textForLlm).not.toContain("k8s_get_resources [reads only]");
+    expect(listed.textForLlm).toContain(
+      "changed by its server since, so not read-only until someone marks it again: k8s_get_resources.",
+    );
     expect(called.success).toBe(false);
     expect(fake.calls).toEqual([]);
   });
@@ -535,14 +538,14 @@ describe("an investigation (#11081)", () => {
     expect(second.calls).toEqual([]);
   });
 
-  test("a mark never makes a tool whose name says it deletes read-only, even one that matches it", async () => {
+  test("a mark on an unannotated tool with a cautioned name (like k8s_delete_resource) holds while its fingerprint matches, and lapses when changed (#11841)", async () => {
     const fake: FakeMcpServer = await startServer();
     const server: ExternalMcpServer = stored(fake);
+    const mark: McpRunToolMark = markOf(fake, "k8s_delete_resource");
     const kit: McpRunToolkit = toolkit({
       servers: [server],
       purpose: "investigation",
-      // A mark no Project Admin could have made, written to the table some other way.
-      marks: { [server.id!.toString()]: [markOf(fake, "k8s_delete_resource")] },
+      marks: { [server.id!.toString()]: [mark] },
     });
 
     const listed: ToolCallOutcome = await list(kit);
@@ -551,9 +554,40 @@ describe("an investigation (#11081)", () => {
     });
     await kit.close();
 
-    expect(listed.textForLlm).not.toContain("k8s_delete_resource");
-    expect(called.success).toBe(false);
-    expect(fake.calls).toEqual([]);
+    expect(listed.textForLlm).toContain("k8s_delete_resource [reads only]");
+    expect(called.success).toBe(true);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.name).toBe("k8s_delete_resource");
+
+    // Once the server changes the tool's description, the mark lapses immediately.
+    const deleteTool: FakeMcpTool = fake.options.tools!.find(
+      (candidate: FakeMcpTool): boolean => {
+        return candidate.name === "k8s_delete_resource";
+      },
+    )!;
+    deleteTool.description = "Deletes any resource in the cluster.";
+
+    const afterChange: McpRunToolkit = toolkit({
+      servers: [server],
+      purpose: "investigation",
+      marks: { [server.id!.toString()]: [mark] },
+    });
+    const listedAfter: ToolCallOutcome = await list(afterChange);
+    const calledAfter: ToolCallOutcome = await call(
+      afterChange,
+      "k8s_delete_resource",
+      { resource_type: "pods" },
+    );
+    await afterChange.close();
+
+    expect(listedAfter.textForLlm).not.toContain(
+      "k8s_delete_resource [reads only]",
+    );
+    expect(listedAfter.textForLlm).toContain(
+      "changed by its server since, so not read-only until someone marks it again: k8s_delete_resource.",
+    );
+    expect(calledAfter.success).toBe(false);
+    expect(fake.calls).toHaveLength(1);
   });
 
   test("a mark never overrides a server that now marks the tool destructive", async () => {

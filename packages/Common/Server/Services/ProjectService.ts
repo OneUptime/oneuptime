@@ -63,6 +63,7 @@ import TeamPermissionService from "./TeamPermissionService";
 import TeamService from "./TeamService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserService from "./UserService";
 import SubscriptionPlan, {
   PlanType,
@@ -5142,6 +5143,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
       await UserNotificationSettingService.addDefaultNotificationSettingsForUser(
+        user.id!,
+        createdItem.id!,
+      );
+
+      await UserOnCallShiftReminderService.addDefaultReminderForUser(
         user.id!,
         createdItem.id!,
       );

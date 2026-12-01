@@ -8,6 +8,7 @@ import ICalendar, {
   ICalendarTransparency,
 } from "../Calendar/ICalendar";
 import OneUptimeDate from "../Date";
+import Dictionary from "../Dictionary";
 import ObjectID from "../ObjectID";
 import Timezone from "../Timezone";
 import CalendarFeedWindow, {
@@ -24,6 +25,7 @@ import ScheduleShiftUtil, {
   OnCallShift,
 } from "./ScheduleShiftUtil";
 import ShiftSeamUtil, { TimeSegment } from "./ShiftSeamUtil";
+import { getUserOverrideCoverQueryParams } from "./UserOverrideCoverRequest";
 
 /*
  * Pure mapper from materialized on-call shifts to an iCalendar document.
@@ -272,6 +274,34 @@ export default class OnCallCalendarFeedUtil {
     projectId: string,
   ): string {
     return `${OnCallCalendarFeedUtil.trimTrailingSlash(dashboardUrl)}/${projectId}/on-call-duty/user-overrides`;
+  }
+
+  /*
+   * Direct "Get Cover" link for an upcoming shift: opens User Overrides with
+   * Add User Override pre-filled with the shift's start and end times so the
+   * responder only has to pick who covers (#11840).
+   */
+  public static getCoverShiftUrl(data: {
+    dashboardUrl: string;
+    projectId: string;
+    startsAt: Date;
+    endsAt: Date;
+  }): string {
+    const baseUrl: string = OnCallCalendarFeedUtil.getUserOverridesUrl(
+      data.dashboardUrl,
+      data.projectId,
+    );
+    const params: Dictionary<string> = getUserOverrideCoverQueryParams({
+      startsAt: data.startsAt,
+      endsAt: data.endsAt,
+    });
+    const query: string = Object.entries(params)
+      .map(([key, value]: [string, string]): string => {
+        return `${key}=${value}`;
+      })
+      .join("&");
+
+    return `${baseUrl}?${query}`;
   }
 
   public static getTimeLogUrl(dashboardUrl: string, projectId: string): string {

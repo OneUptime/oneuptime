@@ -13,6 +13,7 @@ import TeamPermissionService from "../../../Server/Services/TeamPermissionServic
 import TeamService from "../../../Server/Services/TeamService";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
+import UserOnCallShiftReminderService from "../../../Server/Services/UserOnCallShiftReminderService";
 import UserService from "../../../Server/Services/UserService";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
@@ -279,6 +280,9 @@ beforeEach(() => {
   addRuleSpy = jest
     .spyOn(UserNotificationRuleService, "addDefaultNotificationRuleForUser")
     .mockResolvedValue(undefined as never);
+  jest
+    .spyOn(UserOnCallShiftReminderService, "addDefaultReminderForUser")
+    .mockResolvedValue(true);
 
   jest
     .spyOn(TeamMemberService, "refreshTokens")

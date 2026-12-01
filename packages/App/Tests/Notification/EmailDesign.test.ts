@@ -338,7 +338,7 @@ describe("email actions", () => {
     [
       EmailTemplateType.UserOnCallShiftReminder,
       "scheduleViewLink",
-      "View on Dashboard",
+      "View Schedule",
     ],
   ])(
     "%s retains its action destination and label",

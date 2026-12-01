@@ -2603,15 +2603,15 @@ describe("notification settings", () => {
     );
   });
 
-  it("sends shift reminders at the times picked on the Calendar Feed page", () => {
+  it("sends shift reminders at the lead times picked under Notification Settings or Calendar Feed", () => {
     expect(page).toContain(
-      '"Reminders ahead of a shift, at the lead times you pick on the Calendar Feed page."',
+      '"Reminders ahead of a shift, at the lead times you pick below."',
     );
     expect(
       sectionByTitle(userSettingsMenu(), "Profile & Calendar").items,
     ).toEqual(["Calendar Feed", "Custom Fields"]);
     expect(settings).toContain(
-      "**Before my on-call shift starts** sends reminders at the times you pick on **User Settings → Profile & Calendar → Calendar Feed**",
+      "**Before my on-call shift starts** sends reminders ahead of your shifts (1 day ahead by default), at the lead times you pick directly below it or on **User Settings → Profile & Calendar → Calendar Feed**",
     );
   });
 });

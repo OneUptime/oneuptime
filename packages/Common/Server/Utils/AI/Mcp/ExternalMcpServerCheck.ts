@@ -41,7 +41,7 @@ export default class ExternalMcpServerCheck {
    * every text held to its length. What a Project Admin's read-only mark
    * needs is worked out here, from the tool as the server sent it
    * (describeMcpToolForStatus): whether the server marks it as a change,
-   * its fingerprint, and why it can never be marked, if it cannot.
+   * its fingerprint, and any caution to show before marking.
    */
   public static toStoredTools(
     tools: Array<McpToolDescription>,
@@ -58,7 +58,7 @@ export default class ExternalMcpServerCheck {
           readsOnly: tool.readsOnly,
           serverMarksAsChange: status.serverMarksAsChange,
           fingerprint: status.fingerprint,
-          markRefusal: status.markRefusal,
+          markCaution: status.markCaution,
           argumentNames:
             properties &&
             typeof properties === "object" &&

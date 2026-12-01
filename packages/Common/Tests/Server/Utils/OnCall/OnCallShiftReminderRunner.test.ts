@@ -560,9 +560,7 @@ describe("OnCallShiftReminderRunner", () => {
       expect(message.text).toContain(
         `Your on-call shift on Payments for Payments Policy starts in 1 hour (${BERLIN_START_TEXT}).`,
       );
-      expect(message.subject).toBe(
-        "Reminder: your on-call shift on Payments starts in 1 hour",
-      );
+      expect(message.subject).toBe("On-call in 1 hour: Payments");
       expect(message.pushTitle).toBe("On-call shift reminder");
       expect(message.pushBody).toBe(
         `Your on-call shift on Payments starts in 1 hour (${BERLIN_START_TEXT}).`,
@@ -583,13 +581,38 @@ describe("OnCallShiftReminderRunner", () => {
         startsAt: BERLIN_START_TEXT,
         endsAt: "Fri 4 Sep 18:00 Europe/Berlin",
         timezone: "Europe/Berlin",
+        description: `Your on-call shift on Payments starts in 1 hour (${BERLIN_START_TEXT}).`,
         coveringFor: "",
         scheduleViewLink: `${HARNESS_DASHBOARD_URL}/${PROJECT.toString()}/on-call-duty/schedules/${SCHEDULE}`,
+        getCoverLink: `${HARNESS_DASHBOARD_URL}/${PROJECT.toString()}/on-call-duty/user-overrides?coverStartsAt=${encodeURIComponent(
+          SHIFT_START.toISOString(),
+        )}&coverEndsAt=${encodeURIComponent(SHIFT_END.toISOString())}`,
       });
       expect(message.text).not.toContain("covering for");
     });
 
-    test("buildReminderMessage: a covering shift names who is being covered", () => {
+    test("buildReminderMessage: 24-hour default reminder uses 'On-call in 1 day' subject and pre-filled cover link", () => {
+      const message: ShiftReminderMessage =
+        OnCallShiftReminderRunner.buildReminderMessage({
+          shift: aliceShift(),
+          lead: 24 * 60,
+          now: minutes(SHIFT_START, -24 * 60),
+          timezone: "Europe/Berlin",
+          dashboardUrl: HARNESS_DASHBOARD_URL,
+        });
+
+      expect(message.subject).toBe("On-call in 1 day: Payments");
+      expect(message.vars["description"]).toBe(
+        `Your on-call shift on Payments starts in 1 day (${BERLIN_START_TEXT}).`,
+      );
+      expect(message.vars["getCoverLink"]).toContain(
+        `/on-call-duty/user-overrides?coverStartsAt=${encodeURIComponent(
+          SHIFT_START.toISOString(),
+        )}&coverEndsAt=${encodeURIComponent(SHIFT_END.toISOString())}`,
+      );
+    });
+
+    test("buildReminderMessage: a covering shift names who is being covered and omits getCoverLink", () => {
       const message: ShiftReminderMessage =
         OnCallShiftReminderRunner.buildReminderMessage({
           shift: bobCoveringForAlice(),
@@ -603,6 +626,7 @@ describe("OnCallShiftReminderRunner", () => {
         `starts in 1 hour (${NEW_YORK_START_TEXT}) (you are covering for Alice Andersson).`,
       );
       expect(message.vars["coveringFor"]).toBe("Alice Andersson");
+      expect(message.vars["getCoverLink"]).toBe("");
     });
 
     test("buildReminderMessage: a late tick says the true remaining time, not the lead", () => {
@@ -633,9 +657,7 @@ describe("OnCallShiftReminderRunner", () => {
       expect(message.text).toContain(
         `Heads up: your on-call shift on Payments for Payments Policy starts in 28 minutes (${NEW_YORK_START_TEXT}) (you are covering for Alice Andersson).`,
       );
-      expect(message.subject).toBe(
-        "Heads up: your on-call shift on Payments starts in 28 minutes",
-      );
+      expect(message.subject).toBe("Heads up: on-call in 28 minutes: Payments");
       expect(message.pushBody).toContain("starts in 28 minutes");
       expect(message.templateType).toBe(
         EmailTemplateType.UserOnCallShiftReminder,
@@ -644,6 +666,7 @@ describe("OnCallShiftReminderRunner", () => {
         NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS,
       );
       expect(message.vars["leadText"]).toBe("28 minutes");
+      expect(message.vars["getCoverLink"]).toBe("");
     });
 
     test("buildCatchUpMessage never claims the shift changed: a catch-up also goes to shifts that did not move", () => {
