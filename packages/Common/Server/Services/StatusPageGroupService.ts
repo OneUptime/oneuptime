@@ -11,6 +11,10 @@ import LIMIT_MAX from "../../Types/Database/LimitMax";
 import { MoveInListResult } from "../../Types/Database/MoveInList";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import {
+  getOfflineThresholdPercentProblem,
+  getStatusPageGroupStatusAggregationProblem,
+} from "../../Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupTreeUtil from "../../Utils/StatusPage/GroupTree";
 import Model from "../../Models/DatabaseModels/StatusPageGroup";
 
@@ -74,6 +78,8 @@ export class Service extends ProjectReferencesService<Model> {
         statusPageId: statusPageId,
       });
     }
+
+    this.assertStatusAggregationIsValid(createData);
 
     /*
      * A group created at a number keeps it, and moves no other group
@@ -277,11 +283,32 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  private assertStatusAggregationIsValid(data: Record<string, unknown>): void {
+    const aggregationProblem: string | null =
+      getStatusPageGroupStatusAggregationProblem(data["statusAggregation"]);
+
+    if (aggregationProblem) {
+      throw new BadDataException(aggregationProblem);
+    }
+
+    const thresholdProblem: string | null = getOfflineThresholdPercentProblem(
+      data["offlineThresholdPercent"],
+    );
+
+    if (thresholdProblem) {
+      throw new BadDataException(thresholdProblem);
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
+
+    this.assertStatusAggregationIsValid(
+      updateBy.data as unknown as Record<string, unknown>,
+    );
 
     /*
      * The new parent, under either of its names. Detaching a group (parent
