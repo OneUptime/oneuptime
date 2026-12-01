@@ -27,6 +27,7 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
+  OnCallTestPageKind,
   OnCallTestPagePreview,
   OnCallTestPageRecordKind,
   OnCallTestPageResult,
@@ -298,7 +299,7 @@ jest.mock("../../../UI/Utils/HelpAndSupport", () => {
 jest.mock("../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail", () => {
   const actual: Record<string, unknown> = jest.requireActual(
     "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail",
-  );
+  ) as Record<string, unknown>;
   return {
     ...actual,
     __esModule: true,
@@ -371,6 +372,7 @@ import UserSettingsGuidedOnboarding from "../../../../App/FeatureSet/Dashboard/s
 import Route from "../../../Types/API/Route";
 
 const samplePreview: OnCallTestPagePreview = {
+  kind: OnCallTestPageKind.Self,
   people: [
     {
       userId: USER_ID,
@@ -382,12 +384,14 @@ const samplePreview: OnCallTestPagePreview = {
           channel: OnCallPageChannel.Email,
           address: "alex@example.com",
           isVerified: true,
+          canAcknowledge: true,
           notifyAfterMinutes: 0,
         },
         {
           channel: OnCallPageChannel.SMS,
           address: "+15551234567",
           isVerified: true,
+          canAcknowledge: true,
           notifyAfterMinutes: 0,
         },
       ],
@@ -407,6 +411,10 @@ const samplePreview: OnCallTestPagePreview = {
 
 const acknowledgedResult: OnCallTestPageResult = {
   executionLogId: "test-exec-1",
+  kind: OnCallTestPageKind.Self,
+  recordKind: OnCallTestPageRecordKind.Incident,
+  severityName: "Critical",
+  walksEscalation: false,
   status: OnCallTestPageStatus.Acknowledged,
   statusMessage: "Acknowledged",
   startedAt: "2026-12-01T12:00:00.000Z",

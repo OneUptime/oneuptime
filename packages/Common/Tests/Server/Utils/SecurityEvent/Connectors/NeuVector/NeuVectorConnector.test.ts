@@ -11,6 +11,7 @@ import {
   ConnectorTransport,
   SecurityConnectorSettings,
 } from "../../../../../../Server/Utils/SecurityEvent/Connectors/Types";
+import { JSONObject } from "../../../../../../Types/JSON";
 import { SecurityConnectorCheck } from "../../../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import { PUSHED_ALERTS_NOTHING_TO_POLL } from "../../../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import SecurityEventConnectorProvider from "../../../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
@@ -22,8 +23,8 @@ import {
 } from "../../../../../../Types/SecurityEvent/NeuVector/NeuVectorConnectionSettings";
 
 function settings(
-  config: Record<string, unknown> = {},
-  secrets: Record<string, unknown> = {},
+  config: JSONObject = {},
+  secrets: JSONObject = {},
 ): SecurityConnectorSettings {
   return {
     provider: SecurityEventConnectorProvider.NeuVector,
@@ -43,7 +44,7 @@ describe("NeuVectorConnector", () => {
     }).not.toThrow();
 
     const checks: Array<SecurityConnectorCheck> =
-      await connector.testConnection(empty, {});
+      await connector.testConnection(empty, { requestTimeoutInMs: 5000 });
     expect(checks).toHaveLength(1);
     expect(checks[0]!.name).toBe(NEUVECTOR_CONTROLLER_CHECK_NAME);
     expect(checks[0]!.status).toBe("skip");
@@ -140,7 +141,7 @@ describe("NeuVectorConnector", () => {
           },
         };
       }
-      return { statusCode: 404, bodyText: "Not found" };
+      return { statusCode: 404, bodyText: "Not found", bodyJson: undefined };
     };
 
     const connector: NeuVectorConnector = new NeuVectorConnector(transport);
@@ -150,7 +151,7 @@ describe("NeuVectorConnector", () => {
           { [NEUVECTOR_CONTROLLER_URL_KEY]: "https://nv.example.com:10443" },
           { [NEUVECTOR_API_KEY_KEY]: "oneuptime:secret123" },
         ),
-        {},
+        { requestTimeoutInMs: 5000 },
       );
 
     expect(httpsChecks).toHaveLength(2);
@@ -165,7 +166,7 @@ describe("NeuVectorConnector", () => {
           { [NEUVECTOR_CONTROLLER_URL_KEY]: "http://nv.example.com:10443" },
           { [NEUVECTOR_API_KEY_KEY]: "oneuptime:secret123" },
         ),
-        {},
+        { requestTimeoutInMs: 5000 },
       );
 
     expect(httpChecks[0]!.status).toBe("warn");
@@ -178,8 +179,13 @@ describe("NeuVectorConnector", () => {
     await expect(
       connector.fetchEvents(
         settings(),
-        { start: new Date(0), end: new Date() },
-        {},
+        { startTime: new Date(0), endTime: new Date() },
+        {
+          maxRequests: 1,
+          maxEvents: 10,
+          requestTimeoutInMs: 5000,
+          sampleLimit: 5,
+        },
       ),
     ).rejects.toThrow(PUSHED_ALERTS_NOTHING_TO_POLL);
   });

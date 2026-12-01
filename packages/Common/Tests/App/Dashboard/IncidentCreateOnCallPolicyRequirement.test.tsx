@@ -268,7 +268,11 @@ async function answerItem(request: ItemRequest): Promise<unknown> {
 function openPage(): UserEvent {
   render(
     <MemoryRouter>
-      <IncidentCreate pageRoute={new Route("/incidents/create")} />
+      <IncidentCreate
+        pageRoute={new Route("/incidents/create")}
+        currentProject={null}
+        hasPaymentMethod={false}
+      />
     </MemoryRouter>,
   );
   return userEvent.setup({ delay: null });
