@@ -367,6 +367,9 @@ Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minn
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Högsta antal kontrollresultat som sonden samlar i en batchbegäran till OneUptime, från 1 till 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med resultat, från 0 till 10000. |
 | `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Högsta antal oskickade kontrollresultat i sondens minne när OneUptime är upptaget, från 1 till 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Högsta antal pollresultat för nätverksenheter som sonden samlar i en batchbegäran till OneUptime, från 1 till 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Längsta väntetid i millisekunder innan sonden skickar en partiell batch med pollresultat för nätverksenheter, från 0 till 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Högsta antal oskickade pollresultat för nätverksenheter i sondens minne när OneUptime är upptaget, från 1 till 20000. |
 
 ### Nätverks-discovery
 

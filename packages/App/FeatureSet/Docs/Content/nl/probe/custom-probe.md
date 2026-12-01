@@ -367,6 +367,9 @@ De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun ge
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximaal aantal controleresultaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch verstuurt, van 0 tot 10000. |
 | `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximaal aantal pollingresultaten van netwerkapparaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch resultaten van netwerkapparaten verstuurt, van 0 tot 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximaal aantal niet-verzonden pollingresultaten van netwerkapparaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 20000. |
 
 ### Netwerk-discovery
 

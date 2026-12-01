@@ -367,6 +367,9 @@ Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig l
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximale Anzahl an Prüfergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch sendet, von 0 bis 10000. |
 | `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximale Anzahl ungesendeter Prüfergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximale Anzahl an Netzwerkgeräte-Abfrageergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch von Netzwerkgeräte-Abfrageergebnissen sendet, von 0 bis 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximale Anzahl ungesendeter Netzwerkgeräte-Abfrageergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 20000. |
 
 ### Netzwerk-Discovery
 
