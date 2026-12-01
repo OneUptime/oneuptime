@@ -33,8 +33,7 @@ export const MEMBER_ONBOARDING_CONFIG_ROUTE: string =
   "/member-onboarding/config";
 export const MEMBER_ONBOARDING_COMPLETE_ROUTE: string =
   "/member-onboarding/complete";
-export const MEMBER_ONBOARDING_DEFER_ROUTE: string =
-  "/member-onboarding/defer";
+export const MEMBER_ONBOARDING_DEFER_ROUTE: string = "/member-onboarding/defer";
 
 // Who may change a project's member onboarding settings.
 export const MEMBER_ONBOARDING_EDIT_PERMISSIONS: ReadonlyArray<Permission> = [

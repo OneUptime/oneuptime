@@ -53,6 +53,11 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Connect Data Sources",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_MEMBER_ONBOARDING, [
+      "Project",
+      "Settings",
+      "Member Onboarding",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_IMPORT_FROM_TOOL, [
       "Project",
       "Settings",

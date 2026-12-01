@@ -238,7 +238,10 @@ export class MemberOnboardingServiceClass {
   ): Promise<void> {
     await ProjectService.getRepository().manager.query(
       `UPDATE "Project" SET "memberOnboardingConfig" = $1 WHERE "_id" = $2`,
-      [JSON.stringify(toMemberOnboardingConfigJSON(config)), projectId.toString()],
+      [
+        JSON.stringify(toMemberOnboardingConfigJSON(config)),
+        projectId.toString(),
+      ],
     );
   }
 }
