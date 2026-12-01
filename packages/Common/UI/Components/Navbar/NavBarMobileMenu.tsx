@@ -422,7 +422,7 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
                    */
                   <div
                     id={bodyId}
-                    className="ml-5 mt-1 space-y-1 border-l border-gray-100 pl-1"
+                    className="ml-5 mt-1 space-y-1 border-l border-gray-100 pl-1 ou-animate-panel-in"
                   >
                     {category.title !== hiddenTitle &&
                     categoryHasHubs(category.items) ? (

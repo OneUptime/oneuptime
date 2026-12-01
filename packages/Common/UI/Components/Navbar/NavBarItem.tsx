@@ -86,12 +86,12 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
     : "";
 
   let classNames: string =
-    "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors" +
+    "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors duration-150 ease-out" +
     focusClassName;
 
   if (props.variant === "underline") {
     const underlineBase: string =
-      "-mb-px border-b-2 py-3 px-3 inline-flex items-center whitespace-nowrap flex-shrink-0 text-sm transition-colors [@media(pointer:coarse)]:min-h-11 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset " +
+      "-mb-px border-b-2 py-3 px-3 inline-flex items-center whitespace-nowrap flex-shrink-0 text-sm transition-colors duration-150 ease-out [@media(pointer:coarse)]:min-h-11 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset " +
       (props.isNeutral
         ? "focus-visible:ring-gray-500"
         : "focus-visible:ring-indigo-500");
@@ -109,21 +109,21 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
   } else {
     if (isActive) {
       classNames = props.isNeutral
-        ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors" +
+        ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors duration-150 ease-out" +
           focusClassName
-        : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors";
+        : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors duration-150 ease-out";
     }
 
     if (props.isRenderedOnMobile) {
       classNames = props.isNeutral
-        ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors" +
+        ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out" +
           focusClassName
-        : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+        : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out";
       if (isActive) {
         classNames = props.isNeutral
-          ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors" +
+          ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors duration-150 ease-out" +
             focusClassName
-          : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors";
+          : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out";
       }
     }
   }
