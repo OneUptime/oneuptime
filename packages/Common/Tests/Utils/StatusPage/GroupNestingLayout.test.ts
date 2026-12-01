@@ -433,12 +433,14 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
   });
 
   describe("getContainerClassName", () => {
-    test("the top level is a card", () => {
+    test("the top level is a bordered card", () => {
       const className: string =
         StatusPageGroupNestingLayoutUtil.getContainerClassName({ depth: 0 });
 
       expect(className).toContain("bg-white");
       expect(className).toContain("rounded-xl");
+      expect(className).toContain("border");
+      expect(className).toContain("border-gray-200");
       expect(className).toContain("shadow");
     });
 
@@ -623,6 +625,17 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
           `w-[calc(100%+${(bleedPerSide * 2) / 16}rem)]`,
         );
       }
+    });
+    test("on narrow phones the header stacks cleanly so group titles stay readable, returning to one row from sm up", () => {
+      const header: string =
+        StatusPageGroupNestingLayoutUtil.getHeaderClassName({ depth: 0 });
+      const rollup: string =
+        StatusPageGroupNestingLayoutUtil.getRollupClassName();
+
+      expect(tokensOf(header)).toContain("flex-col");
+      expect(tokensOf(header)).toContain("sm:flex-row");
+      expect(tokensOf(rollup)).toContain("pl-[34px]");
+      expect(tokensOf(rollup)).toContain("sm:pl-0");
     });
   });
 
