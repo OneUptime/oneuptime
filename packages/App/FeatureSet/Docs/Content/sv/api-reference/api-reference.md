@@ -280,7 +280,7 @@ Poster som delade ett namn innan projektet krävde unika namn behåller det till
 
 #### Värden som en annan post redan har
 
-Även vissa värden som inte är ett namn hör till en post var: domänen för en statussida, en instrumentpanel eller ett formulär, en projektdomän, identifieraren för en värd eller ett Kubernetes-kluster, inloggnings-URL:en för en SSO-leverantör och behörigheten för en API-nyckel, bland andra. Ett skapande, eller en uppdatering som ändrar ett av dem, till ett värde som en annan post har avvisas med en `400` som säger det:
+Även vissa värden som inte är ett namn hör till en post var: domänen för en statussida, en instrumentpanel eller ett formulär, en projektdomän, identifieraren för en värd eller ett Kubernetes-kluster och behörigheten för en API-nyckel, bland andra. Ett skapande, eller en uppdatering som ändrar ett av dem, till ett värde som en annan post har avvisas med en `400` som säger det:
 
 ```text
 Status Page Domain with the same fullDomain already exists.
