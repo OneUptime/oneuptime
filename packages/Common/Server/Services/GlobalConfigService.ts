@@ -2155,12 +2155,13 @@ export class Service extends DatabaseService<Model> {
    */
   private assertUnverifiedAdminPhoneNotificationsOffered(
     data: CreateBy<Model>["data"] | UpdateBy<Model>["data"],
+    isBillingEnabled: boolean = IsBillingEnabled,
   ): void {
     const value: unknown = (
       data as { allowUnverifiedAdminPhoneNotifications?: unknown }
     ).allowUnverifiedAdminPhoneNotifications;
 
-    if (value === true && IsBillingEnabled) {
+    if (value === true && isBillingEnabled) {
       throw new BadDataException(ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE);
     }
   }
