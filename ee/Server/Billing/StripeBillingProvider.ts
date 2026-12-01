@@ -2245,6 +2245,30 @@ export class StripeBillingProvider implements BillingProvider {
    * into a paid subscription, and the extension is free for them too: the
    * usage accrued in the billing period it closes is cleared rather than
    * invoiced (see getItemsClearingAccruedUsage).
+   *
+   * Every subscription is checked before any is changed, and then the changes
+   * go to Stripe in this order:
+   *
+   * 1. The accrued usage is cleared, in an update of its own. Moving
+   *    trial_end closes the billing period, and Stripe bills the period it
+   *    closes from the usage recorded BEFORE the request - deleting the items
+   *    with clear_usage in the same request as the trial does not take that
+   *    usage off the closing invoice. Sent together, Stripe charged a
+   *    customer with a card on file for the usage on the spot, and refused
+   *    the whole update for a customer with none ("This customer has no
+   *    attached payment source or default payment method"), which is the
+   *    usual state of a trial that lapsed. Cleared first, the period closes
+   *    empty and its invoice is 0, card or no card.
+   * 2. The metered subscription's trial moves. It is the one that can still
+   *    fail - usage reported in between, the provider being unavailable - so
+   *    it goes first: a refusal leaves both trials where they were.
+   * 3. The flat-fee subscription's trial moves.
+   *
+   * Each step can be sent again, so an extension that stopped part-way is
+   * finished by extending again: clearing a subscription with nothing on it
+   * changes nothing, and moving a trial to the date it already has neither
+   * invoices nor moves anything. A refusal reaches the admin as the
+   * provider's own reason rather than an opaque 500 (writePaymentProvider).
    */
   @CaptureSpan()
   public async extendTrial(data: {
@@ -2312,36 +2336,66 @@ export class StripeBillingProvider implements BillingProvider {
       });
     }
 
+    // 1. Clear the accrued usage, before any trial moves.
     for (const { subscriptionId, subscription } of subscriptions) {
-      const updateParams: Stripe.SubscriptionUpdateParams = {
-        trial_end: OneUptimeDate.toUnixTimestamp(data.trialEndsAt),
-
-        /*
-         * Setting trial_end also moves the billing cycle anchor to that date.
-         * With the default proration behaviour Stripe raises proration line
-         * items for the shifted period, which is exactly the surprise invoice
-         * extending a trial is meant to prevent - so prorations are disabled.
-         * That covers the flat fee only: usage is never prorated, and is
-         * cleared below instead.
-         */
-        proration_behavior: "none",
-      };
-
       const itemsClearingAccruedUsage: Array<Stripe.SubscriptionUpdateParams.Item> =
         this.getItemsClearingAccruedUsage(subscription);
 
-      if (itemsClearingAccruedUsage.length > 0) {
-        updateParams.items = itemsClearingAccruedUsage;
+      if (itemsClearingAccruedUsage.length === 0) {
+        continue;
       }
 
-      await this.stripe.subscriptions.update(subscriptionId, updateParams);
+      await this.writePaymentProvider({
+        write: () => {
+          return this.stripe.subscriptions.update(subscriptionId, {
+            items: itemsClearingAccruedUsage,
+
+            /*
+             * Nothing here is billed: the deleted items take their usage
+             * with them, and the prices put back start empty. Spelled out
+             * anyway, so an item change can never raise a proration.
+             */
+            proration_behavior: "none",
+          });
+        },
+        actionDescription: "clear the usage accrued before extending the trial",
+      });
 
       // Usage waived is free service handed out, so it is logged like the extension itself.
-      if (itemsClearingAccruedUsage.length > 0) {
-        logger.info(
-          `Cleared the usage accrued in the current billing period of subscription ${subscriptionId}, so extending its trial does not invoice it`,
-        );
-      }
+      logger.info(
+        `Cleared the usage accrued in the current billing period of subscription ${subscriptionId}, so extending its trial does not invoice it`,
+      );
+    }
+
+    // 2 and 3. Move the trials, the metered subscription's first.
+    const subscriptionIdsInTrialMoveOrder: Array<string> =
+      data.meteredSubscriptionId
+        ? [data.meteredSubscriptionId, data.subscriptionId]
+        : [data.subscriptionId];
+
+    for (const subscriptionId of subscriptionIdsInTrialMoveOrder) {
+      await this.writePaymentProvider({
+        write: () => {
+          return this.stripe.subscriptions.update(subscriptionId, {
+            trial_end: OneUptimeDate.toUnixTimestamp(data.trialEndsAt),
+
+            /*
+             * Setting trial_end also moves the billing cycle anchor to that
+             * date. With the default proration behaviour Stripe raises
+             * proration line items for the shifted period, which is exactly
+             * the surprise invoice extending a trial is meant to prevent -
+             * so prorations are disabled. That covers the flat fee only:
+             * usage is never prorated, and was cleared in step 1 instead.
+             *
+             * No items ride along, ever: Stripe would bill the closing
+             * period from the usage they still carry, charging a card or
+             * refusing a customer who has none.
+             */
+            proration_behavior: "none",
+          });
+        },
+        actionDescription: "extend the trial",
+      });
 
       logger.debug(
         `Extended trial for subscription ${subscriptionId} to ${data.trialEndsAt.toISOString()}`,
@@ -2357,10 +2411,12 @@ export class StripeBillingProvider implements BillingProvider {
    * proration: Stripe invoices the usage recorded in the closed period on the
    * spot, whatever proration_behavior says. Usage already recorded can only
    * be taken off by deleting its item with clear_usage, so each metered item
-   * is deleted that way and its price is put back as a new, empty item. The
-   * delete and the re-add go in the same update as the trial: the period
-   * closes with no usage in it, the subscription keeps every price it had,
-   * and if Stripe refuses any of it nothing changes at all.
+   * is deleted that way and its price is put back as a new, empty item, and
+   * the subscription keeps every price it had.
+   *
+   * These changes go to Stripe in an update of their own, BEFORE the update
+   * that moves the trial (extendTrial says why). In the same update, Stripe
+   * still bills the closing period from the usage recorded before it.
    *
    * A subscription still in its trial has nothing to clear - usage in a trial
    * is never invoiced. Nothing is lost for later either: the daily usage
