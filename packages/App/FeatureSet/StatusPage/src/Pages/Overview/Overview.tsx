@@ -2766,7 +2766,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                                 getStatusPageResourcesByIdPath(statusPageId),
                               )
                               .toString()}
-                            className="rounded-sm font-medium text-indigo-600 hover:text-indigo-500 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
+                            className="rounded-sm font-medium text-gray-900 underline underline-offset-2 hover:text-gray-700 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
                           >
                             {t("overview.noResourcesPreviewLink")}
                           </a>

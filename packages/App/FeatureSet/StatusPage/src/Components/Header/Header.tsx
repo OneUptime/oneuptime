@@ -42,7 +42,7 @@ export const STATUS_PAGE_NAME_TEST_ID: string = "status-page-name";
  * itself rather than pushing the links off the line.
  */
 export const STATUS_PAGE_NAME_CLASS_NAME: string =
-  "rounded break-words text-xl font-semibold tracking-tight text-gray-900 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-500 sm:text-2xl";
+  "rounded break-words text-xl font-semibold tracking-tight text-gray-900 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500 sm:text-2xl";
 
 const StatusPageHeader: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -166,7 +166,7 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
               return (
                 <UILink
                   key={i}
-                  className="rounded text-sm font-medium text-gray-500 transition-colors duration-200 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-500"
+                  className="rounded text-sm font-medium text-gray-500 transition-colors duration-200 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500"
                   to={link.to}
                   openInNewTab={link.openInNewTab}
                 >
