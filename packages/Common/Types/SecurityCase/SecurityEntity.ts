@@ -23,6 +23,8 @@ export enum SecurityEntityType {
   Process = "Process",
   // A bucket, database or telemetry stream Data Security watches.
   DataStore = "Data Store",
+  // A container or Kubernetes pod workload (e.g., namespace/pod-name).
+  Container = "Container",
   Other = "Other",
 }
 
@@ -224,6 +226,7 @@ export function securityEntityKey(entity: SecurityEntity): string {
 export const ACTIONABLE_ENTITY_TYPES: ReadonlyArray<SecurityEntityType> = [
   SecurityEntityType.User,
   SecurityEntityType.Host,
+  SecurityEntityType.Container,
   SecurityEntityType.IpAddress,
   SecurityEntityType.Domain,
   SecurityEntityType.FileHash,
@@ -388,6 +391,8 @@ export function getSecurityEntityIcon(
       return IconProp.Terminal;
     case SecurityEntityType.DataStore:
       return IconProp.Database;
+    case SecurityEntityType.Container:
+      return IconProp.Cube;
     default:
       return IconProp.Tag;
   }

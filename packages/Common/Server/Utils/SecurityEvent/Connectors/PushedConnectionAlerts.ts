@@ -11,6 +11,7 @@ import {
 import SecurityEventConnectorProvider from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import { resolveTelemetryRetentionInDays } from "../../../../Types/Telemetry/TelemetryRetentionConfig";
 import CrowdSecNormalizer from "../../../../Utils/SecurityEvent/Connectors/CrowdSecNormalizer";
+import NeuVectorNormalizer from "../../../../Utils/SecurityEvent/Connectors/NeuVectorNormalizer";
 import InMemoryTTLCache from "../../../Infrastructure/InMemoryTTLCache";
 import OTelIngestService, {
   TelemetryServiceMetadata,
@@ -19,6 +20,8 @@ import SecurityEventConnectionService from "../../../Services/SecurityEventConne
 import SecurityEventService from "../../../Services/SecurityEventService";
 import logger from "../../Logger";
 import SecurityConnectionCases from "../../SecurityCase/SecurityConnectionCases";
+import { riskFindingsForImportedAlerts } from "../EntityRisk/SecurityEntityRiskFindings";
+import SecurityEntityRiskRecorder from "../EntityRisk/SecurityEntityRiskRecorder";
 import RealTimeDetections from "../RealTime/RealTimeDetections";
 import SecurityEventDedupe from "../SecurityEventDedupe";
 import { buildSecurityEventDbRow } from "../SecurityEventRow";
@@ -89,8 +92,15 @@ function isDetectionOf(
     return CrowdSecNormalizer.isDetection(event);
   }
 
+  if (provider === SecurityEventConnectorProvider.NeuVector) {
+    return NeuVectorNormalizer.isDetection(event);
+  }
+
   return true;
 }
+
+// Non-alert findings (Vulnerability 2002, Compliance 2003) that still feed Entity Risk.
+const RISK_ONLY_FINDING_CLASS_UIDS: ReadonlyArray<number> = [2002, 2003];
 
 export default class PushedConnectionAlerts {
   public static clearCache(): void {
@@ -285,6 +295,36 @@ export default class PushedConnectionAlerts {
         events: detections,
         rows,
       });
+    }
+
+    /*
+     * Vulnerability and compliance findings (e.g. NeuVector CVE scan reports,
+     * #11811) do not open an individual case per scan, but still contribute to
+     * Entity Risk on the affected node so CVE risk combines with runtime
+     * detections without alert fatigue.
+     */
+    const detectionUids: Set<string> = new Set(
+      detections.map((event: NormalizedSecurityEvent): string => {
+        return event.eventUid;
+      }),
+    );
+    const riskOnlyFindings: Array<NormalizedSecurityEvent> = fresh.filter(
+      (event: NormalizedSecurityEvent): boolean => {
+        return (
+          !detectionUids.has(event.eventUid) &&
+          RISK_ONLY_FINDING_CLASS_UIDS.includes(event.classUid)
+        );
+      },
+    );
+
+    if (riskOnlyFindings.length > 0 && data.connection.isEnabled !== false) {
+      await SecurityEntityRiskRecorder.record(
+        riskFindingsForImportedAlerts({
+          connection: data.connection,
+          productName: definition.productName,
+          events: riskOnlyFindings,
+        }),
+      );
     }
 
     try {
