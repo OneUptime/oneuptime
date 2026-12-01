@@ -135,6 +135,7 @@ jest.mock("Common/Server/Services/NetworkDeviceService", () => {
     __esModule: true,
     default: {
       claimDevicesForPolling: jest.fn(),
+      countDevicesDueForPolling: jest.fn(),
       findBy: jest.fn(),
     },
   };
@@ -182,8 +183,13 @@ const monitorProbeService: {
   countMonitorProbesDueForProbing: AnyMock;
 };
 
-const deviceService: { claimDevicesForPolling: AnyMock } =
-  NetworkDeviceService as unknown as { claimDevicesForPolling: AnyMock };
+const deviceService: {
+  claimDevicesForPolling: AnyMock;
+  countDevicesDueForPolling: AnyMock;
+} = NetworkDeviceService as unknown as {
+  claimDevicesForPolling: AnyMock;
+  countDevicesDueForPolling: AnyMock;
+};
 
 const PROBE_ID: string = "6c7f1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 
@@ -671,5 +677,24 @@ describe("the real probe scheduling routers over HTTP", () => {
     expect(
       monitorProbeService.countMonitorProbesDueForProbing,
     ).not.toHaveBeenCalled();
+    expect(deviceService.countDevicesDueForPolling).not.toHaveBeenCalled();
+  });
+
+  test("/monitor/pending-count sums classic monitors and due network devices over HTTP", async () => {
+    cache.getString.mockResolvedValue(null as never);
+    monitorProbeService.countMonitorProbesDueForProbing.mockResolvedValue(
+      14 as never,
+    );
+    deviceService.countDevicesDueForPolling.mockResolvedValue(286 as never);
+
+    const answer: Answer = await post(
+      running!.origin,
+      "/probe-ingest/monitor/pending-count",
+      { probeId: PROBE_ID },
+    );
+
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ count: 300 });
+    expect(deviceService.countDevicesDueForPolling).toHaveBeenCalledTimes(1);
   });
 });

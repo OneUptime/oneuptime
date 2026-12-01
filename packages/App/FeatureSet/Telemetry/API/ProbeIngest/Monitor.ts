@@ -35,6 +35,7 @@ import MonitorTestService from "Common/Server/Services/MonitorTestService";
 import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
 import ClaimedMonitor from "Common/Server/Utils/Probe/ClaimedMonitor";
 import ProbePendingCount from "Common/Server/Utils/Probe/ProbePendingCount";
+import ProbePendingWorkCount from "../../Utils/ProbePendingWorkCount";
 import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
 import {
   PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECONDS,
@@ -88,11 +89,11 @@ router.post(
       }
 
       /*
-       * The monitors waiting for this probe, by the claim's own rule, up to
-       * PENDING_MONITOR_PROBE_COUNT_CAP - far more than autoscaling reads
-       * (MonitorProbeService.countMonitorProbesDueForProbing). Counted under
-       * the probe scheduling limit; while this server is too busy to count
-       * in time, the probe's last count, never 0 (ProbePendingCount).
+       * The monitors and network-device polls waiting for this probe, by each
+       * claim's own rule, up to PENDING_PROBE_WORK_COUNT_CAP - far more than
+       * autoscaling reads (ProbePendingWorkCount.countDueForProbe). Counted
+       * under the probe scheduling limit; while this server is too busy to
+       * count in time, the probe's last count, never 0 (ProbePendingCount).
        */
       let pendingCount: number;
 
@@ -100,7 +101,7 @@ router.post(
         pendingCount = await ProbePendingCount.get(
           probeId.toString(),
           (): Promise<number> => {
-            return MonitorProbeService.countMonitorProbesDueForProbing({
+            return ProbePendingWorkCount.countDueForProbe({
               probeId: probeId,
               dueAt: OneUptimeDate.getCurrentDate(),
             });
