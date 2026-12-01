@@ -21,6 +21,25 @@ export const MINUTE_STEP_OPTIONS: ReadonlyArray<MinuteStep> = [15, 5, 1];
 
 export const DEFAULT_MINUTE_STEP: MinuteStep = 15;
 
+/*
+ * Pick the coarsest minute step that still shows the field's existing minute
+ * value so opening the picker on :25 or :07 highlights it right away rather
+ * than hiding it behind the 15-minute list.
+ */
+export const getInitialMinuteStep: (
+  selected: WallClockDateTime | null,
+) => MinuteStep = (selected: WallClockDateTime | null): MinuteStep => {
+  if (!selected || selected.minutes % 15 === 0) {
+    return 15;
+  }
+
+  if (selected.minutes % 5 === 0) {
+    return 5;
+  }
+
+  return 1;
+};
+
 export interface HourOption {
   value: number; // 1-12 in 12h mode, 0-23 in 24h mode
   label: string;
@@ -57,6 +76,25 @@ const MONDAY_FIRST_LANGUAGES: ReadonlyArray<string> = [
   "nl",
   "no",
   "pl",
+  "ru",
+  "sv",
+  "tr",
+];
+
+const DAY_FIRST_SLASH_LANGUAGES: ReadonlyArray<string> = [
+  "ar",
+  "da",
+  "de",
+  "es",
+  "fa",
+  "fr",
+  "hi",
+  "it",
+  "nb",
+  "nl",
+  "no",
+  "pl",
+  "pt",
   "ru",
   "sv",
   "tr",
@@ -687,7 +725,7 @@ const parseTimeFragment: (raw: string) => ParsedTimeFragment | null = (
 ): ParsedTimeFragment | null => {
   const match: RegExpMatchArray | null = raw
     .trim()
-    .match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(am|pm))?$/i);
+    .match(/^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:\s*(am|pm))?$/i);
 
   if (!match) {
     return null;
@@ -714,12 +752,56 @@ const parseTimeFragment: (raw: string) => ParsedTimeFragment | null = (
   return { hours, minutes, seconds };
 };
 
+const normalizeIsoZoneOffset: (rawZone: string) => string | null = (
+  rawZone: string,
+): string | null => {
+  const upper: string = rawZone.toUpperCase();
+  if (upper === "Z" || upper === "UTC") {
+    return "Z";
+  }
+
+  const offsetMatch: RegExpMatchArray | null = upper.match(
+    /^([+-])(\d{2}):?(\d{2})$/,
+  );
+  if (!offsetMatch) {
+    return null;
+  }
+
+  const offsetHours: number = parseInt(offsetMatch[2]!, 10);
+  const offsetMinutes: number = parseInt(offsetMatch[3]!, 10);
+  if (offsetHours > 23 || offsetMinutes > 59) {
+    return null;
+  }
+
+  return `${offsetMatch[1]}${offsetMatch[2]}:${offsetMatch[3]}`;
+};
+
+const prefersDayFirstSlashDates: (language?: string) => boolean = (
+  language?: string,
+): boolean => {
+  if (!language) {
+    return false;
+  }
+
+  const normalized: string = language.trim().toLowerCase().replace("_", "-");
+  if (
+    normalized === "en-gb" ||
+    normalized === "en-au" ||
+    normalized === "en-in"
+  ) {
+    return true;
+  }
+
+  const base: string = normalized.split("-")[0]!;
+  return DAY_FIRST_SLASH_LANGUAGES.includes(base);
+};
+
 /*
  * Parses pasted date or date-and-time text into wall-clock components in
  * OneUptime's configured timezone. Handles:
- *   - ISO with timezone offset or Z ("2026-11-13T09:30:00Z", "+05:30")
- *   - ISO local ("2026-11-13T09:30", "2026-11-13 09:30:45", "2026-11-13 9:30 AM")
- *   - US slash dates ("11/13/2026", "11/13/2026, 9:30 AM", "11/13/2026 14:30")
+ *   - ISO with timezone offset or Z ("2026-11-13T09:30:00Z", "+05:30", "+0530")
+ *   - ISO local ("2026-11-13T09:30", "2026-11-13 09:30:45.123", "2026-11-13 9:30 AM")
+ *   - Slash dates ("11/13/2026", "13/11/2026", "11/13/2026, 9:30 AM")
  *   - Named months ("Nov 13, 2026, 9:30 AM", "13 Nov 2026 14:30")
  * Returns null for unrecognized or non-existent calendar dates (e.g. Feb 30).
  */
@@ -729,6 +811,7 @@ export const parsePastedDateInput: (
     includeTime: boolean;
     includeSeconds: boolean;
     fallbackTime?: { hours: number; minutes: number; seconds: number } | null;
+    language?: string | undefined;
   },
 ) => WallClockDateTime | null = (
   rawText: string,
@@ -736,6 +819,7 @@ export const parsePastedDateInput: (
     includeTime: boolean;
     includeSeconds: boolean;
     fallbackTime?: { hours: number; minutes: number; seconds: number } | null;
+    language?: string | undefined;
   },
 ): WallClockDateTime | null => {
   const text: string = rawText.trim().replace(/\s+/g, " ");
@@ -804,10 +888,13 @@ export const parsePastedDateInput: (
       return null;
     }
 
-    const normalizedZone: string =
-      isoWithZoneMatch[7]!.toUpperCase() === "UTC"
-        ? "Z"
-        : isoWithZoneMatch[7]!.toUpperCase();
+    const normalizedZone: string | null = normalizeIsoZoneOffset(
+      isoWithZoneMatch[7]!,
+    );
+    if (!normalizedZone) {
+      return null;
+    }
+
     const isoCandidate: string = `${pad4(year)}-${pad2(month + 1)}-${pad2(day)}T${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}${normalizedZone}`;
     const instant: Date = new Date(isoCandidate);
 
@@ -843,14 +930,31 @@ export const parsePastedDateInput: (
     return finalize(year, month, day, time);
   }
 
-  // 3. Slash date ("MM/DD/YYYY", optionally followed by time).
+  // 3. Slash date ("MM/DD/YYYY" or "DD/MM/YYYY", optionally followed by time).
   const slashMatch: RegExpMatchArray | null = text.match(
     /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:(?:,\s*|\s+)(.+))?$/,
   );
   if (slashMatch) {
-    const month: number = parseInt(slashMatch[1]!, 10) - 1;
-    const day: number = parseInt(slashMatch[2]!, 10);
+    const first: number = parseInt(slashMatch[1]!, 10);
+    const second: number = parseInt(slashMatch[2]!, 10);
     const year: number = parseInt(slashMatch[3]!, 10);
+    let month: number;
+    let day: number;
+
+    if (first > 12 && second <= 12) {
+      day = first;
+      month = second - 1;
+    } else if (second > 12 && first <= 12) {
+      month = first - 1;
+      day = second;
+    } else if (prefersDayFirstSlashDates(options.language)) {
+      day = first;
+      month = second - 1;
+    } else {
+      month = first - 1;
+      day = second;
+    }
+
     let time: ParsedTimeFragment | null = null;
 
     if (slashMatch[4]) {

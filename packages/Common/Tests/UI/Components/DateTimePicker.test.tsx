@@ -1,4 +1,6 @@
 import Input, { InputType } from "../../../UI/Components/Input/Input";
+import { loadDateTimePickerModule } from "../../../UI/Components/Input/LazyDateTimePicker";
+import Modal from "../../../UI/Components/Modal/Modal";
 import OneUptimeDate from "../../../Types/Date";
 import {
   ENGLISH_DATE_LANGUAGE,
@@ -11,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import fs from "fs";
@@ -148,8 +151,15 @@ describe("app shells and CSS do not block direct keyboard typing", () => {
     }
   });
 
-  test("DateTimePicker.css hides the native WebKit indicator and supports dark theme", () => {
-    const css: string = fs.readFileSync(
+  test("DateInput.css and DateTimePicker.css hide WebKit indicator, handle Firefox error padding, and support dark theme", () => {
+    const inputCss: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "packages/Common/UI/Components/Input/DateInput.css",
+      ),
+      "utf8",
+    );
+    const popoverCss: string = fs.readFileSync(
       path.join(
         REPOSITORY_ROOT,
         "packages/Common/UI/Components/Input/DateTimePicker.css",
@@ -157,12 +167,37 @@ describe("app shells and CSS do not block direct keyboard typing", () => {
       "utf8",
     );
 
-    expect(css).toContain(
+    expect(inputCss).toContain(
       "input.oneuptime-date-input::-webkit-calendar-picker-indicator",
     );
-    expect(css).toContain("display: none");
-    expect(css).toContain("html.dark .oneuptime-dtp-popover");
-    expect(css).toContain("html.dark .oneuptime-date-picker-trigger");
+    expect(inputCss).toContain("display: none");
+    expect(inputCss).toContain(
+      "input.oneuptime-date-input.oneuptime-date-input-has-picker.oneuptime-date-input-has-error",
+    );
+    expect(inputCss).toContain("html.dark .oneuptime-date-picker-trigger");
+    expect(popoverCss).toContain("html.dark .oneuptime-dtp-popover");
+  });
+
+  test("lazy-loads the date/time picker popover and paste parser on first date input mount", async () => {
+    const onChange: MockFunction = getJestMockFunction();
+
+    render(
+      <Input
+        type={InputType.DATETIME_LOCAL}
+        value={SEED_ISO}
+        onChange={onChange}
+        dataTestId={TEST_ID}
+      />,
+    );
+
+    fireEvent.click(toggleButton());
+
+    await waitFor((): void => {
+      expect(dialog()).toBeInTheDocument();
+    });
+
+    // Ensure the lazy module is loaded before synchronous suites below run.
+    await loadDateTimePickerModule();
   });
 });
 
@@ -860,5 +895,212 @@ describe("internationalization and right-to-left rendering", () => {
       `${TEST_ID}-picker-hours-column`,
     );
     expect(hoursColumn.closest('[dir="ltr"]')).not.toBeNull();
+
+    // In RTL, ArrowLeft advances visually left (+1 day) and ArrowRight moves visually right (-1 day).
+    const nov13: HTMLElement = screen.getByTestId(
+      `${TEST_ID}-picker-day-2026-11-13`,
+    );
+    fireEvent.keyDown(nov13, { key: "ArrowLeft" });
+    expect(
+      screen.getByTestId(`${TEST_ID}-picker-day-2026-11-14`),
+    ).toHaveAttribute("tabindex", "0");
+
+    fireEvent.keyDown(screen.getByTestId(`${TEST_ID}-picker-day-2026-11-14`), {
+      key: "ArrowRight",
+    });
+    expect(
+      screen.getByTestId(`${TEST_ID}-picker-day-2026-11-13`),
+    ).toHaveAttribute("tabindex", "0");
+  });
+
+  test("AdminDashboard and PublicDashboard locales include all date/time picker keys", () => {
+    const requiredKeys: Array<string> = [
+      "{{count}}m",
+      "Open date picker",
+      "Open date and time picker",
+      "Previous year",
+      "Next year",
+      "Every 15 minutes",
+      "Every 5 minutes",
+      "Every minute",
+      "Select date and time",
+      "Now",
+      "Today",
+      "Clear",
+      "Done",
+    ];
+
+    for (const featureSet of ["AdminDashboard", "PublicDashboard"]) {
+      const enLocale: Record<string, string> = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            REPOSITORY_ROOT,
+            `packages/App/FeatureSet/${featureSet}/src/Locales/en.json`,
+          ),
+          "utf8",
+        ),
+      ) as Record<string, string>;
+
+      for (const key of requiredKeys) {
+        expect(enLocale[key]).toBeDefined();
+      }
+    }
+  });
+});
+
+describe("keyboard focus inside modals, rapid typing sync, minute auto-step, and trigger styling", () => {
+  test("Alt+ArrowDown opens inside a Modal, focuses the calendar, and Escape closes only the popover and restores input focus", async () => {
+    const onModalClose: MockFunction = getJestMockFunction();
+
+    render(
+      <Modal title="Schedule maintenance" onClose={onModalClose}>
+        <Input
+          type={InputType.DATETIME_LOCAL}
+          value={SEED_ISO}
+          dataTestId={TEST_ID}
+        />
+      </Modal>,
+    );
+
+    field().focus();
+    fireEvent.keyDown(field(), { key: "ArrowDown", altKey: true });
+
+    expect(dialog()).toBeInTheDocument();
+
+    // Active calendar day button receives focus inside the portalled popover.
+    await waitFor((): void => {
+      expect(document.activeElement).toBe(
+        screen.getByTestId(`${TEST_ID}-picker-day-2026-11-13`),
+      );
+    });
+
+    // Escape closes the popover without closing the Modal and returns focus to the input.
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByTestId(`${TEST_ID}-picker-dialog`)).toBeNull();
+    expect(onModalClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field());
+  });
+
+  test("clicking Done or picking a date-only day returns focus to the trigger button and avoids bg-white/bg-indigo-50 clash", () => {
+    render(
+      <Input
+        type={InputType.DATETIME_LOCAL}
+        value={SEED_ISO}
+        error="Required"
+        dataTestId={TEST_ID}
+      />,
+    );
+
+    expect(field()).toHaveClass("oneuptime-date-input-has-picker");
+    expect(field()).toHaveClass("oneuptime-date-input-has-error");
+    expect(toggleButton()).toHaveClass("bg-white");
+    expect(toggleButton()).not.toHaveClass(
+      "oneuptime-date-picker-trigger-open",
+    );
+
+    fireEvent.click(toggleButton());
+
+    expect(toggleButton()).toHaveClass("oneuptime-date-picker-trigger-open");
+    expect(toggleButton()).toHaveClass("bg-indigo-50");
+    expect(toggleButton()).not.toHaveClass("bg-white");
+
+    fireEvent.click(screen.getByTestId(`${TEST_ID}-picker-done-button`));
+    expect(screen.queryByTestId(`${TEST_ID}-picker-dialog`)).toBeNull();
+    expect(document.activeElement).toBe(toggleButton());
+  });
+
+  test("synchronously keeps input.value in step during rapid controlled direct typing", () => {
+    const ControlledForm: () => ReactElement = (): ReactElement => {
+      const [val, setVal] = useState<string>(SEED_ISO);
+      return (
+        <Input
+          type={InputType.DATETIME_LOCAL}
+          value={val}
+          onChange={setVal}
+          dataTestId={TEST_ID}
+        />
+      );
+    };
+
+    render(<ControlledForm />);
+
+    // Simulate rapid segment-by-segment browser changes (1 -> 12 -> 25 -> 2027).
+    fireEvent.change(field(), { target: { value: "2026-01-13T09:30" } });
+    expect(field().value).toBe("2026-01-13T09:30");
+
+    fireEvent.change(field(), { target: { value: "2026-12-13T09:30" } });
+    expect(field().value).toBe("2026-12-13T09:30");
+
+    fireEvent.change(field(), { target: { value: "2026-12-25T09:30" } });
+    expect(field().value).toBe("2026-12-25T09:30");
+
+    fireEvent.change(field(), { target: { value: "2027-12-25T09:30" } });
+    expect(field().value).toBe("2027-12-25T09:30");
+  });
+
+  test("auto-selects 5m or 1m minute step when opening on an existing non-15m value or clicking Now", () => {
+    const { rerender } = render(
+      <Input
+        type={InputType.DATETIME_LOCAL}
+        value="2026-11-13T09:25:00.000Z"
+        dataTestId={TEST_ID}
+      />,
+    );
+
+    fireEvent.click(toggleButton());
+    expect(
+      screen.getByTestId(`${TEST_ID}-picker-minute-step-5`),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId(`${TEST_ID}-picker-minute-25`)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Close and re-open on an exact 1-minute value (:07).
+    fireEvent.click(toggleButton());
+    rerender(
+      <Input
+        type={InputType.DATETIME_LOCAL}
+        value="2026-11-13T09:07:00.000Z"
+        dataTestId={TEST_ID}
+      />,
+    );
+
+    fireEvent.click(toggleButton());
+    expect(
+      screen.getByTestId(`${TEST_ID}-picker-minute-step-1`),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId(`${TEST_ID}-picker-minute-7`)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Close and test clicking Now at 05:47 switches from 15m to 1m step automatically.
+    fireEvent.click(toggleButton());
+    jest
+      .spyOn(OneUptimeDate, "getCurrentDate")
+      .mockReturnValue(new Date("2026-11-13T05:47:12.000Z"));
+    rerender(
+      <Input
+        type={InputType.DATETIME_LOCAL}
+        value="2026-11-13T09:30:00.000Z"
+        dataTestId={TEST_ID}
+      />,
+    );
+
+    fireEvent.click(toggleButton());
+    expect(
+      screen.getByTestId(`${TEST_ID}-picker-minute-step-15`),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByTestId(`${TEST_ID}-picker-now-button`));
+    expect(
+      screen.getByTestId(`${TEST_ID}-picker-minute-step-1`),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId(`${TEST_ID}-picker-minute-47`)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });

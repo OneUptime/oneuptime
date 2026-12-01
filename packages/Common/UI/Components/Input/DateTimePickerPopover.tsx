@@ -1,5 +1,9 @@
 import OneUptimeDate from "../../../Types/Date";
 import IconProp from "../../../Types/Icon/IconProp";
+import {
+  getReadingDirection,
+  RIGHT_TO_LEFT,
+} from "../../../Types/ReadingDirection";
 import { formatCompactDuration } from "../../../Utils/Milliseconds";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
@@ -8,7 +12,6 @@ import Icon from "../Icon/Icon";
 import LayeredPopover from "../Tooltip/LayeredPopover";
 import {
   CalendarDayCell,
-  DEFAULT_MINUTE_STEP,
   HourOption,
   MINUTE_STEP_OPTIONS,
   MinuteStep,
@@ -21,8 +24,10 @@ import {
   formatMonthYearHeading,
   formatPaddedClockUnit,
   formatSelectedPreview,
+  formatWallClockForInput,
   getCurrentWallClock,
   getHourOptions,
+  getInitialMinuteStep,
   getLocalizedMonthNames,
   getLocalizedWeekdayHeaders,
   getMinuteOptions,
@@ -30,8 +35,11 @@ import {
   getWeekStartDay,
   hour12To24,
   hour24To12,
+  parsePastedDateInput,
+  parseWallClockFromDisplayValue,
   shiftCalendarDay,
   shiftCalendarMonth,
+  wallClockToIsoString,
 } from "./DateTimePickerUtil";
 import "./DateTimePicker.css";
 import React, {
@@ -44,6 +52,19 @@ import React, {
   useState,
 } from "react";
 
+/*
+ * Re-exported so LazyDateTimePicker loads the popover, parser, and styles in a
+ * single on-demand chunk without adding them to Input's static import graph.
+ */
+export {
+  formatWallClockForInput,
+  parsePastedDateInput,
+  parseWallClockFromDisplayValue,
+  wallClockToIsoString,
+};
+
+export type DateTimePickerCloseReason = "dismiss" | "commit";
+
 export interface DateTimePickerPopoverProps {
   id: string;
   anchorRef: RefObject<HTMLElement | null>;
@@ -53,7 +74,8 @@ export interface DateTimePickerPopoverProps {
   selected: WallClockDateTime | null;
   onSelect: (next: WallClockDateTime) => void;
   onClear: () => void;
-  onClose: () => void;
+  onClose: (reason?: DateTimePickerCloseReason) => void;
+  autoFocusCalendar?: boolean | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -98,7 +120,9 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
     month: initialAnchor.month,
     day: initialAnchor.day,
   });
-  const [minuteStep, setMinuteStep] = useState<MinuteStep>(DEFAULT_MINUTE_STEP);
+  const [minuteStep, setMinuteStep] = useState<MinuteStep>((): MinuteStep => {
+    return getInitialMinuteStep(props.selected);
+  });
 
   const hourListRef: React.MutableRefObject<HTMLDivElement | null> =
     useRef<HTMLDivElement | null>(null);
@@ -109,6 +133,27 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
   const dayButtonRefs: React.MutableRefObject<
     Record<string, HTMLButtonElement | null>
   > = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  /*
+   * When opened via keyboard (Alt+ArrowDown, F4, or keyboard-activating the
+   * calendar button), move focus into the active day button once LayeredPopover
+   * has placed the dialog so keyboard users inside a Modal can immediately
+   * navigate dates and Tab through the time controls.
+   */
+  useEffect((): (() => void) | void => {
+    if (!props.autoFocusCalendar) {
+      return;
+    }
+
+    const key: string = `${String(initialAnchor.year).padStart(4, "0")}-${String(initialAnchor.month + 1).padStart(2, "0")}-${String(initialAnchor.day).padStart(2, "0")}`;
+    const frameId: number = requestAnimationFrame((): void => {
+      dayButtonRefs.current[key]?.focus({ preventScroll: true });
+    });
+
+    return (): void => {
+      cancelAnimationFrame(frameId);
+    };
+  }, []);
 
   // Sync viewed month when an external value changes while open (e.g. typing or Now).
   useEffect((): void => {
@@ -201,7 +246,13 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
     return (): void => {
       cancelAnimationFrame(frameId);
     };
-  }, [props.includeTime, minuteStep]);
+  }, [
+    props.includeTime,
+    minuteStep,
+    props.selected?.hours,
+    props.selected?.minutes,
+    props.selected?.seconds,
+  ]);
 
   const currentHours24: number = props.selected ? props.selected.hours : 0;
   const currentMinutes: number = props.selected ? props.selected.minutes : 0;
@@ -252,7 +303,7 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
 
     // Date-only selection is complete once a day is picked.
     if (!props.includeTime) {
-      props.onClose();
+      props.onClose("commit");
     }
   };
 
@@ -331,12 +382,18 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
     setViewMonth(next.month);
     setFocusedDate({ year: next.year, month: next.month, day: next.day });
     setIsMonthYearView(false);
+    if (props.includeTime && next.minutes % minuteStep !== 0) {
+      setMinuteStep(getInitialMinuteStep(next));
+    }
     props.onSelect(next);
 
     if (!props.includeTime) {
-      props.onClose();
+      props.onClose("commit");
     }
   };
+
+  const isRightToLeft: boolean =
+    getReadingDirection(language) === RIGHT_TO_LEFT;
 
   const focusDay: (target: {
     year: number;
@@ -369,11 +426,11 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
     switch (event.key) {
       case "ArrowLeft":
         event.preventDefault();
-        focusDay(shiftCalendarDay(current, -1));
+        focusDay(shiftCalendarDay(current, isRightToLeft ? 1 : -1));
         break;
       case "ArrowRight":
         event.preventDefault();
-        focusDay(shiftCalendarDay(current, 1));
+        focusDay(shiftCalendarDay(current, isRightToLeft ? -1 : 1));
         break;
       case "ArrowUp":
         event.preventDefault();
@@ -466,8 +523,10 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
     <LayeredPopover
       anchorRef={props.anchorRef}
       ownerRef={props.ownerRef}
-      onClose={props.onClose}
-      align="start"
+      onClose={(): void => {
+        props.onClose("dismiss");
+      }}
+      align="end"
       side="bottom"
       gap={6}
       dataTestId={`${testIdPrefix}-popover`}
@@ -966,7 +1025,9 @@ const DateTimePickerPopover: FunctionComponent<DateTimePickerPopoverProps> = (
               buttonStyle={ButtonStyleType.PRIMARY}
               buttonSize={ButtonSize.Small}
               dataTestId={`${testIdPrefix}-done-button`}
-              onClick={props.onClose}
+              onClick={(): void => {
+                props.onClose("commit");
+              }}
             />
           </div>
         </div>

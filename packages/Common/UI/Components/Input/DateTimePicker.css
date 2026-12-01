@@ -1,26 +1,6 @@
 /*
- * Date & DateTime input + popover styles.
- *
- * Hiding the native WebKit/Blink calendar-picker indicator keeps the entire
- * input text area clickable for direct keyboard segment typing, while the
- * shared Input renders OneUptime's own accessible calendar button and custom
- * DateTimePickerPopover beside it.
+ * Date & DateTime popover styles, loaded lazily with DateTimePickerPopover.
  */
-input.oneuptime-date-input::-webkit-calendar-picker-indicator {
-  display: none;
-  -webkit-appearance: none;
-}
-
-/*
- * Firefox draws its native calendar icon inside the right edge of the input's
- * content box. Keeping a small inline-end padding lets our custom calendar
- * trigger button sit flush over the trailing edge without showing two icons.
- */
-@supports (-moz-appearance: none) {
-  input.oneuptime-date-input {
-    padding-inline-end: 0.25rem;
-  }
-}
 
 /* Compact, quiet scrollbar for the hour / minute / second columns. */
 .oneuptime-dtp-scroll {
@@ -47,8 +27,8 @@ input.oneuptime-date-input::-webkit-calendar-picker-indicator {
 
 /* Dark theme adjustments for the popover surface and scrollbars. */
 html.dark .oneuptime-dtp-popover {
-  background-color: var(--ou-surface-primary, #1e293b);
-  border-color: var(--ou-border-default, #334155);
+  background-color: var(--ou-surface-primary, #172033);
+  border-color: var(--ou-border-default, #475569);
   box-shadow:
     0 20px 25px -5px rgba(0, 0, 0, 0.45),
     0 8px 10px -6px rgba(0, 0, 0, 0.35);
@@ -61,12 +41,12 @@ html.dark .oneuptime-dtp-footer {
 
 html.dark .oneuptime-dtp-step-group {
   background-color: rgba(15, 23, 42, 0.85);
-  border-color: var(--ou-border-default, #334155);
+  border-color: var(--ou-border-default, #475569);
 }
 
 html.dark .oneuptime-dtp-step-active {
-  background-color: var(--ou-surface-secondary, #334155) !important;
-  color: #a5b4fc !important;
+  background-color: var(--ou-surface-secondary, #1e293b) !important;
+  color: var(--ou-link, #a5b4fc) !important;
 }
 
 html.dark .oneuptime-dtp-scroll {
@@ -79,12 +59,4 @@ html.dark .oneuptime-dtp-scroll::-webkit-scrollbar-thumb {
 
 html.dark .oneuptime-dtp-scroll::-webkit-scrollbar-thumb:hover {
   background-color: #64748b;
-}
-
-html.dark .oneuptime-date-picker-trigger {
-  background-color: var(--ou-surface-primary, #1e293b);
-}
-
-html.dark .oneuptime-date-picker-trigger:hover {
-  background-color: rgba(51, 65, 85, 0.6);
 }

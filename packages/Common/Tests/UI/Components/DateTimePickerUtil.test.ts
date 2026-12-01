@@ -16,6 +16,7 @@ import {
   getCurrentWallClock,
   getDaysInMonth,
   getHourOptions,
+  getInitialMinuteStep,
   getLocalizedMonthNames,
   getLocalizedWeekdayHeaders,
   getMinuteOptions,
@@ -652,5 +653,141 @@ describe("parsePastedDateInput", () => {
     expect(parsePastedDateInput("2026-11-13 13:00 PM", opts)).toBeNull();
     expect(parsePastedDateInput("13/45/2026", opts)).toBeNull();
     expect(parsePastedDateInput("Foo 13, 2026", opts)).toBeNull();
+    expect(parsePastedDateInput("2026-11-13T09:30:00+25:99", opts)).toBeNull();
+    expect(parsePastedDateInput("2026-11-13T09:30:00+2400", opts)).toBeNull();
+  });
+
+  test("normalizes colon-less numeric offsets and fractional seconds in local ISO strings", () => {
+    OneUptimeDate.setUserTimezone(Timezone.UTC);
+
+    expect(
+      parsePastedDateInput("2026-11-13T15:00:00+0530", {
+        includeTime: true,
+        includeSeconds: false,
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 10,
+      day: 13,
+      hours: 9,
+      minutes: 30,
+      seconds: 0,
+    });
+
+    expect(
+      parsePastedDateInput("2026-11-13T09:30:45.123", {
+        includeTime: true,
+        includeSeconds: true,
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 10,
+      day: 13,
+      hours: 9,
+      minutes: 30,
+      seconds: 45,
+    });
+
+    expect(
+      parsePastedDateInput("2026-11-13T09:30:45.123", {
+        includeTime: true,
+        includeSeconds: false,
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 10,
+      day: 13,
+      hours: 9,
+      minutes: 30,
+      seconds: 0,
+    });
+  });
+
+  test("supports unambiguous DD/MM/YYYY and locale-aware ambiguous slash dates", () => {
+    // Unambiguous DD/MM/YYYY works regardless of language.
+    expect(
+      parsePastedDateInput("25/11/2026 14:30", {
+        includeTime: true,
+        includeSeconds: false,
+        language: "en",
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 10,
+      day: 25,
+      hours: 14,
+      minutes: 30,
+      seconds: 0,
+    });
+
+    // Ambiguous 05/11/2026 resolves as May 11 in US English and Nov 5 in German / UK English.
+    expect(
+      parsePastedDateInput("05/11/2026", {
+        includeTime: false,
+        includeSeconds: false,
+        language: "en",
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 4,
+      day: 11,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+    });
+
+    expect(
+      parsePastedDateInput("05/11/2026", {
+        includeTime: false,
+        includeSeconds: false,
+        language: "de",
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 10,
+      day: 5,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+    });
+
+    expect(
+      parsePastedDateInput("05/11/2026", {
+        includeTime: false,
+        includeSeconds: false,
+        language: "en-GB",
+      }),
+    ).toEqual({
+      year: 2026,
+      month: 10,
+      day: 5,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+    });
+  });
+});
+
+describe("getInitialMinuteStep", () => {
+  test("picks 15m by default, 5m for 5-minute multiples, and 1m for exact minutes", () => {
+    const base: WallClockDateTime = {
+      year: 2026,
+      month: 10,
+      day: 13,
+      hours: 9,
+      minutes: 0,
+      seconds: 0,
+    };
+
+    expect(getInitialMinuteStep(null)).toBe(15);
+    expect(getInitialMinuteStep({ ...base, minutes: 0 })).toBe(15);
+    expect(getInitialMinuteStep({ ...base, minutes: 15 })).toBe(15);
+    expect(getInitialMinuteStep({ ...base, minutes: 30 })).toBe(15);
+    expect(getInitialMinuteStep({ ...base, minutes: 45 })).toBe(15);
+    expect(getInitialMinuteStep({ ...base, minutes: 5 })).toBe(5);
+    expect(getInitialMinuteStep({ ...base, minutes: 25 })).toBe(5);
+    expect(getInitialMinuteStep({ ...base, minutes: 55 })).toBe(5);
+    expect(getInitialMinuteStep({ ...base, minutes: 7 })).toBe(1);
+    expect(getInitialMinuteStep({ ...base, minutes: 59 })).toBe(1);
   });
 });
