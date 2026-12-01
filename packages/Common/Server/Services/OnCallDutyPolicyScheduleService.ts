@@ -65,6 +65,9 @@ import PushNotificationUtil from "../Utils/PushNotificationUtil";
 import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 import { MaterializedShiftPolicy } from "../../Types/OnCallDutyPolicy/MaterializedShift";
+import OnCallCalendarFeedUtil from "../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
+import URL from "../../Types/API/URL";
+import DatabaseConfig from "../DatabaseConfig";
 import OnCallCalendarFeedCache from "../Infrastructure/OnCallCalendarFeedCache";
 import OnCallShiftChangeListeners, {
   OnCallShiftChangeEvent,
@@ -1644,6 +1647,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
             await UserService.getTimeReaderForUser(sendEmailToUserId);
           const userTimezone: Timezone | null = reader?.timezone || null;
 
+          const getCoverLink: string = await this.getCoverShiftLinkInDashboard({
+            projectId: projectId,
+            startsAt: newInformation.nextRosterStartAt,
+            endsAt: turn.nextTurnEndsAt || newInformation.nextHandOffTimeAt,
+          });
+
           const vars: Dictionary<string> = {
             onCallPolicyName: onCallPolicyName || "No name provided",
             ...ruleVars,
@@ -1685,6 +1694,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
                 onCallPolicyId,
               )
             ).toString(),
+            ...(getCoverLink ? { getCoverLink } : {}),
           };
 
           const emailMessage: EmailEnvelope = {
@@ -1749,6 +1759,32 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     // Each policy's feed and channels, once (OnCallHandoffPosts never throws).
     for (const handoff of handoffsByPolicy.values()) {
       await OnCallHandoffPosts.post(handoff);
+    }
+  }
+
+  private async getCoverShiftLinkInDashboard(data: {
+    projectId: ObjectID;
+    startsAt?: Date | null | undefined;
+    endsAt?: Date | null | undefined;
+  }): Promise<string> {
+    if (
+      !data.startsAt ||
+      !data.endsAt ||
+      data.endsAt.getTime() <= data.startsAt.getTime()
+    ) {
+      return "";
+    }
+
+    try {
+      const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+      return OnCallCalendarFeedUtil.getCoverShiftUrl({
+        dashboardUrl: dashboardUrl.toString(),
+        projectId: data.projectId.toString(),
+        startsAt: data.startsAt,
+        endsAt: data.endsAt,
+      });
+    } catch {
+      return "";
     }
   }
 
