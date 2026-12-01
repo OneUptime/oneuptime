@@ -88,7 +88,6 @@ export const getStickyEndScrollDelta: (data: {
   return -Math.ceil(overlap + gap);
 };
 
-
 /*
  * How much two horizontal boxes overlap, in pixels. A border's width is not
  * content passing underneath: the hairline beside the stuck column remains
@@ -147,7 +146,9 @@ export const isStickyEndOverContent: (table: HTMLElement) => boolean = (
   }
 
   return beforeEnd.some((cell: Element): boolean => {
-    return getHorizontalOverlapInPx(stickyBox, cell.getBoundingClientRect()) > 1;
+    return (
+      getHorizontalOverlapInPx(stickyBox, cell.getBoundingClientRect()) > 1
+    );
   });
 };
 
