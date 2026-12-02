@@ -32,7 +32,7 @@ Gebruik een **alleen-lezen login**. Kies in het overzicht of bij Databases **Een
 
 - **OneUptime maakt verbinding**: plak een verbindingsreeks. Die wordt versleuteld opgeslagen en nooit meer getoond.
 - **Een sonde in mijn netwerk maakt verbinding**: kies een van de sondes van dit project en geef de omgevingsvariabele van de sonde op die de verbindingsreeks bevat (bijvoorbeeld \`ORDERS_DB_URL\`). De verbindingsreeks verlaat uw netwerk nooit. Werk de sonde eerst bij naar de nieuwste versie.
-- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn Database Agent draait, en geef de database daarop op die gelezen moet worden. De agent leest hem met eigen logins, dus in OneUptime wordt er geen opgeslagen. Hij leest PostgreSQL, MySQL en MariaDB zodra de eigenaar \`ONEUPTIME_DATA_OBSERVABILITY=true\` instelt waar hij draait.
+- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn Database Agent draait, en geef de database daarop op die gelezen moet worden (of laat de databasenaam leeg bij MySQL en MariaDB om elke database te volgen die zijn login kan lezen). De agent leest hem met eigen logins, dus in OneUptime wordt er geen opgeslagen. Hij leest PostgreSQL, MySQL en MariaDB zodra de eigenaar \`ONEUPTIME_DATA_OBSERVABILITY=true\` instelt waar hij draait.
 
 Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL en MariaDB (met \`performance_schema\` ziet OneUptime schrijfacties tussen verzamelingen):
+MySQL en MariaDB (laat de databasenaam weg en geef rechten op \`*.*\` om elke database te volgen die de login kan lezen; met \`performance_schema\` ziet OneUptime schrijfacties tussen verzamelingen):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

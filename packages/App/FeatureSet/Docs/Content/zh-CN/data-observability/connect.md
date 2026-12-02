@@ -13,7 +13,7 @@
 
 - **OneUptime 进行连接**：粘贴一个连接字符串。它会被加密存储，只由 OneUptime 的工作进程使用，并且不会再次显示。
 - **我网络中的探测器进行连接**：选择你的一个探测器，并指定该探测器上保存连接字符串的环境变量名称，例如 `ORDERS_DB_URL`。连接字符串永远不会离开你的网络。请参阅 [自定义探测器](/docs/probe/custom-probe)。
-- **我的 Database Agent 进行连接**：选择旁边已经运行着 [Database Agent](/docs/telemetry/databases) 的数据库服务器，并指定该服务器上要读取的数据库。代理使用其自身环境中的登录读取它，因此 OneUptime 中不会保存任何登录。请参阅 [通过 Database Agent](#通过-database-agent)。
+- **我的 Database Agent 进行连接**：选择旁边已经运行着 [Database Agent](/docs/telemetry/databases) 的数据库服务器，并指定该服务器上要读取的数据库（在 MySQL 和 MariaDB 上留空数据库名称，则会监视其登录可读取的所有数据库）。代理使用其自身环境中的登录读取它，因此 OneUptime 中不会保存任何登录。请参阅 [通过 Database Agent](#通过-database-agent)。
 
 已经为数据安全连接的数据库也会受到监视，无需再次连接；你的 [云连接](/docs/telemetry/cloud-accounts) 找到的每个 BigQuery 数据集也是如此。
 
@@ -25,7 +25,7 @@
 
 Database Agent 已经能够访问它的数据库服务器并发送其指标。只要它的所有者开启，它也可以为数据可观测性读取该服务器上的 PostgreSQL、MySQL 和 MariaDB 数据库：在代理的 `.env` 中添加 `ONEUPTIME_DATA_OBSERVABILITY=true`，然后运行 `docker compose up -d`。在此之前，代理在列表中显示为 **数据可观测性已关闭**，通过它连接的数据库会说明需要怎么做。
 
-OneUptime 告诉代理要读取哪个数据库以及哪些检查到期，每项检查都附带其类型以及它读取的表和列。它从不发送语句或登录。代理根据 OneUptime 自己的收集器所用的同一套固定形式，自行构建每条语句，并在限时 30 秒的只读事务中运行每条语句。只有当检查引用的每个表和列都在代理刚刚读取的目录中时，它才会运行该检查；它会绑定检查用来比较的每个值，并且每项检查只返回一个数字，从不返回行。**自定义 SQL** 和 **失败的行** 检查只在代理所有者设置了 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` 的地方运行；在其他地方，它们会说明这一点，其他所有检查照常运行。
+OneUptime 告诉代理要读取哪个数据库（未指定数据库时，在 MySQL 或 MariaDB 服务器上读取所有可访问的非系统数据库）以及哪些检查到期，每项检查都附带其类型以及它读取的表和列。它从不发送语句或登录。代理根据 OneUptime 自己的收集器所用的同一套固定形式，自行构建每条语句，并在限时 30 秒的只读事务中运行每条语句。只有当检查引用的每个表和列都在代理刚刚读取的目录中时，它才会运行该检查；它会绑定检查用来比较的每个值，并且每项检查只返回一个数字，从不返回行。**自定义 SQL** 和 **失败的行** 检查只在代理所有者设置了 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` 的地方运行；在其他地方，它们会说明这一点，其他所有检查照常运行。
 
 代理使用 `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`（或收集器的登录）读取目录，并使用 `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`（或目录的登录）运行检查：只授予每个登录下面各标签页为其列出的权限。代理的 README 列出了所有变量。
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 让 OneUptime 能够看到两次采集之间的写入和读取；即使没有它，`information_schema.TABLES` 仍会说明每个表最后一次更改的时间。
+`performance_schema` 让 OneUptime 能够看到两次采集之间的写入和读取；即使没有它，`information_schema.TABLES` 仍会说明每个表最后一次更改的时间。指定一个数据库则仅监视该数据库，或将其留空（并授予 `*.*` 而非 `orders.*` 上的权限）以监视登录可读取的除服务器自身以外的所有数据库。
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';

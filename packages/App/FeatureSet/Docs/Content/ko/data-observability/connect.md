@@ -13,7 +13,7 @@
 
 - **OneUptime이 연결합니다**: 연결 문자열을 붙여 넣습니다. 연결 문자열은 암호화되어 저장되고, OneUptime의 워커만 사용하며, 다시는 표시되지 않습니다.
 - **내 네트워크의 프로브가 연결합니다**: 프로브 하나를 고르고, 그 프로브에서 연결 문자열을 담고 있는 환경 변수의 이름(예: `ORDERS_DB_URL`)을 지정합니다. 연결 문자열은 절대 네트워크 밖으로 나가지 않습니다. [사용자 지정 프로브](/docs/probe/custom-probe)를 참고하세요.
-- **내 Database Agent가 연결합니다**: [Database Agent](/docs/telemetry/databases)가 이미 옆에서 실행 중인 데이터베이스 서버를 고르고, 그 서버에서 읽을 데이터베이스의 이름을 지정합니다. 에이전트는 자체 환경의 로그인으로 데이터베이스를 읽으므로 OneUptime에는 로그인이 저장되지 않습니다. [Database Agent를 통해](#database-agent를-통해)를 참고하세요.
+- **내 Database Agent가 연결합니다**: [Database Agent](/docs/telemetry/databases)가 이미 옆에서 실행 중인 데이터베이스 서버를 고르고, 그 서버에서 읽을 데이터베이스의 이름을 지정합니다(MySQL 및 MariaDB에서는 데이터베이스 이름을 비워 두면 해당 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다). 에이전트는 자체 환경의 로그인으로 데이터베이스를 읽으므로 OneUptime에는 로그인이 저장되지 않습니다. [Database Agent를 통해](#database-agent를-통해)를 참고하세요.
 
 데이터 보안을 위해 이미 연결된 데이터베이스도 따로 연결하지 않아도 감시되며, [클라우드 연결](/docs/telemetry/cloud-accounts)이 찾은 모든 BigQuery 데이터 세트도 마찬가지입니다.
 
@@ -25,7 +25,7 @@
 
 Database Agent는 이미 데이터베이스 서버에 접근해 그 메트릭을 보냅니다. 소유자가 켜면 그 서버의 PostgreSQL, MySQL, MariaDB 데이터베이스를 데이터 옵저버빌리티용으로도 읽을 수 있습니다. 에이전트의 `.env`에 `ONEUPTIME_DATA_OBSERVABILITY=true`를 추가하고 `docker compose up -d`를 실행하세요. 그 전까지 에이전트는 **데이터 관측 가능성 꺼짐** 으로 표시되며, 에이전트를 통해 연결된 데이터베이스에 해야 할 일이 표시됩니다.
 
-OneUptime은 에이전트에게 읽을 데이터베이스와 실행할 차례가 된 검사를 알려 주며, 각 검사는 그 유형과 읽는 테이블 및 열로 전달됩니다. 문이나 로그인은 절대 보내지 않습니다. 에이전트는 OneUptime의 자체 수집기가 사용하는 것과 같은 고정된 형태로 모든 문을 직접 만들고, 각 문을 30초 제한이 있는 읽기 전용 트랜잭션에서 실행합니다. 검사가 가리키는 모든 테이블과 열이 방금 읽은 카탈로그에 있을 때에만 그 검사를 실행하고, 검사가 비교하는 모든 값을 바인딩하며, 검사마다 숫자 하나만 돌려보내고 행은 절대 돌려보내지 않습니다. **사용자 지정 SQL** 및 **실패한 행** 검사는 에이전트 소유자가 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`를 설정한 곳에서만 실행됩니다. 다른 곳에서는 그렇다고 표시되며, 나머지 검사는 모두 실행됩니다.
+OneUptime은 에이전트에게 읽을 데이터베이스(MySQL 또는 MariaDB 서버에서 데이터베이스 이름을 지정하지 않은 경우 접근 가능한 모든 비시스템 데이터베이스)와 실행할 차례가 된 검사를 알려 주며, 각 검사는 그 유형과 읽는 테이블 및 열로 전달됩니다. 문이나 로그인은 절대 보내지 않습니다. 에이전트는 OneUptime의 자체 수집기가 사용하는 것과 같은 고정된 형태로 모든 문을 직접 만들고, 각 문을 30초 제한이 있는 읽기 전용 트랜잭션에서 실행합니다. 검사가 가리키는 모든 테이블과 열이 방금 읽은 카탈로그에 있을 때에만 그 검사를 실행하고, 검사가 비교하는 모든 값을 바인딩하며, 검사마다 숫자 하나만 돌려보내고 행은 절대 돌려보내지 않습니다. **사용자 지정 SQL** 및 **실패한 행** 검사는 에이전트 소유자가 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`를 설정한 곳에서만 실행됩니다. 다른 곳에서는 그렇다고 표시되며, 나머지 검사는 모두 실행됩니다.
 
 에이전트는 `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` 또는 수집기의 로그인으로 카탈로그를 읽고, `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` 또는 카탈로그의 로그인으로 검사를 실행합니다. 각각에는 아래 탭에 나열된 권한만 부여하세요. 에이전트의 README에 모든 변수가 나와 있습니다.
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다.
+`performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다. 데이터베이스를 지정하면 그 데이터베이스만 지켜보고, 비워 두고 `orders.*` 대신 `*.*` 에 권한을 부여하면 서버 자체 데이터베이스를 제외한, 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';

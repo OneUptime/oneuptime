@@ -11,8 +11,11 @@ import CommonAPI from "../../../Server/API/CommonAPI";
 import DataObservabilityAPI from "../../../Server/API/DataObservabilityAPI";
 import Queue from "../../../Server/Infrastructure/Queue";
 import DataAssetService from "../../../Server/Services/DataAssetService";
+import DataCheckService from "../../../Server/Services/DataCheckService";
+import DataReconciliationService from "../../../Server/Services/DataReconciliationService";
 import DataStoreService from "../../../Server/Services/DataStoreService";
 import DataObservabilityAttentionReader from "../../../Server/Utils/DataObservability/DataObservabilityAttentionReader";
+import DataObservabilityReadScope from "../../../Server/Utils/DataObservability/DataObservabilityReadScope";
 import { DATA_OBSERVABILITY_COLLECT_STORE_JOB } from "../../../Server/Utils/DataObservability/DataObservabilityJobs";
 import { FAILED_COLLECTION_RETRY_IN_MINUTES } from "../../../Server/Utils/DataObservability/DataObservabilityProbeCollect";
 import TableHealthIngest, {
@@ -26,6 +29,8 @@ import {
   ExpressRouter,
   NextFunction,
 } from "../../../Server/Utils/Express";
+import DataCheck from "../../../Models/DatabaseModels/DataCheck";
+import DataReconciliation from "../../../Models/DatabaseModels/DataReconciliation";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import {
@@ -89,15 +94,13 @@ type RouterLayer = {
 };
 
 // The route's own handler: the last of its stack, past sign-in and the product switch.
-function collectNowHandler(): RouteHandler {
+function postHandler(path: string): RouteHandler {
   const router: ExpressRouter = new DataObservabilityAPI().getRouter();
   const layer: RouterLayer | undefined = (
     router as unknown as { stack: Array<RouterLayer> }
   ).stack.find((candidate: RouterLayer): boolean => {
     return (
-      candidate.route?.path ===
-        DATA_OBSERVABILITY_API_ROUTES.collectNow(":id") &&
-      candidate.route.methods["post"] === true
+      candidate.route?.path === path && candidate.route.methods["post"] === true
     );
   });
   const stack: Array<{ handle: RouteHandler }> = layer?.route?.stack || [];
@@ -105,6 +108,10 @@ function collectNowHandler(): RouteHandler {
   expect(stack.length).toBeGreaterThan(0);
 
   return stack[stack.length - 1]!.handle;
+}
+
+function collectNowHandler(): RouteHandler {
+  return postHandler(DATA_OBSERVABILITY_API_ROUTES.collectNow(":id"));
 }
 
 function storeOf(fields: Partial<DataStore> = {}): DataStore {
@@ -234,6 +241,150 @@ describe("Collect Now", () => {
     expect(outcome.jobs).toEqual([]);
     expect(typeof outcome.sent?.["requestedAt"]).toBe("string");
     expect(outcome.updates).toHaveLength(1);
+  });
+
+  test("a Database Agent store is left to its agent's next poll for Collect Now, check Run Now, and reconciliation Run Now", async () => {
+    const serverId: ObjectID = new ObjectID(
+      "66666666-6666-4666-8666-000000000001",
+    );
+    const agentStore: DataStore = storeOf({
+      tableHealthDatabaseServerId: serverId,
+    });
+
+    const collectOutcome: Awaited<ReturnType<typeof collectNow>> =
+      await collectNow(agentStore);
+
+    expect(collectOutcome.error).toBe(null);
+    expect(collectOutcome.jobs).toEqual([]);
+    expect(collectOutcome.updates).toHaveLength(1);
+
+    // Check Run Now: Database Agent store is made due without queueing a worker job.
+    jest.restoreAllMocks();
+    const checkId: ObjectID = new ObjectID(
+      "77777777-7777-4777-8777-000000000001",
+    );
+    const check: DataCheck = new DataCheck();
+    check.id = checkId;
+    check.dataStoreId = STORE;
+
+    const addJobCheck: Mock<(...args: Array<unknown>) => unknown> = jest.fn();
+    const nextCheck: Mock<(...args: Array<unknown>) => unknown> = jest.fn();
+
+    jest
+      .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+      .mockResolvedValue(MEMBER_PROPS);
+    jest
+      .spyOn(DataObservabilityReadScope, "canChangeCheck")
+      .mockResolvedValue(true);
+    jest.spyOn(DataCheckService, "findOneBy").mockResolvedValue(check as never);
+    jest
+      .spyOn(DataCheckService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    jest
+      .spyOn(DataStoreService, "findOneBy")
+      .mockResolvedValue(agentStore as never);
+    jest
+      .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    jest.spyOn(Queue, "addJob").mockImplementation((async (
+      ...args: Array<unknown>
+    ) => {
+      addJobCheck(...args);
+    }) as never);
+    jest
+      .spyOn(Response, "sendJsonObjectResponse")
+      .mockImplementation((() => {}) as never);
+
+    await postHandler(DATA_OBSERVABILITY_API_ROUTES.checkRunNow(":id"))(
+      {
+        params: { id: checkId.toString() },
+        body: {},
+      } as unknown as ExpressRequest,
+      {} as ExpressResponse,
+      nextCheck as unknown as NextFunction,
+    );
+
+    expect(nextCheck).not.toHaveBeenCalled();
+    expect(addJobCheck).not.toHaveBeenCalled();
+
+    // Reconciliation Run Now: queues only the OneUptime side, never the Database Agent side.
+    jest.restoreAllMocks();
+    const recId: ObjectID = new ObjectID(
+      "88888888-8888-4888-8888-000000000001",
+    );
+    const directStoreId: ObjectID = new ObjectID(
+      "33333333-3333-4333-8333-000000000099",
+    );
+    const sourceCheckId: ObjectID = new ObjectID(
+      "77777777-7777-4777-8777-000000000011",
+    );
+    const targetCheckId: ObjectID = new ObjectID(
+      "77777777-7777-4777-8777-000000000012",
+    );
+    const reconciliation: DataReconciliation = new DataReconciliation();
+    reconciliation.id = recId;
+    reconciliation.sourceDataCheckId = sourceCheckId;
+    reconciliation.targetDataCheckId = targetCheckId;
+
+    const sourceCheck: DataCheck = new DataCheck();
+    sourceCheck.id = sourceCheckId;
+    sourceCheck.dataStoreId = STORE;
+    const targetCheck: DataCheck = new DataCheck();
+    targetCheck.id = targetCheckId;
+    targetCheck.dataStoreId = directStoreId;
+
+    const directStore: DataStore = storeOf({ id: directStoreId });
+    const addJobRec: Mock<(...args: Array<unknown>) => unknown> = jest.fn();
+    const nextRec: Mock<(...args: Array<unknown>) => unknown> = jest.fn();
+
+    jest
+      .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+      .mockResolvedValue(MEMBER_PROPS);
+    jest
+      .spyOn(DataReconciliationService, "findOneBy")
+      .mockResolvedValue(reconciliation as never);
+    jest
+      .spyOn(DataCheckService, "findBy")
+      .mockResolvedValue([sourceCheck, targetCheck] as never);
+    jest
+      .spyOn(DataCheckService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    jest.spyOn(DataStoreService, "findOneBy").mockImplementation((async (args: {
+      query: { _id: ObjectID };
+    }) => {
+      return args.query._id.toString() === STORE.toString()
+        ? agentStore
+        : directStore;
+    }) as never);
+    jest
+      .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined as never);
+    jest.spyOn(Queue, "addJob").mockImplementation((async (
+      ...args: Array<unknown>
+    ) => {
+      addJobRec(...args);
+    }) as never);
+    jest
+      .spyOn(Response, "sendJsonObjectResponse")
+      .mockImplementation((() => {}) as never);
+
+    await postHandler(
+      DATA_OBSERVABILITY_API_ROUTES.reconciliationRunNow(":id"),
+    )(
+      {
+        params: { id: recId.toString() },
+        body: {},
+      } as unknown as ExpressRequest,
+      {} as ExpressResponse,
+      nextRec as unknown as NextFunction,
+    );
+
+    expect(nextRec).not.toHaveBeenCalled();
+    expect(addJobRec).toHaveBeenCalledTimes(1);
+    expect(addJobRec.mock.calls[0]![3]).toEqual({
+      projectId: PROJECT.toString(),
+      dataStoreId: directStoreId.toString(),
+    });
   });
 });
 

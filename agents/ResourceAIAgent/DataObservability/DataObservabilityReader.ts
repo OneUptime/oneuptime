@@ -22,6 +22,7 @@ import {
   DatabaseAgentSnapshot,
   DatabaseAgentTable,
   DatabaseAgentWork,
+  doesDatabaseAgentEngineSupportServerWide,
 } from "../Common/Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
 import {
   DatabaseAgentCatalog,
@@ -250,21 +251,23 @@ export class MySqlReadOnlySession implements ReadOnlySession {
   }
 }
 
-// Opens a read-only session to one database with one login.
+// Opens a read-only session to one database (or server-wide on MySQL/MariaDB when databaseName is null) with one login.
 export async function openReadOnlySession(data: {
   drivers: DatabaseDriverFactory;
   engine: DatabaseAgentEngine;
   database: DatabaseSettings;
   login: DataObservabilityLogin;
-  databaseName: string;
+  databaseName: string | null;
 }): Promise<ReadOnlySession> {
   const options: DatabaseConnectOptions = {
     host: data.database.host,
     port: data.database.port,
     username: data.login.username,
     password: data.login.password,
-    database: data.databaseName,
-    ...(data.engine === "mysql" ? { mysqlDatabase: data.databaseName } : {}),
+    database: data.databaseName || "",
+    ...(data.engine === "mysql" && data.databaseName
+      ? { mysqlDatabase: data.databaseName }
+      : {}),
     tls: { mode: data.database.tls, ca: readCa(data.database) },
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     applicationName: APPLICATION_NAME,
@@ -605,6 +608,15 @@ export async function collectDatabase(data: {
   if (work.engine !== settings.engine) {
     return fail(
       `This Database Agent reads ${settings.engine === "mysql" ? "MySQL" : "PostgreSQL"} databases, and this database is read as ${work.engine === "mysql" ? "MySQL" : "PostgreSQL"}. Choose the agent of the server it is on.`,
+    );
+  }
+
+  if (
+    !work.databaseName &&
+    !doesDatabaseAgentEngineSupportServerWide(settings.engine)
+  ) {
+    return fail(
+      "Name the database on this PostgreSQL server to read, in this database's Settings.",
     );
   }
 

@@ -70838,5 +70838,7 @@
   "Nobody else on this step can approve this note, because everyone on it sent or already approved it. A Project Admin can add another approver in Settings > Public Note Approval.": "此步骤中没有其他人可以批准此备注，因为该步骤的所有人都已提交或已批准过它。项目管理员可以在“设置 > 公开备注审批”中添加其他审批人。",
   "Nobody in this step is an active project member yet, so nobody was notified. Notes wait until someone joins its teams, accepts their invitation, or is added in Settings > Public Note Approval.": "此步骤中目前没有活跃项目成员，因此无人收到通知。备注将等待有人加入其团队、接受邀请或在“设置 > 公开备注审批”中添加审批人。",
   "Nobody in this step is an active project member yet. Notes that reach it will wait until someone joins its teams, accepts their invitation, or is added.": "此步骤中目前没有活跃项目成员。到达该步骤的备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。",
-  "{{count}} approval steps have no active approvers yet: public notes that reach them will wait until someone joins their teams, accepts their invitation, or is added.": "有 {{count}} 个审批步骤目前还没有活跃审批人：到达这些步骤的公开备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。"
+  "{{count}} approval steps have no active approvers yet: public notes that reach them will wait until someone joins their teams, accepts their invitation, or is added.": "有 {{count}} 个审批步骤目前还没有活跃审批人：到达这些步骤的公开备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。",
+  "The Database Agent of {{server}} reads every database its login can read": "{{server}} 的 Database Agent 读取其登录账号可读的所有数据库",
+  "The database on that server to read. Leave empty to watch every database its login can read.": "要在该服务器上读取的数据库。留空以监控其登录账号可读的所有数据库。"
 }

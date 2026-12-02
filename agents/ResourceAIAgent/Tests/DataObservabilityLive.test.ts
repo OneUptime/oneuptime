@@ -1032,6 +1032,143 @@ for (const live of ENGINES) {
           await server.stop();
         }
       });
+
+      test("server-wide MySQL/MariaDB (databaseName null) reads every accessible user database, discovers new ones, excludes system schemas, and runs checks across databases", async (t: {
+        skip: (why: string) => void;
+      }) => {
+        if (live.engine !== "mysql") {
+          t.skip("server-wide collection is MySQL/MariaDB only");
+          return;
+        }
+
+        const extraDb: string = `${DATABASE}_billing`;
+        const hiddenDb: string = `${DATABASE}_hidden`;
+        const discoveredDb: string = `${DATABASE}_new`;
+
+        await live.admin(`
+          DROP DATABASE IF EXISTS ${extraDb};
+          DROP DATABASE IF EXISTS ${hiddenDb};
+          DROP DATABASE IF EXISTS ${discoveredDb};
+          CREATE DATABASE ${extraDb};
+          CREATE TABLE ${extraDb}.invoices (id INT PRIMARY KEY, total DECIMAL(10, 2) NOT NULL);
+          INSERT INTO ${extraDb}.invoices VALUES (1, 100.00), (2, 250.00);
+          CREATE DATABASE ${hiddenDb};
+          CREATE TABLE ${hiddenDb}.secrets (id INT PRIMARY KEY);
+          GRANT SHOW VIEW, REFERENCES ON ${extraDb}.* TO 'do_catalog'@'%', 'do_checks'@'%';
+          GRANT SELECT ON ${extraDb}.invoices TO 'do_checks'@'%';
+        `);
+
+        try {
+          // 1. Respects least-privilege grants: sees DATABASE and extraDb, NOT hiddenDb or system schemas.
+          const scoped: DatabaseAgentReport = await collect(
+            live,
+            settingsFor(live),
+            workFor(live, {
+              databaseName: null,
+              checks: [
+                check(CHECK_IDS["rowCount"]!, DataCheckType.RowCount, {
+                  schemaName: DATABASE,
+                  tableName: "orders",
+                }),
+                check(CHECK_IDS["sum"]!, DataCheckType.Sum, {
+                  schemaName: extraDb,
+                  tableName: "invoices",
+                  columnName: "total",
+                }),
+              ],
+              freshnessReads: [],
+            }),
+          );
+
+          assert.strictEqual(scoped.error, undefined, scoped.error || "");
+          assert.strictEqual(scoped.snapshot?.target.databaseName, null);
+
+          const schemas: Set<string> = new Set(
+            (scoped.snapshot?.tables || []).map((table: DatabaseAgentTable) => {
+              return table.schema;
+            }),
+          );
+
+          assert.ok(schemas.has(DATABASE), `expected ${DATABASE}`);
+          assert.ok(schemas.has(extraDb), `expected ${extraDb}`);
+          assert.ok(
+            !schemas.has(hiddenDb),
+            `must not see ungranted ${hiddenDb}`,
+          );
+
+          for (const systemSchema of [
+            "mysql",
+            "information_schema",
+            "performance_schema",
+            "sys",
+          ]) {
+            assert.ok(
+              !schemas.has(systemSchema),
+              `must not include system schema ${systemSchema}`,
+            );
+          }
+
+          assert.strictEqual(
+            valueOf(scoped.snapshot, CHECK_IDS["rowCount"]!),
+            5,
+          );
+          assert.strictEqual(valueOf(scoped.snapshot, CHECK_IDS["sum"]!), 350);
+
+          // 2. With *.* catalog grant, newly created databases are automatically discovered on the next collection while system schemas stay excluded.
+          await live.admin(`
+            GRANT SHOW VIEW, REFERENCES ON *.* TO 'do_catalog'@'%';
+            CREATE DATABASE ${discoveredDb};
+            CREATE TABLE ${discoveredDb}.events (id INT PRIMARY KEY);
+          `);
+
+          const autoDiscovered: DatabaseAgentReport = await collect(
+            live,
+            settingsFor(live),
+            workFor(live, {
+              databaseName: null,
+              checks: [],
+              freshnessReads: [],
+            }),
+          );
+
+          assert.strictEqual(
+            autoDiscovered.error,
+            undefined,
+            autoDiscovered.error || "",
+          );
+
+          const discoveredSchemas: Set<string> = new Set(
+            (autoDiscovered.snapshot?.tables || []).map(
+              (table: DatabaseAgentTable) => {
+                return table.schema;
+              },
+            ),
+          );
+
+          assert.ok(
+            discoveredSchemas.has(discoveredDb),
+            `expected auto-discovered ${discoveredDb}`,
+          );
+          assert.ok(
+            !discoveredSchemas.has("mysql") &&
+              !discoveredSchemas.has("information_schema") &&
+              !discoveredSchemas.has("performance_schema") &&
+              !discoveredSchemas.has("sys"),
+            `system schemas must stay excluded: ${Array.from(discoveredSchemas).join(", ")}`,
+          );
+        } finally {
+          await live
+            .admin(
+              `
+              REVOKE SHOW VIEW, REFERENCES ON *.* FROM 'do_catalog'@'%';
+              DROP DATABASE IF EXISTS ${extraDb};
+              DROP DATABASE IF EXISTS ${hiddenDb};
+              DROP DATABASE IF EXISTS ${discoveredDb};
+            `,
+            )
+            .catch(() => {});
+        }
+      });
     },
   );
 }

@@ -243,6 +243,103 @@ describe("findUsageStore", () => {
       }),
     ).toBe(null);
   });
+
+  test("server-wide MySQL and ClickHouse stores (databaseName null) match any database on their server", () => {
+    const mysqlServerWide: UsageStore = {
+      dataStoreId: "store-mysql-all",
+      kind: DataStoreKind.MySql,
+      databaseName: null,
+      serverAddress: "mysql-prod.internal",
+    };
+    const mysqlStagingWide: UsageStore = {
+      dataStoreId: "store-mysql-staging",
+      kind: DataStoreKind.MySql,
+      databaseName: null,
+      serverAddress: "mysql-staging.internal",
+    };
+    const clickhouseWide: UsageStore = {
+      dataStoreId: "store-ch-all",
+      kind: DataStoreKind.ClickHouse,
+      databaseName: null,
+      serverAddress: "ch.internal",
+    };
+    const postgresNoDb: UsageStore = {
+      dataStoreId: "store-pg-empty",
+      kind: DataStoreKind.PostgreSql,
+      databaseName: null,
+      serverAddress: "pg.internal",
+    };
+
+    // Single server-wide MySQL store matches any dbNamespace.
+    expect(
+      findUsageStore({
+        row: row({
+          dbSystem: "mysql",
+          dbNamespace: "tenant_a",
+          serverAddress: "mysql-prod.internal",
+        }),
+        stores: [mysqlServerWide],
+      })?.dataStoreId,
+    ).toBe("store-mysql-all");
+
+    // Exact database-named store wins over a server-wide store when both exist.
+    expect(
+      findUsageStore({
+        row: row({
+          dbSystem: "mysql",
+          dbNamespace: "billing",
+          serverAddress: "billing-db",
+        }),
+        stores: [BILLING_STORE, mysqlServerWide],
+      })?.dataStoreId,
+    ).toBe("store-billing");
+
+    // Two server-wide MySQL stores disambiguate by host, or return null when ambiguous.
+    expect(
+      findUsageStore({
+        row: row({
+          dbSystem: "mariadb",
+          dbNamespace: "tenant_a",
+          serverAddress: "mysql-staging.internal:3306",
+        }),
+        stores: [mysqlServerWide, mysqlStagingWide],
+      })?.dataStoreId,
+    ).toBe("store-mysql-staging");
+    expect(
+      findUsageStore({
+        row: row({
+          dbSystem: "mysql",
+          dbNamespace: "tenant_a",
+          serverAddress: "",
+        }),
+        stores: [mysqlServerWide, mysqlStagingWide],
+      }),
+    ).toBe(null);
+
+    // ClickHouse server-wide store matches any dbNamespace.
+    expect(
+      findUsageStore({
+        row: row({
+          dbSystem: "clickhouse",
+          dbNamespace: "analytics",
+          serverAddress: "ch.internal",
+        }),
+        stores: [clickhouseWide],
+      })?.dataStoreId,
+    ).toBe("store-ch-all");
+
+    // PostgreSQL is never server-wide: databaseName null does not wildcard-match.
+    expect(
+      findUsageStore({
+        row: row({
+          dbSystem: "postgresql",
+          dbNamespace: "orders",
+          serverAddress: "pg.internal",
+        }),
+        stores: [postgresNoDb],
+      }),
+    ).toBe(null);
+  });
 });
 
 describe("findUsageAsset", () => {
@@ -350,5 +447,104 @@ describe("matchSpanTableUsage", () => {
         assets: ASSETS,
       }),
     ).toBe(null);
+  });
+
+  test("a server-wide MySQL or ClickHouse store qualifies bare table names with db.namespace", () => {
+    const mysqlServerWide: UsageStore = {
+      dataStoreId: "store-mysql-all",
+      kind: DataStoreKind.MySql,
+      databaseName: null,
+      serverAddress: "mysql-prod.internal",
+    };
+    const clickhouseWide: UsageStore = {
+      dataStoreId: "store-ch-all",
+      kind: DataStoreKind.ClickHouse,
+      databaseName: null,
+      serverAddress: "ch.internal",
+    };
+    const serverWideAssets: Array<UsageAsset> = [
+      {
+        dataAssetId: "asset-orders-invoices",
+        dataStoreId: "store-mysql-all",
+        schemaName: "orders",
+        name: "invoices",
+      },
+      {
+        dataAssetId: "asset-billing-invoices",
+        dataStoreId: "store-mysql-all",
+        schemaName: "billing",
+        name: "invoices",
+      },
+      {
+        dataAssetId: "asset-ch-events",
+        dataStoreId: "store-ch-all",
+        schemaName: "analytics",
+        name: "events",
+      },
+    ];
+
+    // Bare "invoices" with dbNamespace "billing" matches billing.invoices, not orders.invoices.
+    expect(
+      matchSpanTableUsage({
+        row: row({
+          dbSystem: "mysql",
+          dbNamespace: "billing",
+          serverAddress: "mysql-prod.internal",
+          collection: "invoices",
+          operation: "SELECT",
+        }),
+        stores: [mysqlServerWide],
+        assets: serverWideAssets,
+      }),
+    ).toEqual({
+      asset: serverWideAssets[1],
+      accessKind: DataAssetAccessKind.Read,
+      operation: "SELECT",
+    });
+
+    // Qualified "`orders`.`invoices`" keeps its explicit schema even when dbNamespace differs.
+    expect(
+      matchSpanTableUsage({
+        row: row({
+          dbSystem: "mysql",
+          dbNamespace: "billing",
+          serverAddress: "mysql-prod.internal",
+          collection: "`orders`.`invoices`",
+          operation: "INSERT",
+        }),
+        stores: [mysqlServerWide],
+        assets: serverWideAssets,
+      })?.asset.dataAssetId,
+    ).toBe("asset-orders-invoices");
+
+    // Bare "invoices" targeting a database that has no such table matches nothing (never leaks into another database).
+    expect(
+      matchSpanTableUsage({
+        row: row({
+          dbSystem: "mysql",
+          dbNamespace: "other_db",
+          serverAddress: "mysql-prod.internal",
+          collection: "invoices",
+          operation: "SELECT",
+        }),
+        stores: [mysqlServerWide],
+        assets: serverWideAssets,
+      }),
+    ).toBe(null);
+
+    // ClickHouse server-wide store qualifies bare table name with dbNamespace too.
+    expect(
+      matchSpanTableUsage({
+        row: row({
+          dbSystem: "clickhouse",
+          dbNamespace: "analytics",
+          serverAddress: "ch.internal",
+          collection: "events",
+          operation: "INSERT",
+        }),
+        stores: [clickhouseWide],
+        assets: serverWideAssets,
+      })?.asset.dataAssetId,
+    ).toBe("asset-ch-events");
   });
 });

@@ -13,7 +13,7 @@ Under **Dataobservabilitet > Databaser** vælger du **Forbind en database** og d
 
 - **OneUptime forbinder**: indsæt en forbindelsesstreng. Den gemmes krypteret, bruges kun af OneUptimes workers og vises aldrig igen.
 - **En sonde i mit netværk forbinder**: vælg en af dine sonder, og angiv navnet på den miljøvariabel på sonden, der indeholder forbindelsesstrengen, f.eks. `ORDERS_DB_URL`. Forbindelsesstrengen forlader aldrig dit netværk. Se [Brugerdefinerede sonder](/docs/probe/custom-probe).
-- **Min Database Agent forbinder**: vælg den databaseserver, som dens [Database Agent](/docs/telemetry/databases) allerede kører ved siden af, og angiv den database på den, der skal læses. Agenten læser den med logins fra sit eget miljø, så intet login gemmes i OneUptime. Se [Via en Database Agent](#via-en-database-agent).
+- **Min Database Agent forbinder**: vælg den databaseserver, som dens [Database Agent](/docs/telemetry/databases) allerede kører ved siden af, og angiv den database på den, der skal læses (eller lad databasenavnet stå tomt på MySQL og MariaDB for at overvåge alle databaser, som dens login kan læse). Agenten læser den med logins fra sit eget miljø, så intet login gemmes i OneUptime. Se [Via en Database Agent](#via-en-database-agent).
 
 En database, der allerede er forbundet til Datasikkerhed, overvåges også, uden at du skal forbinde noget, og det samme gælder hvert BigQuery-datasæt, som din [cloudforbindelse](/docs/telemetry/cloud-accounts) har fundet.
 
@@ -25,7 +25,7 @@ En database, der allerede er forbundet til Datasikkerhed, overvåges også, uden
 
 En Database Agent når allerede sin databaseserver og sender dens metrikker. Den kan også læse serverens PostgreSQL-, MySQL- og MariaDB-databaser for Dataobservabilitet, når dens ejer slår det til: tilføj `ONEUPTIME_DATA_OBSERVABILITY=true` til agentens `.env`, og kør `docker compose up -d`. Indtil da vises agenten med **Dataobservabilitet slået fra**, og en database, der er forbundet via den, fortæller, hvad du skal gøre.
 
-OneUptime fortæller agenten, hvilken database den skal læse, og hvilke tjek der skal køres, hvert med sin type og den tabel og de kolonner, det læser. Den sender aldrig en sætning eller et login. Agenten bygger selv hver sætning ud fra de samme faste former, som OneUptimes egne collectorer bruger, og kører hver i en skrivebeskyttet transaktion med en grænse på 30 sekunder. Den kører kun et tjek, når hver tabel og kolonne, det nævner, findes i det katalog, den lige har læst, binder hver værdi, tjekket sammenligner med, og sender ét tal pr. tjek tilbage, aldrig en række. Tjek af typen **Brugerdefineret SQL** og **Fejlende rækker** kører kun, hvor agentens ejer sætter `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; andre steder siger de det, og alle andre tjek kører.
+OneUptime fortæller agenten, hvilken database den skal læse (eller alle tilgængelige ikke-systemdatabaser på en MySQL- eller MariaDB-server, når ingen database er angivet), og hvilke tjek der skal køres, hvert med sin type og den tabel og de kolonner, det læser. Den sender aldrig en sætning eller et login. Agenten bygger selv hver sætning ud fra de samme faste former, som OneUptimes egne collectorer bruger, og kører hver i en skrivebeskyttet transaktion med en grænse på 30 sekunder. Den kører kun et tjek, når hver tabel og kolonne, det nævner, findes i det katalog, den lige har læst, binder hver værdi, tjekket sammenligner med, og sender ét tal pr. tjek tilbage, aldrig en række. Tjek af typen **Brugerdefineret SQL** og **Fejlende rækker** kører kun, hvor agentens ejer sætter `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; andre steder siger de det, og alle andre tjek kører.
 
 Agenten læser kataloget med `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` eller collectorens login og kører tjek med `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` eller katalogets login: giv hvert kun det, fanerne nedenfor viser for det. Agentens README viser alle variabler.
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` lader OneUptime se skrivninger og læsninger mellem indsamlingerne; uden den viser `information_schema.TABLES` stadig, hvornår hver tabel sidst blev ændret.
+`performance_schema` lader OneUptime se skrivninger og læsninger mellem indsamlingerne; uden den viser `information_schema.TABLES` stadig, hvornår hver tabel sidst blev ændret. Angiv en database for kun at overvåge den, eller udelad den (og giv rettigheder på `*.*` i stedet for `orders.*`) for at overvåge alle databaser, som loginet kan læse, undtagen serverens egne.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';

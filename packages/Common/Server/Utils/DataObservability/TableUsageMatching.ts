@@ -99,6 +99,13 @@ const EXTRA_SYSTEM_KINDS: Readonly<Record<string, DataStoreKind>> = {
   "aws.athena": DataStoreKind.AwsAthena,
 };
 
+// The kinds whose schema is their database, so a store with no database name reads every accessible one.
+export const SERVER_WIDE_STORE_KINDS: ReadonlyArray<DataStoreKind> = [
+  DataStoreKind.MongoDb,
+  DataStoreKind.MySql,
+  DataStoreKind.ClickHouse,
+];
+
 // The schema a table is in when a statement names it alone.
 const DEFAULT_SCHEMAS: Readonly<Partial<Record<DataStoreKind, string>>> = {
   [DataStoreKind.PostgreSql]: "public",
@@ -235,9 +242,9 @@ export function findUsageStore(data: {
   }
 
   const named: Array<UsageStore> = ofKind.filter((store: UsageStore) => {
-    // A MongoDB store that names no database reads every one.
+    // A MongoDB, MySQL or ClickHouse store that names no database reads every accessible one.
     if (store.databaseName === null) {
-      return kind === DataStoreKind.MongoDb;
+      return SERVER_WIDE_STORE_KINDS.includes(kind);
     }
 
     return normalizeName(store.databaseName) === database;
@@ -344,14 +351,29 @@ export function matchSpanTableUsage(data: {
     return null;
   }
 
-  const collection: CollectionName | null =
+  const parsedCollection: CollectionName | null =
     store.kind === DataStoreKind.MongoDb
       ? parseMongoCollectionName(data.row)
       : parseCollectionName(data.row.collection);
 
-  if (!collection) {
+  if (!parsedCollection) {
     return null;
   }
+
+  /*
+   * MySQL's and ClickHouse's schema is the database: when a span names a
+   * bare table under db.namespace, qualify it with that database so a
+   * server-wide store matches only that database's table.
+   */
+  const collection: CollectionName =
+    parsedCollection.schema === null &&
+    (store.kind === DataStoreKind.MySql ||
+      store.kind === DataStoreKind.ClickHouse)
+      ? {
+          schema: readNamespaceDatabase(data.row.dbNamespace),
+          table: parsedCollection.table,
+        }
+      : parsedCollection;
 
   const asset: UsageAsset | null = findUsageAsset({
     store,

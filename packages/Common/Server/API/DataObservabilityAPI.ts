@@ -41,7 +41,6 @@ import DataObservabilityReadScope, {
 } from "../Utils/DataObservability/DataObservabilityReadScope";
 import {
   DATA_OBSERVABILITY_API_ROUTES,
-  DataObservabilityAgentState,
   DataObservabilityAiAppTable,
   DataObservabilityAttentionCountResponse,
   DataObservabilityBiConnectionSummary,
@@ -177,6 +176,7 @@ import DataObservabilityStoreSettings, {
 import DataObservabilityDatabaseAgents, {
   DatabaseAgentOfServer,
   getDatabaseAgentEngineOfKind,
+  getDatabaseAgentStateForStore,
 } from "../Utils/DataObservability/DataObservabilityDatabaseAgents";
 
 /*
@@ -1245,7 +1245,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           });
         }
 
-        // Each side's store collects right away, unless a probe does on its next poll.
+        // Each side's store collects right away, unless a probe or Database Agent does on its next poll.
         for (const dataStoreId of new Set(
           checks.map((check: DataCheck): string => {
             return check.dataStoreId!.toString();
@@ -1253,7 +1253,11 @@ export default class DataObservabilityAPI extends BaseAPI<
         )) {
           const store: DataStore | null = await DataStoreService.findOneBy({
             query: { _id: new ObjectID(dataStoreId), projectId },
-            select: { _id: true, scanProbeId: true },
+            select: {
+              _id: true,
+              scanProbeId: true,
+              tableHealthDatabaseServerId: true,
+            },
             props: { isRoot: true },
           });
 
@@ -1263,7 +1267,10 @@ export default class DataObservabilityAPI extends BaseAPI<
               data: { nextTableHealthCollectionAt: now } as never,
             });
 
-            if (!store.scanProbeId) {
+            if (
+              getDataObservabilityCollector(store) ===
+              DataObservabilityCollector.OneUptime
+            ) {
               await queueTableHealthCollection({
                 projectId,
                 dataStoreId: store.id,
@@ -1406,7 +1413,11 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         const store: DataStore | null = await DataStoreService.findOneBy({
           query: { _id: check.dataStoreId, projectId },
-          select: { _id: true, scanProbeId: true },
+          select: {
+            _id: true,
+            scanProbeId: true,
+            tableHealthDatabaseServerId: true,
+          },
           props: { isRoot: true },
         });
 
@@ -1416,8 +1427,11 @@ export default class DataObservabilityAPI extends BaseAPI<
             data: { nextTableHealthCollectionAt: now } as never,
           });
 
-          // A probe's store is collected at its probe's next poll.
-          if (!store.scanProbeId) {
+          // A probe's or Database Agent's store is collected at its next poll.
+          if (
+            getDataObservabilityCollector(store) ===
+            DataObservabilityCollector.OneUptime
+          ) {
             await queueTableHealthCollection({
               projectId,
               dataStoreId: store.id,
@@ -1833,6 +1847,7 @@ export default class DataObservabilityAPI extends BaseAPI<
       cloudConnectionId: true,
       watchedPaths: true,
       tableHealthDatabaseServerId: true,
+      tableHealthDatabaseName: true,
       tableHealthRemovedAt: true,
     };
     const stores: Array<DataStore> = [
@@ -1947,7 +1962,11 @@ export default class DataObservabilityAPI extends BaseAPI<
           ...(collector === DataObservabilityCollector.DatabaseAgent
             ? {
                 databaseServerName: agent?.server.name || null,
-                agentState: agent?.state || DataObservabilityAgentState.NoAgent,
+                agentState: getDatabaseAgentStateForStore({
+                  agentOfServer: agent,
+                  kind: store.kind,
+                  databaseName: store.tableHealthDatabaseName,
+                }),
               }
             : {}),
           status: store.tableHealthStatus || null,
@@ -2342,7 +2361,8 @@ export default class DataObservabilityAPI extends BaseAPI<
     const probeConnectionVariable: unknown = body["probeConnectionVariable"];
     const databaseServerIdValue: unknown = body["databaseServerId"];
     let probe: Probe | null = null;
-    let agent: { server: DatabaseServer; databaseName: string } | null = null;
+    let agent: { server: DatabaseServer; databaseName: string | null } | null =
+      null;
 
     if (typeof databaseServerIdValue === "string" && databaseServerIdValue) {
       // A Database Agent that already reaches the database (#11148): no login leaves it.
@@ -2417,7 +2437,9 @@ export default class DataObservabilityAPI extends BaseAPI<
 
     if (agent) {
       store.tableHealthDatabaseServerId = agent.server.id!;
-      store.tableHealthDatabaseName = agent.databaseName;
+      if (agent.databaseName !== null) {
+        store.tableHealthDatabaseName = agent.databaseName;
+      }
     } else if (probe?.id) {
       store.scanProbeId = probe.id;
       store.probeConnectionVariable = probeConnectionVariable as string;
@@ -2447,7 +2469,7 @@ export default class DataObservabilityAPI extends BaseAPI<
     connectionString: string;
     probe: Probe | null;
     probeConnectionVariable: string | undefined;
-    agent: { server: DatabaseServer; databaseName: string } | null;
+    agent: { server: DatabaseServer; databaseName: string | null } | null;
   }): Promise<DataObservabilityConnectStoreResponse> {
     if (!ObjectID.isValidUUID(data.dataStoreId)) {
       throw new BadDataException("Database not found.");

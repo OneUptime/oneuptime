@@ -70838,5 +70838,7 @@
   "Nobody else on this step can approve this note, because everyone on it sent or already approved it. A Project Admin can add another approver in Settings > Public Note Approval.": "このステップの全員がこのメモを送信済みまたは承認済みのため、他に承認できる人がいません。プロジェクト管理者は 設定 > 公開メモの承認 で別の承認者を追加できます。",
   "Nobody in this step is an active project member yet, so nobody was notified. Notes wait until someone joins its teams, accepts their invitation, or is added in Settings > Public Note Approval.": "このステップにはまだアクティブなプロジェクトメンバーがいないため、誰にも通知されていません。誰かがチームに参加するか、招待を承諾するか、設定 > 公開メモの承認 で追加されるまで待機します。",
   "Nobody in this step is an active project member yet. Notes that reach it will wait until someone joins its teams, accepts their invitation, or is added.": "このステップにはまだアクティブなプロジェクトメンバーがいません。そこに到達したメモは、誰かがチームに参加するか、招待を承諾するか、追加されるまで待機します。",
-  "{{count}} approval steps have no active approvers yet: public notes that reach them will wait until someone joins their teams, accepts their invitation, or is added.": "まだアクティブな承認者がいない承認ステップが {{count}} 件あります。それらに到達した公開メモは、誰かがチームに参加するか、招待を承諾するか、追加されるまで待機します。"
+  "{{count}} approval steps have no active approvers yet: public notes that reach them will wait until someone joins their teams, accepts their invitation, or is added.": "まだアクティブな承認者がいない承認ステップが {{count}} 件あります。それらに到達した公開メモは、誰かがチームに参加するか、招待を承諾するか、追加されるまで待機します。",
+  "The Database Agent of {{server}} reads every database its login can read": "{{server}} のデータベースエージェントがログインで読み取れるすべてのデータベースを読み取ります",
+  "The database on that server to read. Leave empty to watch every database its login can read.": "そのサーバー上で読み取るデータベース。空のままにすると、ログインで読み取れるすべてのデータベースを監視します。"
 }
