@@ -84,6 +84,23 @@ Claude में **Customize → Connectors** खोलें, **Add custom conn
   }
 }
 ```
+@tab ChatGPT
+ChatGPT में सेटिंग्स > ऐप्स और कनेक्टर्स खोलें, बनाएँ चुनें और `https://oneuptime.com/mcp` दर्ज करें। जब ChatGPT को पहली बार आपके डेटा की ज़रूरत होगी, वह आपसे OneUptime में साइन इन करने को कहेगा।
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+फिर साइन इन करने के लिए `codex mcp login oneuptime` चलाएँ।
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 MCP ऑथराइज़ेशन का समर्थन करने वाला कोई भी दूसरा क्लाइंट इसी तरह काम करता है: उसे पता दें और बाकी सब वह खुद खोज लेता है। प्रोटोकॉल के लिए [साइन इन करना (OAuth 2.1)](#साइन-इन-करना-oauth-21) देखें।
@@ -205,6 +222,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

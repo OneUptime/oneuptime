@@ -77,7 +77,7 @@ const ALLOWED_ANYWHERE: Record<string, { count: number; why: string }> = {
     why: "placeholders that are code: a repository path and a trace id",
   },
   "Components/Mcp/McpConnectSetup.ts": {
-    count: 7,
+    count: 12,
     why: "MCP client commands and JSON configs a reader copies as they are",
   },
   "Components/MicrosoftTeams/MicrosoftTeamsIntegration.tsx": {
