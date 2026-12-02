@@ -1288,6 +1288,7 @@ const EMPTY_TABLES = [
   "AlertNoteTemplate",
   "AlertCustomField",
   "MonitorCustomField",
+  "MonitorProbe",
   "StatusPageCustomField",
   "TeamMember",
   "TeamPermission",
