@@ -152,6 +152,8 @@ function HealthTile({
     </AppText>
   );
 
+  const isEmphasized: boolean = emphasize && count > 0;
+
   return (
     <Pressable
       testID={`monitor-summary-${label}`}
@@ -170,9 +172,10 @@ function HealthTile({
           flex: stacked ? undefined : 1,
           flexDirection: stacked ? "row" : "column",
           alignItems: stacked ? "center" : "flex-start",
-          gap: stacked ? spacing.md : spacing.xs,
+          gap: stacked ? spacing.md : spacing.xs + 2,
           padding: spacing.md,
           borderRadius: radius.lg,
+          overflow: "hidden",
           borderWidth: selected ? 2 : 1,
           borderColor: selected ? color : theme.colors.borderSubtle,
           backgroundColor: selected
@@ -184,11 +187,42 @@ function HealthTile({
         };
       }}
     >
-      <View style={stacked ? undefined : { marginBottom: spacing.xs }}>
-        <IconBadge name={iconName} color={color} size="sm" />
-      </View>
-      {stacked ? labelText : countText}
-      {stacked ? countText : labelText}
+      {selected || isEmphasized ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 2.5,
+            backgroundColor: color,
+          }}
+        />
+      ) : null}
+      {stacked ? (
+        <>
+          <IconBadge name={iconName} color={color} size="sm" />
+          {labelText}
+          {countText}
+        </>
+      ) : (
+        <>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              width: "100%",
+              gap: spacing.xs,
+            }}
+          >
+            <IconBadge name={iconName} color={color} size="sm" />
+            {countText}
+          </View>
+          {labelText}
+        </>
+      )}
     </Pressable>
   );
 }
