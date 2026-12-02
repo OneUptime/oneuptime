@@ -1091,7 +1091,6 @@ export default function IncidentEpisodeDetailScreen({
               }
             }}
             title="Status Page Updates"
-            iconName="globe-outline"
             actionLabel="Post Update"
             testIDPrefix="public-notes"
             badgeLabel="Public"

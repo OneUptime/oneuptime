@@ -306,7 +306,7 @@ export default function CriticalAlertSoundScreen(): React.JSX.Element {
       }}
     >
       <ScreenIntro
-        title="Alarm sound"
+        title="Alarm Sound"
         description="What critical on-call pages play on this phone. Pick one you will not sleep through - press play to hear each."
         compact
         style={{ marginBottom: 0 }}

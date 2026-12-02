@@ -84,7 +84,7 @@ describe("OnCallStatusCard on duty", () => {
     );
 
     expect(screen.getByText("You're on call")).toBeTruthy();
-    expect(screen.getByText("ON CALL")).toBeTruthy();
+    expect(screen.getByText("On call")).toBeTruthy();
     expect(screen.getByText("Handoff in 3h")).toBeTruthy();
     expect(screen.getByText("Today 3:00 PM")).toBeTruthy();
   });
@@ -176,7 +176,7 @@ describe("OnCallStatusCard off duty", () => {
     );
 
     expect(screen.getByText("You're not on call")).toBeTruthy();
-    expect(screen.getByText("OFF CALL")).toBeTruthy();
+    expect(screen.getByText("Off call")).toBeTruthy();
     expect(screen.getByText("Next shift starts in 1d 2h")).toBeTruthy();
   });
 
@@ -190,7 +190,7 @@ describe("OnCallStatusCard off duty", () => {
 
   test("renders no handoff row at all when neither timestamp exists", async (): Promise<void> => {
     /*
-     * An empty meta row would leave two uppercase labels over blank space,
+     * An empty meta row would leave two labels over blank space,
      * which reads as a failed load rather than as "nothing scheduled".
      */
     await render(<OnCallStatusCard now={NOW} summary={summary()} />);
@@ -212,8 +212,8 @@ describe("OnCallStatusCard while loading", () => {
 
     expect(screen.getByText("Checking your duty status")).toBeTruthy();
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
-    expect(screen.getByText("CHECKING")).toBeTruthy();
+    expect(screen.queryByText("Off call")).toBeNull();
+    expect(screen.getByText("Checking")).toBeTruthy();
   });
 
   test("hides stale handoff information while status is being established", async (): Promise<void> => {
@@ -227,7 +227,7 @@ describe("OnCallStatusCard while loading", () => {
         isLoading
       />,
     );
-    expect(screen.queryByText("ON CALL")).toBeNull();
+    expect(screen.queryByText("On call")).toBeNull();
     expect(screen.queryByText("Handoff")).toBeNull();
   });
 });
@@ -282,12 +282,12 @@ describe("OnCallStatusCard when the duty read failed", () => {
     );
 
     expect(screen.getByText("Could not load your on-call status")).toBeTruthy();
-    expect(screen.getByText("STATUS UNKNOWN")).toBeTruthy();
+    expect(screen.getByText("Status unknown")).toBeTruthy();
     expect(
       screen.getByText(/could not confirm whether you are on call/i),
     ).toBeTruthy();
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
+    expect(screen.queryByText("Off call")).toBeNull();
     expect(screen.queryByText(/Next shift starts in/)).toBeNull();
     expect(screen.queryByText("Next shift")).toBeNull();
 
@@ -298,7 +298,7 @@ describe("OnCallStatusCard when the duty read failed", () => {
   test("offers no retry button when there is nothing to call", async (): Promise<void> => {
     await render(<OnCallStatusCard now={NOW} summary={summary()} isError />);
 
-    expect(screen.getByText("STATUS UNKNOWN")).toBeTruthy();
+    expect(screen.getByText("Status unknown")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -307,8 +307,8 @@ describe("OnCallStatusCard when the duty read failed", () => {
       <OnCallStatusCard now={NOW} summary={summary()} isLoading isError />,
     );
 
-    expect(screen.getByText("CHECKING")).toBeTruthy();
-    expect(screen.queryByText("STATUS UNKNOWN")).toBeNull();
+    expect(screen.getByText("Checking")).toBeTruthy();
+    expect(screen.queryByText("Status unknown")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -351,7 +351,7 @@ describe("OnCallStatusCard surfaces in light mode", () => {
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
       lightColors.oncallActiveBg,
     );
-    expect(screen.getByText("ON CALL")).toHaveStyle({
+    expect(screen.getByText("On call")).toHaveStyle({
       color: lightColors.oncallActive,
     });
     expect(flatStyle("oncall-status-meta").borderTopColor).toBe(
@@ -410,7 +410,7 @@ describe("OnCallStatusCard surfaces in light mode", () => {
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
       lightColors.statusWarningBg,
     );
-    expect(screen.getByText("STATUS UNKNOWN")).toHaveStyle({
+    expect(screen.getByText("Status unknown")).toHaveStyle({
       color: lightColors.statusWarning,
     });
   });
@@ -504,7 +504,7 @@ describe("OnCallStatusCard in dark mode", () => {
     expect(screen.getByText("Checking your duty status")).toHaveStyle({
       color: darkColors.textPrimary,
     });
-    expect(screen.queryByText("ON CALL")).toBeNull();
+    expect(screen.queryByText("On call")).toBeNull();
     expect(flatStyle("oncall-status-card").backgroundColor).toBe(
       darkColors.backgroundElevated,
     );
@@ -528,7 +528,7 @@ describe("OnCallStatusCard in dark mode", () => {
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
       darkColors.statusWarningBg,
     );
-    expect(screen.getByText("STATUS UNKNOWN")).toHaveStyle({
+    expect(screen.getByText("Status unknown")).toHaveStyle({
       color: darkColors.statusWarning,
     });
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();

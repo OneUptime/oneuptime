@@ -433,9 +433,10 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
         segments={[
           {
             key: "unacknowledged",
-            label: `Unacknowledged (${unacknowledgedCount})`,
+            label: "Unacknowledged",
+            count: unacknowledgedCount,
           },
-          { key: "all", label: `All (${pages.length})` },
+          { key: "all", label: "All", count: pages.length },
         ]}
         selected={filter}
         onSelect={(key: PageFilter) => {

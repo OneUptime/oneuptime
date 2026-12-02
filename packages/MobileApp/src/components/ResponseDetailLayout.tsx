@@ -804,8 +804,13 @@ export function CommanderActionGrid({
               size={22}
               color={theme.colors.actionPrimary}
             />
+            {/*
+             * Two lines, so a longer label ("Declare incident" on a narrow
+             * phone) wraps under its icon instead of losing its last word.
+             * The tiles of a row stretch to the tallest of them.
+             */}
             <Text
-              numberOfLines={1}
+              numberOfLines={2}
               style={{
                 ...typography.footnote,
                 fontWeight: item.emphasized ? "600" : "500",

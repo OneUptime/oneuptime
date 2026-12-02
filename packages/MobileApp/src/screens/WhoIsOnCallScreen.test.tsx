@@ -319,13 +319,13 @@ describe("WhoIsOnCallScreen", () => {
     ];
     await render(<WhoIsOnCallScreen />);
     expect(screen.getByText("1 of 2 schedules covered")).toBeTruthy();
-    await fireEvent.press(screen.getByText("Needs cover (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "Needs cover (1)" }));
     expect(screen.queryByTestId("roster-card-covered")).toBeNull();
     expect(screen.getByTestId("roster-card-gap")).toBeTruthy();
     await fireEvent.changeText(screen.getByTestId("roster-search"), "Priya");
     expect(screen.getByText("No schedules match that search.")).toBeTruthy();
     expect(screen.getByText("1 of 2 schedules covered")).toBeTruthy();
-    await fireEvent.press(screen.getByText("On call (1)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "On call (1)" }));
     expect(screen.getByTestId("roster-card-covered")).toBeTruthy();
     expect(screen.queryByTestId("roster-card-gap")).toBeNull();
     expect(
@@ -339,7 +339,7 @@ describe("WhoIsOnCallScreen", () => {
       entry("covered", "Primary", { _id: "priya", name: "Priya Rao" }),
     ];
     await render(<WhoIsOnCallScreen />);
-    await fireEvent.press(screen.getByText("Needs cover (0)"));
+    await fireEvent.press(screen.getByRole("tab", { name: "Needs cover (0)" }));
     expect(
       screen.getByText("No coverage gaps. Every schedule has someone on call."),
     ).toBeTruthy();

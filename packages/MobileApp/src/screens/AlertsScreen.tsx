@@ -58,6 +58,14 @@ import {
   getAcknowledgedState,
   isAcknowledgedById,
 } from "../utils/acknowledgedState";
+import {
+  acknowledgeEach,
+  confirmAcknowledgeAll,
+  describeAcknowledgeAll,
+  type AcknowledgeOutcome,
+  type BulkAcknowledgeSummary,
+  type RecordNoun,
+} from "../utils/bulkAcknowledge";
 import { DEFAULT_LIST_FETCH_LIMIT } from "../hooks/useAllProjectIncidents";
 import { useAllProjectAlerts } from "../hooks/useAllProjectAlerts";
 import { useAllProjectAlertEpisodes } from "../hooks/useAllProjectAlertEpisodes";
@@ -162,6 +170,8 @@ interface AlertSection {
   data: ProjectAlertItem[];
 }
 
+const ALERT_NOUN: RecordNoun = { one: "alert", many: "alerts" };
+
 interface EpisodeSection {
   title: string;
   isActive: boolean;
@@ -215,6 +225,7 @@ export default function AlertsScreen({
   const busyIdsRef: React.MutableRefObject<Set<string>> = useRef<Set<string>>(
     new Set(),
   );
+  const [acknowledgingAll, setAcknowledgingAll] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState(false);
   const navigation: NavProp = useNavigation<NavProp>();
   const route: RouteProp<AlertsStackParamList, "AlertsList"> =
@@ -420,7 +431,10 @@ export default function AlertsScreen({
     );
   }, [allEpisodes, search, sortOrder]);
 
-  const alertSections: AlertSection[] = useMemo(() => {
+  const [activeAlerts, resolvedAlerts] = useMemo((): [
+    ProjectAlertItem[],
+    ProjectAlertItem[],
+  ] => {
     const active: ProjectAlertItem[] = [];
     const resolved: ProjectAlertItem[] = [];
     for (const wrapped of filteredAlerts) {
@@ -431,6 +445,12 @@ export default function AlertsScreen({
         active.push(wrapped);
       }
     }
+    return [active, resolved];
+  }, [filteredAlerts, resolvedStateIds]);
+
+  const alertSections: AlertSection[] = useMemo(() => {
+    const active: ProjectAlertItem[] = activeAlerts;
+    const resolved: ProjectAlertItem[] = resolvedAlerts;
     const sections: AlertSection[] = [];
     if (active.length > 0 && stateFilter !== "resolved") {
       sections.push({
@@ -449,7 +469,38 @@ export default function AlertsScreen({
       });
     }
     return sections;
-  }, [filteredAlerts, resolvedStateIds, visibleCount, stateFilter]);
+  }, [activeAlerts, resolvedAlerts, visibleCount, stateFilter]);
+
+  /*
+   * Swiping acknowledges an alert nobody has acknowledged yet: not one in
+   * the acknowledged state or in a state placed after it
+   * (utils/acknowledgedState), where it would be a move back up the list.
+   * Acknowledge All takes the same open alerts the rows offer it on.
+   */
+  const canAcknowledgeAlert: (wrapped: ProjectAlertItem) => boolean =
+    useCallback(
+      (wrapped: ProjectAlertItem): boolean => {
+        const projectStates: AlertState[] | undefined = statesMap.get(
+          wrapped.projectId,
+        );
+        return (
+          Boolean(getAcknowledgedState(projectStates)) &&
+          !isAcknowledgedById(
+            projectStates,
+            wrapped.item.currentAlertState?._id,
+          )
+        );
+      },
+      [statesMap],
+    );
+
+  const acknowledgeableAlerts: ProjectAlertItem[] = useMemo(() => {
+    return activeAlerts.filter(canAcknowledgeAlert);
+  }, [activeAlerts, canAcknowledgeAlert]);
+  // The latest of them, for a confirmation answered after the list moved on.
+  const acknowledgeableAlertsRef: React.MutableRefObject<ProjectAlertItem[]> =
+    useRef<ProjectAlertItem[]>(acknowledgeableAlerts);
+  acknowledgeableAlertsRef.current = acknowledgeableAlerts;
 
   const episodeSections: EpisodeSection[] = useMemo(() => {
     const active: ProjectAlertEpisodeItem[] = [];
@@ -554,45 +605,83 @@ export default function AlertsScreen({
       [navigation],
     );
 
+  // Marks rows as acknowledging, or done acknowledging, together.
+  const setAcknowledging: (ids: ReadonlyArray<string>, busy: boolean) => void =
+    useCallback((ids: ReadonlyArray<string>, busy: boolean): void => {
+      for (const id of ids) {
+        if (busy) {
+          busyIdsRef.current.add(id);
+        } else {
+          busyIdsRef.current.delete(id);
+        }
+      }
+      setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+        const next: Record<string, "ack" | "resolve"> = { ...prev };
+        for (const id of ids) {
+          if (busy) {
+            next[id] = "ack";
+          } else {
+            delete next[id];
+          }
+        }
+        return next;
+      });
+    }, []);
+
+  /*
+   * Moves an alert to its project's acknowledged state, or queues the move
+   * while offline. "skipped" when the project has no such state. Throws
+   * when the server refuses it.
+   */
+  const sendAcknowledge: (
+    wrapped: ProjectAlertItem,
+  ) => Promise<AcknowledgeOutcome> = useCallback(
+    async (wrapped: ProjectAlertItem): Promise<AcknowledgeOutcome> => {
+      const acknowledgeState: AlertState | undefined = getAcknowledgedState(
+        statesMap.get(wrapped.projectId),
+      );
+      if (!acknowledgeState) {
+        return "skipped";
+      }
+      const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+        {
+          type: "alert-state-change",
+          projectId: wrapped.projectId,
+          alertId: wrapped.item._id,
+          alertStateId: acknowledgeState._id,
+          stateName: acknowledgeState.name,
+        },
+        () => {
+          return changeAlertState(
+            wrapped.projectId,
+            wrapped.item._id,
+            acknowledgeState._id,
+          );
+        },
+      );
+      return outcome.status;
+    },
+    [statesMap],
+  );
+
   const handleAcknowledge: (wrapped: ProjectAlertItem) => Promise<void> =
     useCallback(
       async (wrapped: ProjectAlertItem) => {
         const alertId: string = wrapped.item._id;
-        if (busyIdsRef.current.has(alertId)) {
+        if (
+          busyIdsRef.current.has(alertId) ||
+          !getAcknowledgedState(statesMap.get(wrapped.projectId))
+        ) {
           return;
         }
-        const projectStates: AlertState[] | undefined = statesMap.get(
-          wrapped.projectId,
-        );
-        // Where Acknowledge moves it: the project's acknowledged state.
-        const acknowledgeState: AlertState | undefined =
-          getAcknowledgedState(projectStates);
-        if (!acknowledgeState) {
-          return;
-        }
-        busyIdsRef.current.add(alertId);
-        setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
-          return { ...prev, [alertId]: "ack" };
-        });
+        setAcknowledging([alertId], true);
         try {
-          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
-            {
-              type: "alert-state-change",
-              projectId: wrapped.projectId,
-              alertId,
-              alertStateId: acknowledgeState._id,
-              stateName: acknowledgeState.name,
-            },
-            () => {
-              return changeAlertState(
-                wrapped.projectId,
-                alertId,
-                acknowledgeState._id,
-              );
-            },
-          );
+          const outcome: AcknowledgeOutcome = await sendAcknowledge(wrapped);
+          if (outcome === "skipped") {
+            return;
+          }
           await successFeedback();
-          if (outcome.status === "completed") {
+          if (outcome === "completed") {
             await refetch();
             await queryClient.invalidateQueries({ queryKey: ["alerts"] });
             showToast({
@@ -612,16 +701,13 @@ export default function AlertsScreen({
             "Failed to acknowledge this alert. It is still unacknowledged.",
           );
         } finally {
-          busyIdsRef.current.delete(alertId);
-          setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
-            const next: Record<string, "ack" | "resolve"> = { ...prev };
-            delete next[alertId];
-            return next;
-          });
+          setAcknowledging([alertId], false);
         }
       },
       [
         statesMap,
+        setAcknowledging,
+        sendAcknowledge,
         successFeedback,
         errorFeedback,
         refetch,
@@ -629,6 +715,101 @@ export default function AlertsScreen({
         showToast,
       ],
     );
+
+  /*
+   * Every open alert of the list that nobody has acknowledged yet, after
+   * one confirmation: each row spins while it is sent, the list refreshes
+   * once, and the responder hears once how it went.
+   */
+  const runAcknowledgeAll: (
+    targets: ReadonlyArray<ProjectAlertItem>,
+  ) => Promise<void> = useCallback(
+    async (targets: ReadonlyArray<ProjectAlertItem>): Promise<void> => {
+      const ids: Array<string> = targets.map((wrapped: ProjectAlertItem) => {
+        return wrapped.item._id;
+      });
+      setAcknowledgingAll(true);
+      setAcknowledging(ids, true);
+      try {
+        const summary: BulkAcknowledgeSummary = await acknowledgeEach(
+          targets,
+          sendAcknowledge,
+        );
+        if (summary.attempted === 0) {
+          return;
+        }
+        if (summary.failed > 0) {
+          await errorFeedback();
+        } else {
+          await successFeedback();
+        }
+        if (summary.completed > 0 || summary.failed > 0) {
+          await refetch();
+          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        }
+        const result: ReturnType<typeof describeAcknowledgeAll> =
+          describeAcknowledgeAll(summary, ALERT_NOUN);
+        if (result?.kind === "toast") {
+          showToast({ message: result.message, tone: result.tone });
+        } else if (result?.kind === "alert") {
+          Alert.alert(result.title, result.message);
+        }
+      } finally {
+        setAcknowledging(ids, false);
+        setAcknowledgingAll(false);
+      }
+    },
+    [
+      setAcknowledging,
+      sendAcknowledge,
+      successFeedback,
+      errorFeedback,
+      refetch,
+      queryClient,
+      showToast,
+    ],
+  );
+
+  const handleAcknowledgeAll: () => void = useCallback((): void => {
+    const targets: Array<ProjectAlertItem> = acknowledgeableAlerts.filter(
+      (wrapped: ProjectAlertItem) => {
+        return !busyIdsRef.current.has(wrapped.item._id);
+      },
+    );
+    if (targets.length === 0 || acknowledgingAll) {
+      return;
+    }
+    const question: ReturnType<typeof confirmAcknowledgeAll> =
+      confirmAcknowledgeAll(targets.length, ALERT_NOUN);
+    Alert.alert(question.title, question.message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: question.confirmLabel,
+        onPress: () => {
+          /*
+           * Only what is still waiting now: the list may have refreshed
+           * while the question was open, and somebody else may have
+           * acknowledged one of them.
+           */
+          const stillWaiting: Set<string> = new Set(
+            acknowledgeableAlertsRef.current.map(
+              (wrapped: ProjectAlertItem) => {
+                return wrapped.item._id;
+              },
+            ),
+          );
+          void runAcknowledgeAll(
+            targets.filter((wrapped: ProjectAlertItem) => {
+              return (
+                stillWaiting.has(wrapped.item._id) &&
+                !busyIdsRef.current.has(wrapped.item._id)
+              );
+            }),
+          );
+        },
+      },
+    ]);
+  }, [acknowledgeableAlerts, acknowledgingAll, runAcknowledgeAll]);
 
   const handleResolve: (wrapped: ProjectAlertItem) => Promise<void> =
     useCallback(
@@ -1012,11 +1193,27 @@ export default function AlertsScreen({
           renderSectionHeader={(params: {
             section: DefaultSectionT & AlertSection;
           }) => {
+            /*
+             * Two or more to acknowledge: with one, its own row's button
+             * is the same press.
+             */
+            const offerAcknowledgeAll: boolean =
+              params.section.isActive && acknowledgeableAlerts.length > 1;
             return (
               <ListSectionHeader
                 title={params.section.title}
                 count={params.section.count}
                 isActive={params.section.isActive}
+                action={
+                  offerAcknowledgeAll
+                    ? {
+                        label: "Acknowledge All",
+                        accessibilityLabel: `Acknowledge all ${acknowledgeableAlerts.length} unacknowledged alerts`,
+                        onPress: handleAcknowledgeAll,
+                        busy: acknowledgingAll,
+                      }
+                    : undefined
+                }
               />
             );
           }}
@@ -1031,19 +1228,8 @@ export default function AlertsScreen({
             const projectStates: AlertState[] | undefined = statesMap.get(
               wrapped.projectId,
             );
-            /*
-             * Swiping acknowledges an alert nobody has acknowledged yet: not
-             * one in the acknowledged state or in a state placed after it
-             * (utils/acknowledgedState), where it would be a move back up
-             * the list.
-             */
             const canAcknowledge: boolean =
-              !isResolved &&
-              Boolean(getAcknowledgedState(projectStates)) &&
-              !isAcknowledgedById(
-                projectStates,
-                wrapped.item.currentAlertState?._id,
-              );
+              !isResolved && canAcknowledgeAlert(wrapped);
             const canResolve: boolean =
               !isResolved &&
               !canAcknowledge &&

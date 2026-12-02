@@ -832,10 +832,7 @@ function OwnerGroup({
     <View style={{ gap: spacing.xs + 2 }}>
       <Text
         style={{
-          ...typography.caption,
-          fontWeight: "700",
-          textTransform: "uppercase",
-          letterSpacing: 0.4,
+          ...typography.overline,
           color: theme.colors.textSecondary,
         }}
       >

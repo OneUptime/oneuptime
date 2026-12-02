@@ -38,6 +38,11 @@ import {
   useIncidentPublicNotes,
 } from "../hooks/useIncidentPublicNotes";
 import {
+  useIncidentPostmortem,
+  useIncidentPostmortemActionItems,
+} from "../hooks/useIncidentPostmortem";
+import { useNow } from "../hooks/useNow";
+import {
   changeIncidentState,
   updateIncidentRootCauseAndRemediation,
 } from "../api/incidents";
@@ -113,6 +118,7 @@ import {
 } from "../components/ResponseDetailLayout";
 import NotesSection from "../components/NotesSection";
 import RootCauseCard from "../components/RootCauseCard";
+import PostmortemSection from "../components/PostmortemSection";
 import MarkdownContent from "../components/MarkdownContent";
 import { useHaptics } from "../hooks/useHaptics";
 import { useToast } from "../components/Toast";
@@ -177,6 +183,12 @@ export default function IncidentDetailScreen({
   );
   const { data: videoCalls, refetch: refetchVideoCalls } =
     useIncidentVideoCalls(projectId, incidentId);
+  const { data: postmortem, refetch: refetchPostmortem } =
+    useIncidentPostmortem(projectId, incidentId);
+  const { data: postmortemActionItems, refetch: refetchPostmortemActionItems } =
+    useIncidentPostmortemActionItems(projectId, incidentId);
+  // Whether an action item is overdue changes at midnight, not every second.
+  const now: number = useNow(60 * 1000);
 
   const currentUserId: string | null = useOptionalCurrentUserId();
   const { successFeedback, errorFeedback } = useHaptics();
@@ -263,6 +275,8 @@ export default function IncidentDetailScreen({
       refetchPublicNotes(),
       refetchMembers(),
       refetchVideoCalls(),
+      refetchPostmortem(),
+      refetchPostmortemActionItems(),
       queryClient.invalidateQueries({
         queryKey: ["record-owners", "incidents", projectId, incidentId],
       }),
@@ -1320,6 +1334,20 @@ export default function IncidentDetailScreen({
           }}
         />
       </ResponseSection>
+      <PostmortemSection
+        postmortem={postmortem}
+        actionItems={postmortemActionItems}
+        currentUserId={currentUserId}
+        now={new Date(now)}
+        onOpenOnWeb={() => {
+          void openRecordInWeb({
+            kind: "incident",
+            projectId,
+            recordId: incidentId,
+            page: "postmortem",
+          });
+        }}
+      />
       {(publicNotes && publicNotes.length > 0) ||
       pendingPublicNotes.length > 0 ? (
         <View style={{ marginBottom: spacing.xl }}>
@@ -1347,7 +1375,6 @@ export default function IncidentDetailScreen({
               }
             }}
             title="Status Page Updates"
-            iconName="globe-outline"
             actionLabel="Post Update"
             testIDPrefix="public-notes"
             badgeLabel="Public"

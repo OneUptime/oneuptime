@@ -27,8 +27,8 @@ const VARIANTS: Array<TypographyVariant> = [
   "callout",
   "subhead",
   "footnote",
-  "caption",
   "overline",
+  "caption",
 ];
 
 describe("typography", () => {
@@ -83,15 +83,10 @@ describe("typography", () => {
     expect(weight("headline")).toBeGreaterThan(weight("body"));
   });
 
-  test("only the overline is upper-cased, and only as a display transform", () => {
-    /*
-     * textTransform keeps the underlying string in sentence case, so screen
-     * readers do not spell an upper-cased heading out letter by letter.
-     */
+  test("no variant changes the case of its text: labels read as written", () => {
+    // Sentence case everywhere, the overline included (docs/DESIGN_SYSTEM.md).
     for (const variant of VARIANTS) {
-      expect(typography[variant].textTransform).toBe(
-        variant === "overline" ? "uppercase" : undefined,
-      );
+      expect(typography[variant].textTransform).toBeUndefined();
     }
   });
 });

@@ -60,6 +60,42 @@ test("Incident Commander detail shows roles, war-room call, commander actions, a
   await capture(page, "incident-page-oncall-sheet", testInfo);
 });
 
+test("A resolved incident shows its postmortem: where it stands, what it says and what is still owed", async ({ page }, testInfo) => {
+  await installFixtures(page);
+  await page.goto("/");
+  await tab(page, "Incidents");
+  await page.getByTestId("response-list").getByText("Dashboard availability recovered", { exact: true }).click();
+
+  const section = page.getByTestId("postmortem-section");
+  await expect(section).toBeVisible();
+  await expect(section.getByText("Draft", { exact: true })).toBeVisible();
+  await expect(section.getByTestId("postmortem-progress")).toHaveText("1 of 3 done · 1 overdue");
+  await expect(section.getByTestId("postmortem-action-item-pm-item-1")).toContainText("Priya Shah · Overdue, due");
+  // The reader's own item says so.
+  await expect(section.getByTestId("postmortem-action-item-pm-item-2")).toContainText("You · Due");
+  await expect(section.getByTestId("postmortem-action-item-pm-item-3")).toContainText("Jordan Lee · Done");
+  await section.evaluate((element) => {
+    element.scrollIntoView({ block: "start" });
+  });
+  await capture(page, "incident-postmortem", testInfo);
+
+  // The write-up opens with its summary; the rest is a press away.
+  await expect(section.getByText(/Health checks will cover the cache/)).toHaveCount(0);
+  await section.getByRole("button", { name: "Read the full postmortem" }).click();
+  await expect(section.getByText(/Health checks will cover the cache/)).toBeVisible();
+});
+
+test("The Inbox offers Acknowledge All when several incidents are waiting for a responder", async ({ page }, testInfo) => {
+  await installFixtures(page, { incidentStorm: true });
+  await page.goto("/");
+  await tab(page, "Incidents");
+
+  const active = page.getByTestId("response-section-active");
+  await expect(active.getByRole("button", { name: "Acknowledge all 3 unacknowledged incidents" })).toBeVisible();
+  await expect(page.getByTestId("response-list").getByText("Payment confirmations delayed", { exact: true })).toBeVisible();
+  await capture(page, "inbox-acknowledge-all", testInfo);
+});
+
 test("Episode detail screens list member incidents and alerts with drill-in", async ({ page }, testInfo) => {
   await installFixtures(page);
   await page.goto("/");

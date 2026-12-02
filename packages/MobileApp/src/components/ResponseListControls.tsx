@@ -1,5 +1,11 @@
 import React from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  Text,
+  View,
+  type ViewStyle,
+} from "react-native";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
 import { withAlpha } from "../utils/color";
@@ -12,14 +18,29 @@ import getToggleAccessibilityProps from "../utils/getToggleAccessibilityProps";
  * The heading and its count share one parent row: assistive tech and the web
  * build read them together.
  */
+export interface ListSectionAction {
+  label: string;
+  accessibilityLabel: string;
+  onPress: () => void;
+  // While it runs: a spinner in its place, and no second press.
+  busy?: boolean;
+}
+
 export function ListSectionHeader({
   title,
   count,
   isActive,
+  action,
 }: {
   title: string;
   count: number;
   isActive: boolean;
+  /*
+   * One thing to do with every row of the section, at the end of its
+   * heading in the accent colour, as the detail screens' section headings
+   * place theirs.
+   */
+  action?: ListSectionAction | undefined;
 }): React.JSX.Element {
   const { theme } = useTheme();
   /*
@@ -74,6 +95,47 @@ export function ListSectionHeader({
           {count}
         </Text>
       </View>
+      {action ? (
+        <>
+          <View style={{ flex: 1 }} />
+          <Pressable
+            testID={`response-section-${isActive ? "active" : "resolved"}-action`}
+            accessibilityRole="button"
+            accessibilityLabel={action.accessibilityLabel}
+            accessibilityState={{
+              busy: Boolean(action.busy),
+              disabled: Boolean(action.busy),
+            }}
+            disabled={action.busy}
+            onPress={action.onPress}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                minHeight: 32,
+                justifyContent: "center",
+                opacity: pressed ? 0.6 : 1,
+              };
+            }}
+          >
+            {action.busy ? (
+              <ActivityIndicator
+                size="small"
+                color={theme.colors.actionPrimary}
+              />
+            ) : (
+              <Text
+                style={{
+                  ...typography.subhead,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {action.label}
+              </Text>
+            )}
+          </Pressable>
+        </>
+      ) : null}
     </View>
   );
 }

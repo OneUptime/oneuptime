@@ -669,7 +669,7 @@ describe("The on-call card distinguishes not on call from could not ask", () => 
       expect(screen.getByText("You're not on call")).toBeTruthy();
     });
 
-    expect(screen.getByText("OFF CALL")).toBeTruthy();
+    expect(screen.getByText("Off call")).toBeTruthy();
     expect(screen.getByText("No active on-call assignments")).toBeTruthy();
     expect(screen.queryByText("--")).toBeNull();
   });
@@ -692,7 +692,7 @@ describe("The on-call card distinguishes not on call from could not ask", () => 
 
     expect(screen.getByText("Pull to refresh or try again.")).toBeTruthy();
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
+    expect(screen.queryByText("Off call")).toBeNull();
 
     /*
      * The counts are settled zeros in this test, so the only placeholder that
@@ -729,7 +729,7 @@ describe("The on-call card distinguishes not on call from could not ask", () => 
     });
 
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
+    expect(screen.queryByText("Off call")).toBeNull();
     expect(screen.getAllByText("--")).toHaveLength(1);
   });
 
@@ -748,7 +748,7 @@ describe("The on-call card distinguishes not on call from could not ask", () => 
       expect(screen.getByText("You're on call")).toBeTruthy();
     });
 
-    expect(screen.getByText("ON CALL")).toBeTruthy();
+    expect(screen.getByText("On call")).toBeTruthy();
     expect(screen.getByText("Handoff in 2h")).toBeTruthy();
   });
 
@@ -770,7 +770,7 @@ describe("The on-call card distinguishes not on call from could not ask", () => 
       ).toBeTruthy();
     });
 
-    expect(screen.getByText("ON CALL")).toBeTruthy();
+    expect(screen.getByText("On call")).toBeTruthy();
     expect(screen.queryByText(/Handoff in/)).toBeNull();
   });
 
@@ -787,7 +787,7 @@ describe("The on-call card distinguishes not on call from could not ask", () => 
       expect(screen.getByText("Next shift starts in 21h")).toBeTruthy();
     });
 
-    expect(screen.getByText("OFF CALL")).toBeTruthy();
+    expect(screen.getByText("Off call")).toBeTruthy();
   });
 });
 

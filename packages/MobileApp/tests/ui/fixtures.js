@@ -30,7 +30,47 @@ const labels = [
   { _id: "label-payments", name: "payments", color: { r: 22, g: 163, b: 74 } },
 ];
 
-function dataFor(projectId) {
+// The postmortem the resolved incident (INC-1040) was written up in.
+const postmortemStatuses = [
+  { _id: "pm-status-draft", name: "Draft", color: { r: 245, g: 158, b: 11 }, isDraftStatus: true, order: 2 },
+];
+const postmortemNote = [
+  "## Summary",
+  "",
+  "The customer dashboard returned errors for 38 minutes after a cache node ran out of memory and the load balancer kept sending it traffic.",
+  "",
+  "## Timeline",
+  "",
+  "- 08:00 The uptime monitor reports errors and pages on call.",
+  "- 08:12 The cache node is found out of memory.",
+  "- 08:38 The cache configuration is rolled back and errors stop.",
+  "",
+  "## What went well",
+  "",
+  "- The uptime monitor paged within a minute.",
+  "- Rolling back the cache configuration restored service.",
+  "",
+  "## What we will change",
+  "",
+  "Health checks will cover the cache, and memory alerts will page before a node is exhausted.",
+].join("\n");
+
+function postmortemActionItemsFor(incidentId) {
+  if (incidentId !== "incident-3") {
+    return [];
+  }
+  return [
+    { _id: "pm-item-1", title: "Add the cache to the load balancer health check", status: "Open", dueDate: "2026-09-08T00:00:00Z", ownerUser: priyaUser },
+    { _id: "pm-item-2", title: "Page on cache memory above 85%", status: "Open", dueDate: "2026-09-18T00:00:00Z", ownerUser: user },
+    { _id: "pm-item-3", title: "Roll back the cache configuration", status: "Done", closedAt: "2026-09-10T08:40:00Z", ownerUser: { _id: "responder-3", name: "Jordan Lee", email: "jordan@example.test" } },
+  ];
+}
+
+/*
+ * incidentStorm: two more incidents nobody has acknowledged yet, as a storm
+ * opens them, so the Inbox offers Acknowledge All.
+ */
+function dataFor(projectId, { incidentStorm = false } = {}) {
   const staging = projectId === projects[1]._id;
   const title = staging ? "Staging deployment health check" : "Checkout API latency above threshold";
   const monitors = [
@@ -42,8 +82,14 @@ function dataFor(projectId) {
   const incidents = [
     { _id: "incident-1", projectId, title, incidentNumber: 1042, incidentNumberWithPrefix: "INC-1042", currentIncidentState: states[0], incidentSeverity: critical, monitors: [monitors[0]], createdAt: "2026-09-10T09:42:00Z", declaredAt: "2026-09-10T09:42:00Z", description: "## Impact\nCustomers may see slower checkout requests. The team is investigating elevated database connection times.\n\n- Response time: **2.4 seconds**\n- Affected region: Europe\n\nNext update in 15 minutes.", rootCause: "Connection pool capacity was exhausted during a traffic increase." },
     { _id: "incident-2", projectId, title: "Background jobs processing slowly", incidentNumber: 1041, incidentNumberWithPrefix: "INC-1041", currentIncidentState: states[1], incidentSeverity: warning, monitors: [monitors[2]], createdAt: "2026-09-10T09:10:00Z", declaredAt: "2026-09-10T09:10:00Z" },
-    { _id: "incident-3", projectId, title: "Dashboard availability recovered", incidentNumber: 1040, incidentNumberWithPrefix: "INC-1040", currentIncidentState: states[2], incidentSeverity: warning, monitors: [monitors[1]], createdAt: "2026-09-10T08:00:00Z" },
+    { _id: "incident-3", projectId, title: "Dashboard availability recovered", incidentNumber: 1040, incidentNumberWithPrefix: "INC-1040", currentIncidentState: states[2], incidentSeverity: warning, monitors: [monitors[1]], createdAt: "2026-09-10T08:00:00Z", rootCause: "A cache node ran out of memory and kept receiving traffic.", postmortemNote, postmortemStatus: postmortemStatuses[0], showPostmortemOnStatusPage: false },
   ];
+  if (incidentStorm) {
+    incidents.splice(1, 0,
+      { _id: "incident-4", projectId, title: "Payment confirmations delayed", incidentNumber: 1043, incidentNumberWithPrefix: "INC-1043", currentIncidentState: states[0], incidentSeverity: critical, monitors: [monitors[2]], createdAt: "2026-09-10T09:44:00Z", declaredAt: "2026-09-10T09:44:00Z" },
+      { _id: "incident-5", projectId, title: "Order history fails to load", incidentNumber: 1044, incidentNumberWithPrefix: "INC-1044", currentIncidentState: states[0], incidentSeverity: warning, monitors: [monitors[1]], createdAt: "2026-09-10T09:46:00Z", declaredAt: "2026-09-10T09:46:00Z" },
+    );
+  }
   const alerts = incidents.map((incident, index) => ({ ...incident, _id: `alert-${index + 1}`, title: index === 0 ? (staging ? "Staging CPU usage above 80%" : "Database CPU usage above 80%") : incident.title, alertNumber: 208 + index, alertNumberWithPrefix: `ALT-${208 + index}`, currentAlertState: incident.currentIncidentState, alertSeverity: incident.incidentSeverity }));
   // Who owns what, and how it is labelled: the reader owns the first of each kind.
   const ownership = { "incident-1": { users: [user], teams: [platformTeam] }, "incident-2": { users: [priyaUser], teams: [databaseTeam] }, "alert-1": { users: [user], teams: [] }, "alert-2": { users: [], teams: [databaseTeam] }, "monitor-1": { users: [user], teams: [platformTeam] }, "monitor-3": { users: [priyaUser], teams: [] } };
@@ -269,7 +315,7 @@ const DECISION_PATH = /^\/api\/security-playbook-run\/([^/]+)\/(approve|reject)$
 // The on-call page routes: GET/POST pass-on (Escalate), POST acknowledge (Acknowledge again).
 const ON_CALL_PAGE_PATH = /^\/api\/on-call-page\/(pass-on|acknowledge)\/([a-z-]+)\/([^/]+)$/;
 
-async function installFixtures(page, { signedIn = true, loginMode = "normal", requireProjectSso = false, security = false, pagedAgain = false } = {}) {
+async function installFixtures(page, { signedIn = true, loginMode = "normal", requireProjectSso = false, security = false, pagedAgain = false, incidentStorm = false } = {}) {
   const requests = [];
   const mutations = [];
   /*
@@ -300,7 +346,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
     const projectId = request.headers().tenantid ?? projects[0]._id;
     const body = request.postDataJSON() || {};
     requests.push({ path: url.pathname, projectId, headers: request.headers(), body });
-    const data = dataFor(projectId);
+    const data = dataFor(projectId, { incidentStorm });
     const reply = (value) => { return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) }); };
     if (url.pathname === "/api/on-call-calendar/feed/current") { return reply(feeds.get(projectId) || { exists: false, isEnabled: false }); }
     if (url.pathname === "/api/on-call-calendar/feed/rotate") {
@@ -491,6 +537,10 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
         ],
         count: 2,
       });
+    }
+    if (url.pathname === "/api/incident-postmortem-action-item/get-list") {
+      const rows = postmortemActionItemsFor(body.query?.incidentId);
+      return reply({ data: rows, count: rows.length });
     }
     if (url.pathname === "/api/incident-member/get-list") {
       return reply({
