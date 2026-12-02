@@ -183,7 +183,18 @@
       "authWithApiKey": "API Keyによる認証",
       "authWithApiKeyBody": "リクエストを行う際、Request HeaderでOneUptime API Keyを使用できます。リクエストを行う際は、API Keyとともに<code>ApiKey</code>ヘッダーを使用できます。",
       "exampleApiRequest": "API Keyを使用したリクエストの例",
-      "warning": "OneUptime API KeyをGitHubやその他のソース管理プロジェクトにコミットしないでください。誤ってAPI Keyをコミットしてしまった場合は、新しいAPI Keyを再生成してください。"
+      "warning": "OneUptime API KeyをGitHubやその他のソース管理プロジェクトにコミットしないでください。誤ってAPI Keyをコミットしてしまった場合は、新しいAPI Keyを再生成してください。",
+      "step1Title": "キーを作成",
+      "step1Body": "プロジェクト設定を開き、APIキー画面から新しいキーを作成します。",
+      "step2Title": "権限を割り当て",
+      "step2Body": "スクリプトに必要な読み取り・作成・更新・削除権限のみを付与してください。",
+      "step3Title": "ApiKeyヘッダーを送信",
+      "step3Body": "すべての呼び出しに ApiKey: YOUR_API_KEY と Content-Type: application/json を含めます。",
+      "troubleshootingTitle": "よくある認証エラー",
+      "err401Title": "認証エラー",
+      "err401Body": "ApiKeyヘッダーが不足しているか、期限切れ・失効済み、または別インスタンスのキーです。",
+      "err403Title": "権限不足",
+      "err403Body": "APIキーは有効ですが、対象のリソースまたは操作に必要な権限が不足しています。"
     },
     "pagination": {
       "metaTitle": "ページネーション",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "ページネーションリクエストの例",
       "exampleResponseTitle": "ページネーションレスポンスの例",
       "typeNumber": "数値",
-      "typeJsonArray": "JSON配列"
+      "typeJsonArray": "JSON配列",
+      "statDefaultLimit": "既定の件数",
+      "statMaxLimit": "最大件数",
+      "statOffsetParam": "開始位置",
+      "statTotalField": "総件数",
+      "loopHeading": "全レコードのページ取得",
+      "loopBody": "一致する全レコードを漏れなく取得するには、返却件数ぶん skip を加算しながら count に達するまで繰り返します。",
+      "loopCodeTitle": "全ページ取得ループ (TypeScript)"
     },
     "permissions": {
       "metaTitle": "権限",
@@ -211,7 +229,10 @@
       "badge": "ガイド",
       "title": "権限",
       "intro": "API Tokenでリソースを作成、更新、読み取り、または削除するには権限が必要です。リクエストを行う権限がない場合、レスポンスとして<code>4xx</code>ステータスが送信されます。プロジェクト設定 > 詳細 > API キーでAPI Keyの権限を管理できます。",
-      "jumpToCategory": "カテゴリにジャンプ"
+      "jumpToCategory": "カテゴリにジャンプ",
+      "filterPlaceholder": "キー、タイトル、説明、カテゴリで権限を絞り込む...",
+      "filterClear": "権限フィルターをクリア",
+      "filterEmpty": "条件に一致する権限はありません。"
     },
     "errors": {
       "metaTitle": "エラー",
@@ -235,7 +256,16 @@
       "status402": "Payment Required：リクエストされた機能またはクォータには有効なサブスクリプションまたは上位プランが必要です。",
       "status404": "Not Found：指定されたレコードまたはエンドポイントが存在しないか、別プロジェクトに属しているか、現在の API キーでは読み取れません。",
       "status413": "Content Too Large：リクエストボディが 50 MB の上限を超えています。バッチを小さくするかペイロードを削減してください。",
-      "status422": "Unprocessable Entity：API キーまたはセッションが未指定・無効・期限切れであるか、この操作の権限がありません。<code>ApiKey</code> ヘッダーと API キーの権限を確認してください。"
+      "status422": "Unprocessable Entity：API キーまたはセッションが未指定・無効・期限切れであるか、この操作の権限がありません。<code>ApiKey</code> ヘッダーと API キーの権限を確認してください。",
+      "refusalCodesTitle": "主な refusalCode 一覧",
+      "refusalCodesBody": "操作が拒否された場合は、文章ではなくJSONボディの refusalCode を参照してクライアント側で分岐処理を行ってください。",
+      "refusalNameTaken": "同じプロジェクト内の別リソースが既に同じ一意の名前またはスラッグを使用しています。",
+      "refusalInUse": "有効なリソースから参照されているため、このレコードは削除できません。",
+      "refusalInvalidInput": "1つ以上のリクエストフィールドがスキーマ検証または型チェックに失敗しました。",
+      "refusalPermissionDenied": "認証済みのAPIキーには、この操作を実行するために必要な権限がありません。",
+      "retryTitle": "リトライと指数バックオフ",
+      "retryBody": "一時的な429および5xxレスポンスは指数バックオフで再試行し、Retry-Afterヘッダーがある場合はその待機時間を優先します。",
+      "retryCodeTitle": "指数バックオフヘルパー (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI仕様",
@@ -262,7 +292,12 @@
       "benefit4Title": "ツールへのインポート：",
       "benefit4Body": "Postman、Insomnia、その他のAPIテストツールで使用",
       "scopedSpecsHeading": "スコープ指定仕様 URL（推奨）",
-      "scopedSpecsBody": "<code>?group=&lt;category&gt;</code>（または <code>?group=incidents,monitors,telemetry</code> のようなカンマ区切り）を指定すると、必要なエンドポイントとスキーマだけを読み込めます："
+      "scopedSpecsBody": "<code>?group=&lt;category&gt;</code>（または <code>?group=incidents,monitors,telemetry</code> のようなカンマ区切り）を指定すると、必要なエンドポイントとスキーマだけを読み込めます：",
+      "builderTitle": "スコープ別仕様URLビルダー",
+      "builderSubtitle": "1つ以上の製品領域を選択すると、SDK生成やAPIクライアント向けに軽量で高速なOpenAPI 3.0 URLを作成できます。",
+      "builderFullSpec": "全仕様 (すべて)",
+      "builderDownload": "JSONをダウンロード",
+      "builderOpenJson": "JSONを開く"
     },
     "dataTypesGuide": {
       "metaTitle": "データ型",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "より小さいまたは Null",
       "lessThanOrNullBody": "フィールドが指定値より小さいか null のレコードを取得する <code>less than or null</code> の使い方です：",
       "lessThanOrNullDescription": "フィールドが指定値より小さい、または null のレコードに一致します。",
-      "exampleLessThanOrNullTitle": "LessThanOrNull リクエストボディの例"
+      "exampleLessThanOrNullTitle": "LessThanOrNull リクエストボディの例",
+      "quickJumpAria": "クエリ演算子へ移動",
+      "quickJumpHeading": "クイックジャンプ — クエリ・選択演算子",
+      "catalogTitle": "すべてのデータ型",
+      "catalogSubtitle": "OneUptime APIエンドポイントが受け付けるすべての型付きラッパーと構造化オブジェクトを一覧できます。"
     },
     "model": {
       "badge": "リソース",
@@ -494,7 +533,7 @@
       "queueNamesBody": "<code>{queueName}</code>パスパラメータは、<code>Workflow</code>、<code>Worker</code>、<code>Telemetry</code>、<code>Runbook</code>のいずれかである必要があります。それ以外は<code>400</code>で拒否されます。",
       "editions": "エディション",
       "editionsBody": "ほとんどのマスター管理者APIはOneUptime Enterprise Editionの一部であり、これらがバックエンドとなっているOneUptime Healthダッシュボードに対応しています。Communityインスタンスでは、データの代わりに<code>402 Payment Required</code>を返します。",
-      "editionsCommunityBody": "<code>/migrations</code>と<code>/support-bundle</code>は、Communityを含むすべてのエディションで意図的に利用可能になっています：スキーマがマイグレーション済みであることの確認と、サポートバンドルの収集は、アップグレードがうまくいかなかったときにまさに必要となるものだからです。",
+      "editionsCommunityBody": "<code>/doctor</code>、<code>/clickhouse-capacity</code>、<code>/instance-health-logs</code>、<code>/migrations</code>、および <code>/support-bundle</code> はCommunity版を含む全エディションで利用でき、セルフホスト運用時の診断、容量監視、マイグレーション確認、サポートバンドル収集に役立ちます。",
       "exampleResponse": "レスポンスの例",
       "exampleResponseBody": "各エンドポイントは単純なJSONオブジェクトを返します。データストアのプローブはソフトフェイルします。到達できないデータストアは、リクエスト全体を失敗させるのではなく、フィールドがnullの<code>connected: false</code>として返されます。そのため、1つのコンポーネントが停止していても、レスポンスの残りの部分が失われることはありません。",
       "exampleResponseNote": "これはoverviewエンドポイントのものです。他のエンドポイントはそれぞれ独自の形式を返し、サポートバンドルはそれらの大半を1つのドキュメントの中にネストします。",

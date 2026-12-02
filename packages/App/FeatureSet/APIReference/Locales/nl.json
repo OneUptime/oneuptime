@@ -183,7 +183,18 @@
       "authWithApiKey": "Authenticatie met API-sleutel",
       "authWithApiKeyBody": "U kunt de OneUptime API-sleutel in de Request Header gebruiken wanneer u een verzoek doet. U kunt de <code>ApiKey</code>-header gebruiken met uw API-sleutel wanneer u een verzoek doet.",
       "exampleApiRequest": "Voorbeeldverzoek met API-sleutel",
-      "warning": "Commit uw OneUptime API-sleutel niet naar GitHub of een ander broncodebeheerproject. Genereer een nieuwe API-sleutel als uw API-sleutel per ongeluk is gecommit."
+      "warning": "Commit uw OneUptime API-sleutel niet naar GitHub of een ander broncodebeheerproject. Genereer een nieuwe API-sleutel als uw API-sleutel per ongeluk is gecommit.",
+      "step1Title": "Sleutel aanmaken",
+      "step1Body": "Open Projectinstellingen, ga naar API-sleutels en maak een nieuwe sleutel aan.",
+      "step2Title": "Rechten toewijzen",
+      "step2Body": "Geef alleen de lees-, aanmaak-, bijwerk- of verwijderrechten die je script nodig heeft.",
+      "step3Title": "ApiKey-header meesturen",
+      "step3Body": "Stuur bij elk verzoek ApiKey: YOUR_API_KEY en Content-Type: application/json mee.",
+      "troubleshootingTitle": "Veelvoorkomende authenticatiefouten",
+      "err401Title": "Niet geautoriseerd",
+      "err401Body": "Je ApiKey-header ontbreekt, is verlopen, ingetrokken of hoort bij een andere instantie.",
+      "err403Title": "Verboden",
+      "err403Body": "Je API-sleutel is geldig, maar mist de vereiste machtiging voor deze resource of actie."
     },
     "pagination": {
       "metaTitle": "Paginering",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "Voorbeeld pagineringsverzoek",
       "exampleResponseTitle": "Voorbeeld pagineringsantwoord",
       "typeNumber": "Nummer",
-      "typeJsonArray": "JSON-array"
+      "typeJsonArray": "JSON-array",
+      "statDefaultLimit": "Standaardlimiet",
+      "statMaxLimit": "Max. limiet",
+      "statOffsetParam": "Offset-param.",
+      "statTotalField": "Totaal aantal",
+      "loopHeading": "Alle records pagineren",
+      "loopBody": "Verhoog skip telkens met het aantal teruggegeven items totdat skip gelijk is aan count om betrouwbaar alle records op te halen.",
+      "loopCodeTitle": "Alle pagina’s ophalen (TypeScript)"
     },
     "permissions": {
       "metaTitle": "Machtigingen",
@@ -211,7 +229,10 @@
       "badge": "Handleiding",
       "title": "Machtigingen",
       "intro": "Uw API-token heeft machtigingen nodig om een resource aan te maken, bij te werken, te lezen of te verwijderen. Als u geen machtigingen heeft om een verzoek te doen, wordt een <code>4xx</code>-status als antwoord verzonden. U kunt machtigingen voor uw API-sleutel beheren in Projectinstellingen > Geavanceerd > API-sleutels.",
-      "jumpToCategory": "Spring naar een categorie"
+      "jumpToCategory": "Spring naar een categorie",
+      "filterPlaceholder": "Filter machtigingen op sleutel, titel, beschrijving of categorie...",
+      "filterClear": "Machtigingenfilter wissen",
+      "filterEmpty": "Geen machtigingen komen overeen met je zoekopdracht."
     },
     "errors": {
       "metaTitle": "Fouten",
@@ -235,7 +256,16 @@
       "status402": "Payment Required: de gevraagde functie of limiet vereist een actief abonnement of een hoger plan.",
       "status404": "Not Found: het gevraagde record of eindpunt bestaat niet, hoort bij een ander project of kan niet worden gelezen met de huidige API-sleutel.",
       "status413": "Content Too Large: de payload van het verzoek overschrijdt de limiet van 50 MB. Verzend kleinere batches of verklein de requestbody.",
-      "status422": "Unprocessable Entity: de API-sleutel of sessie ontbreekt, is ongeldig, verlopen of heeft geen machtiging voor deze bewerking. Controleer de header <code>ApiKey</code> en de machtigingen van je API-sleutel."
+      "status422": "Unprocessable Entity: de API-sleutel of sessie ontbreekt, is ongeldig, verlopen of heeft geen machtiging voor deze bewerking. Controleer de header <code>ApiKey</code> en de machtigingen van je API-sleutel.",
+      "refusalCodesTitle": "Veelvoorkomende refusalCode-waarden",
+      "refusalCodesBody": "Controleer bij een geweigerde actie de refusalCode in de JSON-body zodat je client programmatisch kan reageren in plaats van tekst te parsen.",
+      "refusalNameTaken": "Een andere resource in dit project gebruikt al dezelfde unieke naam of slug.",
+      "refusalInUse": "Het record kan niet worden verwijderd omdat actieve resources er nog naar verwijzen.",
+      "refusalInvalidInput": "Een of meer verzoekvelden voldoen niet aan de schemavalidatie of typecontrole.",
+      "refusalPermissionDenied": "De geauthenticeerde API-sleutel beschikt niet over de vereiste machtiging voor deze actie.",
+      "retryTitle": "Opnieuw proberen en exponentiële backoff",
+      "retryBody": "Probeer tijdelijke 429- en 5xx-antwoorden opnieuw met exponentiële backoff en respecteer de Retry-After-header wanneer aanwezig.",
+      "retryCodeTitle": "Exponentiële backoff-helper (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI-specificatie",
@@ -262,7 +292,12 @@
       "benefit4Title": "Importeren naar tools:",
       "benefit4Body": "Gebruik met Postman, Insomnia of andere API-testtools",
       "scopedSpecsHeading": "Gerichte specificatie-URL's (Aanbevolen)",
-      "scopedSpecsBody": "Geef <code>?group=&lt;category&gt;</code> door (of een kommagescheiden lijst zoals <code>?group=incidents,monitors,telemetry</code>) om alleen de benodigde eindpunten en schema's te laden:"
+      "scopedSpecsBody": "Geef <code>?group=&lt;category&gt;</code> door (of een kommagescheiden lijst zoals <code>?group=incidents,monitors,telemetry</code>) om alleen de benodigde eindpunten en schema's te laden:",
+      "builderTitle": "Stel een afgebakende spec-URL samen",
+      "builderSubtitle": "Selecteer een of meer productdomeinen om een kleinere, snellere OpenAPI 3.0-URL te genereren voor SDK-generatoren en API-clients.",
+      "builderFullSpec": "Volledige spec (Alles)",
+      "builderDownload": "JSON downloaden",
+      "builderOpenJson": "JSON openen"
     },
     "dataTypesGuide": {
       "metaTitle": "Gegevenstypen",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "Kleiner dan of null",
       "lessThanOrNullBody": "Zo gebruikt u <code>less than or null</code> om records te vinden waarvan het veld kleiner is dan een waarde of null is:",
       "lessThanOrNullDescription": "Komt overeen met records waarbij het veld kleiner is dan de opgegeven waarde of null is.",
-      "exampleLessThanOrNullTitle": "Voorbeeld van LessThanOrNull-verzoekbody"
+      "exampleLessThanOrNullTitle": "Voorbeeld van LessThanOrNull-verzoekbody",
+      "quickJumpAria": "Ga naar query-operator",
+      "quickJumpHeading": "Snelkoppelingen — Query- en selectie-operatoren",
+      "catalogTitle": "Alle gegevenstypen",
+      "catalogSubtitle": "Blader door elke getypeerde wrapper en elk gestructureerd object dat door OneUptime API-eindpunten wordt geaccepteerd."
     },
     "model": {
       "badge": "Resource",
@@ -494,7 +533,7 @@
       "queueNamesBody": "De padparameter <code>{queueName}</code> moet een van <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> of <code>Runbook</code> zijn. Al het andere wordt geweigerd met een <code>400</code>.",
       "editions": "Edities",
       "editionsBody": "De meeste master admin API's maken deel uit van de OneUptime Enterprise Edition en komen overeen met het OneUptime Health-dashboard dat ze voeden. Op een Community-instantie retourneren ze <code>402 Payment Required</code> in plaats van gegevens.",
-      "editionsCommunityBody": "<code>/migrations</code> en <code>/support-bundle</code> zijn bewust in elke editie beschikbaar, Community inbegrepen: bevestigen dat uw schema gemigreerd is en een support bundle verzamelen is precies wat u nodig heeft wanneer een upgrade misgaat.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code> en <code>/support-bundle</code> zijn bewust beschikbaar in elke editie, inclusief Community, zodat zelfgehoste beheerders problemen kunnen opsporen, opslagcapaciteit bewaken, migraties controleren en ondersteuningsbundels verzamelen.",
       "exampleResponse": "Voorbeeldantwoord",
       "exampleResponseBody": "Elk endpoint retourneert een gewoon JSON-object. De datastore-probes falen zacht — een onbereikbare datastore komt terug als <code>connected: false</code> met null-velden in plaats van dat het hele verzoek mislukt — zodat één dode component nooit de rest van het antwoord leegmaakt.",
       "exampleResponseNote": "Dit is het overview-endpoint. De andere endpoints retourneren hun eigen structuren, en de support bundle nest de meeste daarvan onder één document.",

@@ -183,7 +183,18 @@
       "authWithApiKey": "使用 API 密钥进行身份验证",
       "authWithApiKeyBody": "在发起请求时,您可以在请求标头中使用 OneUptime API 密钥。当您发起请求时,可以在 <code>ApiKey</code> 标头中使用您的 API 密钥。",
       "exampleApiRequest": "使用 API 密钥的请求示例",
-      "warning": "请勿将您的 OneUptime API 密钥提交到 GitHub 或任何其他源代码管理项目中。如果您的 API 密钥被意外提交,请重新生成一个新的 API 密钥。"
+      "warning": "请勿将您的 OneUptime API 密钥提交到 GitHub 或任何其他源代码管理项目中。如果您的 API 密钥被意外提交,请重新生成一个新的 API 密钥。",
+      "step1Title": "生成密钥",
+      "step1Body": "打开项目设置，进入 API 密钥页面并创建一个新密钥。",
+      "step2Title": "分配权限",
+      "step2Body": "仅授予脚本所需的读取、创建、更新或删除最小权限。",
+      "step3Title": "发送 ApiKey 请求头",
+      "step3Body": "在每次调用中携带 ApiKey: YOUR_API_KEY 和 Content-Type: application/json。",
+      "troubleshootingTitle": "常见认证错误",
+      "err401Title": "未授权",
+      "err401Body": "ApiKey 请求头缺失、已过期、已吊销或属于其他实例。",
+      "err403Title": "禁止访问",
+      "err403Body": "您的 API 密钥有效，但缺少执行此资源或操作所需的权限。"
     },
     "pagination": {
       "metaTitle": "分页",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "分页请求示例",
       "exampleResponseTitle": "分页响应示例",
       "typeNumber": "数字",
-      "typeJsonArray": "JSON 数组"
+      "typeJsonArray": "JSON 数组",
+      "statDefaultLimit": "默认每页数",
+      "statMaxLimit": "最大每页数",
+      "statOffsetParam": "偏移参数",
+      "statTotalField": "总条数字段",
+      "loopHeading": "遍历获取全部记录",
+      "loopBody": "要可靠地获取所有匹配记录，请在每次请求后将 skip 累加为已返回条目数，直至 skip 达到 count。",
+      "loopCodeTitle": "拉取全部分页示例 (TypeScript)"
     },
     "permissions": {
       "metaTitle": "权限",
@@ -211,7 +229,10 @@
       "badge": "指南",
       "title": "权限",
       "intro": "您的 API 令牌需要权限才能创建、更新、读取或删除任何资源。如果您没有权限发起请求,将返回 <code>4xx</code> 状态作为响应。您可以在 项目设置 > 高级 > API 密钥 中管理您的 API 密钥的权限。",
-      "jumpToCategory": "跳转到分类"
+      "jumpToCategory": "跳转到分类",
+      "filterPlaceholder": "按权限键、名称、说明或分类筛选权限...",
+      "filterClear": "清除权限筛选",
+      "filterEmpty": "没有匹配的权限项。"
     },
     "errors": {
       "metaTitle": "错误",
@@ -235,7 +256,16 @@
       "status402": "Payment Required：所请求的功能或配额需要有效订阅或更高级别的套餐。",
       "status404": "Not Found：所请求的记录或接口不存在、属于其他项目，或当前 API 密钥无权读取。",
       "status413": "Content Too Large：请求体大小超过了 50 MB 限制。请分批发送或减小请求体体积。",
-      "status422": "Unprocessable Entity：API 密钥或会话缺失、无效、已过期，或没有执行此操作的权限。请检查 <code>ApiKey</code> 请求头及 API 密钥权限。"
+      "status422": "Unprocessable Entity：API 密钥或会话缺失、无效、已过期，或没有执行此操作的权限。请检查 <code>ApiKey</code> 请求头及 API 密钥权限。",
+      "refusalCodesTitle": "常见 refusalCode 错误码",
+      "refusalCodesBody": "当操作被拒绝时，请检查响应 JSON 中的 refusalCode 字段，以便客户端以编程方式可靠处理，而非解析自然语言。",
+      "refusalNameTaken": "当前项目中已有其他资源使用了相同的唯一名称或标识。",
+      "refusalInUse": "由于仍有活跃资源引用该记录，因此无法删除。",
+      "refusalInvalidInput": "一个或多个请求字段未通过模式校验或类型检查。",
+      "refusalPermissionDenied": "当前认证的 API 密钥不具备执行此操作所需的权限。",
+      "retryTitle": "重试与指数退避",
+      "retryBody": "遇到临时性的 429 和 5xx 响应时请采用指数退避策略重试，并在存在 Retry-After 响应头时优先遵循其等待时间。",
+      "retryCodeTitle": "指数退避重试助手 (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI 规范",
@@ -262,7 +292,12 @@
       "benefit4Title": "导入到工具:",
       "benefit4Body": "与 Postman、Insomnia 或其他 API 测试工具一起使用",
       "scopedSpecsHeading": "按分类筛选的规范 URL（推荐）",
-      "scopedSpecsBody": "传入 <code>?group=&lt;category&gt;</code>（或逗号分隔的列表，例如 <code>?group=incidents,monitors,telemetry</code>）以仅加载所需的接口和模式："
+      "scopedSpecsBody": "传入 <code>?group=&lt;category&gt;</code>（或逗号分隔的列表，例如 <code>?group=incidents,monitors,telemetry</code>）以仅加载所需的接口和模式：",
+      "builderTitle": "构建按领域划分的规范 URL",
+      "builderSubtitle": "选择一个或多个产品领域，生成更小、更快的 OpenAPI 3.0 规范链接，便于 SDK 生成器和 API 客户端导入。",
+      "builderFullSpec": "完整规范（全部）",
+      "builderDownload": "下载 JSON",
+      "builderOpenJson": "打开 JSON"
     },
     "dataTypesGuide": {
       "metaTitle": "数据类型",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "小于或为空",
       "lessThanOrNullBody": "以下是使用 <code>less than or null</code> 筛选字段小于指定值或为空的记录的方法：",
       "lessThanOrNullDescription": "匹配字段小于给定值或为空的记录。",
-      "exampleLessThanOrNullTitle": "LessThanOrNull 请求体示例"
+      "exampleLessThanOrNullTitle": "LessThanOrNull 请求体示例",
+      "quickJumpAria": "跳转到查询操作符",
+      "quickJumpHeading": "快速跳转 — 查询与筛选操作符",
+      "catalogTitle": "全部数据类型",
+      "catalogSubtitle": "浏览 OneUptime API 端点支持的每一种类型封装器与结构化对象。"
     },
     "model": {
       "badge": "资源",
@@ -494,7 +533,7 @@
       "queueNamesBody": "<code>{queueName}</code> 路径参数必须是 <code>Workflow</code>、<code>Worker</code>、<code>Telemetry</code> 或 <code>Runbook</code> 之一。任何其他值都会以 <code>400</code> 被拒绝。",
       "editions": "版本",
       "editionsBody": "大多数主管理员 API 属于 OneUptime Enterprise Edition 的一部分,并与其所支撑的 OneUptime Health 仪表板相对应。在 Community 实例上,它们返回 <code>402 Payment Required</code> 而不是数据。",
-      "editionsCommunityBody": "<code>/migrations</code> 和 <code>/support-bundle</code> 特意在每个版本上都可用,包括 Community:当升级出现问题时,确认您的架构是否已迁移以及收集支持包正是您所需要的。",
+      "editionsCommunityBody": "<code>/doctor</code>、<code>/clickhouse-capacity</code>、<code>/instance-health-logs</code>、<code>/migrations</code> 和 <code>/support-bundle</code> 面向包括社区版在内的所有版本开放，方便自托管运维人员排查故障、监控存储容量、确认迁移状态并收集支持诊断包。",
       "exampleResponse": "响应示例",
       "exampleResponseBody": "每个端点都返回一个普通的 JSON 对象。数据存储探测采用软失败方式 — 无法访问的数据存储会返回 <code>connected: false</code> 并将字段置为 null,而不是让整个请求失败 — 因此单个组件故障绝不会导致响应的其余部分为空。",
       "exampleResponseNote": "这是 overview 端点。其他端点返回各自的结构,而支持包将其中大多数内容嵌套在一份文档中。",

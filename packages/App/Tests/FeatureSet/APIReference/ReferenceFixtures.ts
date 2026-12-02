@@ -282,7 +282,12 @@ export const PAGE_FIXTURES: Record<string, PageFixture> = {
   authentication: {
     page: "authentication",
     slug: "authentication",
-    pageData: {},
+    pageData: {
+      hostUrl: "https://oneuptime.com",
+      authExamples: fixtureCodeExamples({
+        select: { name: true, monitorType: true },
+      }),
+    },
   },
   pagination: {
     page: "pagination",

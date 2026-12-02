@@ -183,7 +183,18 @@
       "authWithApiKey": "Autenticación con API Key",
       "authWithApiKeyBody": "Puedes utilizar la API Key de OneUptime en la cabecera de la solicitud cuando realices una petición. Puedes usar la cabecera <code>ApiKey</code> con tu API Key al realizar una solicitud.",
       "exampleApiRequest": "Ejemplo de solicitud con API Key",
-      "warning": "Por favor, no subas tu API Key de OneUptime a GitHub ni a ningún otro proyecto de control de versiones. Si tu API Key se sube por error, regenera una nueva inmediatamente."
+      "warning": "Por favor, no subas tu API Key de OneUptime a GitHub ni a ningún otro proyecto de control de versiones. Si tu API Key se sube por error, regenera una nueva inmediatamente.",
+      "step1Title": "Generar clave",
+      "step1Body": "Abre la configuración del proyecto, ve a Claves API y crea una nueva clave.",
+      "step2Title": "Asignar permisos",
+      "step2Body": "Concede solo los permisos de lectura, creación, actualización o eliminación que necesite tu integración.",
+      "step3Title": "Enviar encabezado ApiKey",
+      "step3Body": "Incluye ApiKey: YOUR_API_KEY y Content-Type: application/json en cada solicitud.",
+      "troubleshootingTitle": "Errores comunes de autenticación",
+      "err401Title": "No autorizado",
+      "err401Body": "Falta el encabezado ApiKey, ha expirado, fue revocado o pertenece a otra instancia.",
+      "err403Title": "Prohibido",
+      "err403Body": "Tu clave API es válida, pero carece del permiso necesario para este recurso o acción."
     },
     "pagination": {
       "metaTitle": "Paginación",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "Ejemplo de solicitud de paginación",
       "exampleResponseTitle": "Ejemplo de respuesta de paginación",
       "typeNumber": "Número",
-      "typeJsonArray": "Array JSON"
+      "typeJsonArray": "Array JSON",
+      "statDefaultLimit": "Límite por defecto",
+      "statMaxLimit": "Límite máx.",
+      "statOffsetParam": "Desplazamiento",
+      "statTotalField": "Total",
+      "loopHeading": "Paginar todos los registros",
+      "loopBody": "Para recorrer todos los registros coincidentes de forma fiable, incrementa skip según los elementos devueltos hasta alcanzar count.",
+      "loopCodeTitle": "Obtener todas las páginas (TypeScript)"
     },
     "permissions": {
       "metaTitle": "Permisos",
@@ -211,7 +229,10 @@
       "badge": "Guía",
       "title": "Permisos",
       "intro": "Tu token de API necesita permisos para crear, actualizar, leer o eliminar cualquier recurso. Si no tienes permisos para realizar una solicitud, se enviará un estado <code>4xx</code> como respuesta. Puedes gestionar los permisos de tu API Key en Ajustes del proyecto > Avanzado > Claves de API.",
-      "jumpToCategory": "Ir a una categoría"
+      "jumpToCategory": "Ir a una categoría",
+      "filterPlaceholder": "Filtrar permisos por clave, título, descripción o categoría...",
+      "filterClear": "Borrar filtro de permisos",
+      "filterEmpty": "Ningún permiso coincide con tu búsqueda."
     },
     "errors": {
       "metaTitle": "Errores",
@@ -235,7 +256,16 @@
       "status402": "Payment Required: la función o cuota solicitada requiere una suscripción activa o un plan superior.",
       "status404": "Not Found: el registro o punto de conexión solicitado no existe, pertenece a otro proyecto o no puede leerse con la clave de API actual.",
       "status413": "Content Too Large: la carga útil de la solicitud supera el límite de 50 MB. Envía lotes más pequeños o reduce el tamaño del cuerpo.",
-      "status422": "Unprocessable Entity: falta la clave de API o la sesión, no es válida, ha caducado o no tiene permisos para esta operación. Comprueba el encabezado <code>ApiKey</code> y los permisos de tu clave de API."
+      "status422": "Unprocessable Entity: falta la clave de API o la sesión, no es válida, ha caducado o no tiene permisos para esta operación. Comprueba el encabezado <code>ApiKey</code> y los permisos de tu clave de API.",
+      "refusalCodesTitle": "Valores comunes de refusalCode",
+      "refusalCodesBody": "Cuando se rechaza una operación, inspecciona refusalCode en el cuerpo JSON para que tu cliente reaccione de forma programática.",
+      "refusalNameTaken": "Otro recurso en este proyecto ya utiliza el mismo nombre único o slug.",
+      "refusalInUse": "El registro no se puede eliminar porque aún lo referencian recursos activos.",
+      "refusalInvalidInput": "Uno o más campos de la solicitud no superaron la validación de esquema o tipo.",
+      "refusalPermissionDenied": "La clave API autenticada no posee el permiso requerido para esta acción.",
+      "retryTitle": "Reintentos y retroceso exponencial",
+      "retryBody": "Reintenta las respuestas temporales 429 y 5xx con retroceso exponencial, respetando el encabezado Retry-After cuando esté presente.",
+      "retryCodeTitle": "Helper de retroceso exponencial (TypeScript)"
     },
     "openapi": {
       "metaTitle": "Especificación OpenAPI de OneUptime",
@@ -262,7 +292,12 @@
       "benefit4Title": "Importación a herramientas:",
       "benefit4Body": "Úsala con Postman, Insomnia u otras herramientas de pruebas de API",
       "scopedSpecsHeading": "URLs de especificación acotada (Recomendado)",
-      "scopedSpecsBody": "Pasa <code>?group=&lt;category&gt;</code> (o una lista separada por comas como <code>?group=incidents,monitors,telemetry</code>) para cargar solo los endpoints y esquemas que necesitas:"
+      "scopedSpecsBody": "Pasa <code>?group=&lt;category&gt;</code> (o una lista separada por comas como <code>?group=incidents,monitors,telemetry</code>) para cargar solo los endpoints y esquemas que necesitas:",
+      "builderTitle": "Construir URL de especificación por dominio",
+      "builderSubtitle": "Selecciona uno o más dominios de producto para generar una URL OpenAPI 3.0 más pequeña y rápida para clientes y generadores de SDK.",
+      "builderFullSpec": "Especificación completa (Todo)",
+      "builderDownload": "Descargar JSON",
+      "builderOpenJson": "Abrir JSON"
     },
     "dataTypesGuide": {
       "metaTitle": "Tipos de datos",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "Menor que o nulo",
       "lessThanOrNullBody": "Así es como se usa <code>less than or null</code> para buscar registros cuyo campo es menor que un valor o es nulo:",
       "lessThanOrNullDescription": "Coincide con registros cuyo campo es menor que el valor indicado o es nulo.",
-      "exampleLessThanOrNullTitle": "Ejemplo de cuerpo de solicitud LessThanOrNull"
+      "exampleLessThanOrNullTitle": "Ejemplo de cuerpo de solicitud LessThanOrNull",
+      "quickJumpAria": "Ir al operador de consulta",
+      "quickJumpHeading": "Acceso rápido — Operadores de consulta y selección",
+      "catalogTitle": "Todos los tipos de datos",
+      "catalogSubtitle": "Explora todos los envoltorios tipados y objetos estructurados aceptados por los endpoints de la API de OneUptime."
     },
     "model": {
       "badge": "Recurso",
@@ -494,7 +533,7 @@
       "queueNamesBody": "El parámetro de ruta <code>{queueName}</code> tiene que ser uno de estos: <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> o <code>Runbook</code>. Cualquier otro valor se rechaza con un <code>400</code>.",
       "editions": "Ediciones",
       "editionsBody": "La mayoría de las APIs de administrador maestro forman parte de OneUptime Enterprise Edition y se corresponden con el panel de OneUptime Health al que dan servicio. En una instancia Community devuelven <code>402 Payment Required</code> en lugar de datos.",
-      "editionsCommunityBody": "<code>/migrations</code> y <code>/support-bundle</code> están disponibles deliberadamente en todas las ediciones, Community incluida: confirmar que tu esquema está migrado y recopilar un paquete de soporte es justo lo que necesitas cuando una actualización sale mal.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code> y <code>/support-bundle</code> están disponibles deliberadamente en todas las ediciones, incluida Community, para que los operadores puedan diagnosticar fallos, vigilar capacidad, confirmar migraciones y recopilar paquetes de soporte.",
       "exampleResponse": "Ejemplo de respuesta",
       "exampleResponseBody": "Cada endpoint devuelve un objeto JSON simple. Los sondeos de los almacenes de datos fallan de forma controlada: un almacén de datos inaccesible se devuelve como <code>connected: false</code> con campos nulos en lugar de hacer fallar toda la solicitud, de modo que un componente caído nunca deja en blanco el resto de la respuesta.",
       "exampleResponseNote": "Este es el endpoint de resumen general. Los demás endpoints devuelven sus propias estructuras, y el paquete de soporte anida la mayoría de ellas en un único documento.",
