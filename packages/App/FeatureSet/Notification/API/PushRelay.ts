@@ -15,6 +15,7 @@ import Response from "Common/Server/Utils/Response";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import { isPushNotificationCategory } from "Common/Types/PushNotification/PushNotificationCategory";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import PushNotificationService, {
   ExpoDeviceNotRegisteredError,
   ExpoInterruptionLevel,
@@ -81,8 +82,10 @@ export class RelayRateLimiter {
   public readonly maxRequests: number;
   public readonly maxEntries: number;
 
-  private readonly entries: Map<string, { count: number; resetTime: number }> =
-    new Map();
+  private readonly entries: OldestKeyMap<
+    string,
+    { count: number; resetTime: number }
+  > = new OldestKeyMap();
 
   public constructor(
     maxRequests: number = RELAY_RATE_LIMIT_PER_ADDRESS,
@@ -106,9 +109,7 @@ export class RelayRateLimiter {
         this.entries.delete(key);
       } else {
         while (this.entries.size >= this.maxEntries) {
-          const oldestKey: string | undefined = this.entries
-            .keys()
-            .next().value;
+          const oldestKey: string | undefined = this.entries.oldestKey();
 
           if (oldestKey === undefined) {
             break;
