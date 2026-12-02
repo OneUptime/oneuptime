@@ -70997,5 +70997,19 @@
   "Show minimap": "Mostrar minimapa",
   "Step through error spans": "Percorrer spans com erro",
   "Visible on {{count}} status pages_one": "Visível em {{count}} página de status",
-  "{{position}}/{{total}}": "{{position}}/{{total}}"
+  "{{position}}/{{total}}": "{{position}}/{{total}}",
+  "Video": "Vídeo",
+  "Unable to play video.": "Não foi possível reproduzir o vídeo.",
+  "Open video": "Abrir vídeo",
+  "[video: {{alt}}]": "[vídeo: {{alt}}]",
+  "[video]": "[vídeo]",
+  "Resize video": "Redimensionar vídeo",
+  "Video size": "Tamanho do vídeo",
+  "Remove video": "Remover vídeo",
+  "Upload Video": "Enviar vídeo",
+  "Drop images or videos to upload": "Solte imagens ou vídeos para enviar",
+  "Drop video to upload": "Solte o vídeo para enviar",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Dica: cole, arraste e solte ou use os botões de imagem e vídeo para enviar mídia no texto.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Dica: cole, arraste e solte ou clique no botão de vídeo para enviar vídeos no texto.",
+  "Click any image or video in the visual editor to resize it.": "Clique em qualquer imagem ou vídeo no editor visual para redimensioná-lo."
 }

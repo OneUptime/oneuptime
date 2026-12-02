@@ -70997,5 +70997,19 @@
   "Show minimap": "Visa översiktskarta",
   "Step through error spans": "Stega genom felspann",
   "Visible on {{count}} status pages_one": "Synlig på {{count}} statussida",
-  "{{position}}/{{total}}": "{{position}}/{{total}}"
+  "{{position}}/{{total}}": "{{position}}/{{total}}",
+  "Video": "Video",
+  "Unable to play video.": "Det går inte att spela upp videon.",
+  "Open video": "Öppna video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
+  "Resize video": "Ändra videostorlek",
+  "Video size": "Videostorlek",
+  "Remove video": "Ta bort video",
+  "Upload Video": "Ladda upp video",
+  "Drop images or videos to upload": "Släpp bilder eller videor för att ladda upp dem",
+  "Drop video to upload": "Släpp videon för att ladda upp den",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tips: klistra in, dra och släpp eller använd bild- och videoknapparna för att ladda upp media i texten.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tips: klistra in, dra och släpp eller klicka på videoknappen för att ladda upp videor i texten.",
+  "Click any image or video in the visual editor to resize it.": "Klicka på en bild eller video i den visuella redigeraren för att ändra storlek."
 }

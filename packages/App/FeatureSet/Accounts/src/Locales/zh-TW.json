@@ -809,5 +809,10 @@
     "note": "注意",
     "tip": "提示",
     "warning": "警告"
-  }
+  },
+  "Video": "影片",
+  "Unable to play video.": "無法播放影片。",
+  "Open video": "開啟影片",
+  "[video: {{alt}}]": "[影片：{{alt}}]",
+  "[video]": "[影片]"
 }

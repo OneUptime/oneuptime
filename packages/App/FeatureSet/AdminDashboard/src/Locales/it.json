@@ -4956,5 +4956,19 @@
   "{{count}} fixes": "{{count}} correzioni",
   "{{count}} fixes_one": "{{count}} correzione",
   "{{count}} warnings": "{{count}} avvisi",
-  "{{count}} warnings_one": "{{count}} avviso"
+  "{{count}} warnings_one": "{{count}} avviso",
+  "Video": "Video",
+  "Unable to play video.": "Impossibile riprodurre il video.",
+  "Open video": "Apri video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
+  "Resize video": "Ridimensiona video",
+  "Video size": "Dimensioni video",
+  "Remove video": "Rimuovi video",
+  "Upload Video": "Carica video",
+  "Drop images or videos to upload": "Rilascia immagini o video per caricarli",
+  "Drop video to upload": "Rilascia il video per caricarlo",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Suggerimento: incolla, trascina o usa i pulsanti immagine e video per caricare file multimediali nel testo.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Suggerimento: incolla, trascina o fai clic sul pulsante video per caricare video nel testo.",
+  "Click any image or video in the visual editor to resize it.": "Fai clic su qualsiasi immagine o video nell'editor visuale per ridimensionarlo."
 }

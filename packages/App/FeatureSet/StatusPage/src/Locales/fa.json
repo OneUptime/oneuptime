@@ -588,5 +588,10 @@
   "The {{itemName}} could not be loaded.": "{{itemName}} بارگیری نشد.",
   "Page Did Not Load": "صفحه بارگیری نشد",
   "Show password": "نمایش گذرواژه",
-  "Hide password": "پنهان کردن گذرواژه"
+  "Hide password": "پنهان کردن گذرواژه",
+  "Video": "ویدیو",
+  "Unable to play video.": "پخش ویدیو امکان‌پذیر نیست.",
+  "Open video": "باز کردن ویدیو",
+  "[video: {{alt}}]": "[ویدیو: {{alt}}]",
+  "[video]": "[ویدیو]"
 }

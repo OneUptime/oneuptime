@@ -4956,5 +4956,19 @@
   "{{count}} fixes": "исправлений: {{count}}",
   "{{count}} fixes_one": "{{count}} исправление",
   "{{count}} warnings": "предупреждений: {{count}}",
-  "{{count}} warnings_one": "{{count}} предупреждение"
+  "{{count}} warnings_one": "{{count}} предупреждение",
+  "Video": "Видео",
+  "Unable to play video.": "Не удалось воспроизвести видео.",
+  "Open video": "Открыть видео",
+  "[video: {{alt}}]": "[видео: {{alt}}]",
+  "[video]": "[видео]",
+  "Resize video": "Изменить размер видео",
+  "Video size": "Размер видео",
+  "Remove video": "Удалить видео",
+  "Upload Video": "Загрузить видео",
+  "Drop images or videos to upload": "Отпустите изображения или видео, чтобы загрузить",
+  "Drop video to upload": "Отпустите видео, чтобы загрузить",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Совет: вставьте, перетащите или используйте кнопки изображения и видео, чтобы загрузить медиа прямо в текст.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Совет: вставьте, перетащите или нажмите кнопку видео, чтобы загрузить видео прямо в текст.",
+  "Click any image or video in the visual editor to resize it.": "Нажмите на любое изображение или видео в визуальном редакторе, чтобы изменить его размер."
 }

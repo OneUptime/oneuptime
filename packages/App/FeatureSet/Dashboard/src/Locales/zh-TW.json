@@ -70997,5 +70997,19 @@
   "Show minimap": "顯示縮圖",
   "Step through error spans": "在錯誤跨度之間切換",
   "Visible on {{count}} status pages_one": "顯示於 {{count}} 個狀態頁",
-  "{{position}}/{{total}}": "{{position}}/{{total}}"
+  "{{position}}/{{total}}": "{{position}}/{{total}}",
+  "Video": "影片",
+  "Unable to play video.": "無法播放影片。",
+  "Open video": "開啟影片",
+  "[video: {{alt}}]": "[影片：{{alt}}]",
+  "[video]": "[影片]",
+  "Resize video": "調整影片大小",
+  "Video size": "影片尺寸",
+  "Remove video": "移除影片",
+  "Upload Video": "上傳影片",
+  "Drop images or videos to upload": "放開即可上傳圖片或影片",
+  "Drop video to upload": "放開即可上傳影片",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "提示：貼上、拖放或使用圖片與影片按鈕，即可在內文中上傳媒體檔案。",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "提示：貼上、拖放或點選影片按鈕，即可在內文中上傳影片。",
+  "Click any image or video in the visual editor to resize it.": "在視覺化編輯器中點擊任意圖片或影片以調整其大小。"
 }

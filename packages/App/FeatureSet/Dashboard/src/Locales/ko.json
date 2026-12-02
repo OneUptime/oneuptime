@@ -70997,5 +70997,19 @@
   "Show minimap": "미니맵 표시",
   "Step through error spans": "오류 스팬 이동",
   "Visible on {{count}} status pages_one": "{{count}}개 상태 페이지에 표시됨",
-  "{{position}}/{{total}}": "{{position}}/{{total}}"
+  "{{position}}/{{total}}": "{{position}}/{{total}}",
+  "Video": "동영상",
+  "Unable to play video.": "동영상을 재생할 수 없습니다.",
+  "Open video": "동영상 열기",
+  "[video: {{alt}}]": "[동영상: {{alt}}]",
+  "[video]": "[동영상]",
+  "Resize video": "동영상 크기 조절",
+  "Video size": "동영상 크기",
+  "Remove video": "동영상 제거",
+  "Upload Video": "동영상 업로드",
+  "Drop images or videos to upload": "이미지나 동영상을 놓으면 업로드됩니다",
+  "Drop video to upload": "동영상을 놓으면 업로드됩니다",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "팁: 붙여 넣거나, 끌어다 놓거나, 이미지 및 동영상 버튼을 눌러 본문에 미디어를 올리세요.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "팁: 붙여 넣거나, 끌어다 놓거나, 동영상 버튼을 눌러 본문에 동영상을 올리세요.",
+  "Click any image or video in the visual editor to resize it.": "시각적 편집기에서 이미지나 동영상을 클릭하여 크기를 조절하세요."
 }

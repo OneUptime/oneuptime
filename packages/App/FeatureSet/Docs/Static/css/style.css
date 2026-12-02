@@ -5042,6 +5042,18 @@ html.dark .docs-hub-hero__glow {
   box-shadow: var(--docs-shadow-md);
 }
 
+.docs-video {
+  display: block;
+  max-width: 100%;
+  max-height: 32rem;
+  height: auto;
+  margin: 1.75rem 0;
+  border-radius: 0.75rem;
+  border: 1px solid var(--docs-border);
+  box-shadow: var(--docs-shadow-md);
+  background: #000000;
+}
+
 /*
  * A screenshot of the product (#6823): drawn at twice its size and shown at
  * the width its width attribute gives, or the column's when that is

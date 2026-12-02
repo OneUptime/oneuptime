@@ -227,4 +227,139 @@ describe("Response.sendFileResponse", () => {
       'filename="download"',
     );
   });
+
+  test("renders browser-playable videos inline with security headers and Accept-Ranges", async () => {
+    const payload: Buffer = Buffer.from("0123456789abcdef");
+
+    for (const fileType of [
+      MimeType.mp4,
+      MimeType.webm,
+      MimeType.mov,
+      MimeType.ogv,
+    ]) {
+      captured = { headers: {}, statusCode: null, body: undefined };
+
+      await sendFile({
+        fileType: fileType,
+        file: payload,
+        name: "clip.mp4",
+      });
+
+      expect(captured.statusCode).toBe(200);
+      expect(captured.headers["Content-Type"]).toBe(fileType);
+      expect(captured.headers["Content-Disposition"]).toContain("inline");
+      expect(captured.headers["Accept-Ranges"]).toBe("bytes");
+      expect(captured.headers["Content-Length"]).toBe(String(payload.length));
+      expect(captured.headers["X-Content-Type-Options"]).toBe("nosniff");
+      expect(captured.headers["X-Frame-Options"]).toBe("DENY");
+      expect(captured.headers["Content-Security-Policy"]).toContain("sandbox");
+      expect(captured.body).toEqual(payload);
+    }
+  });
+
+  test("serves video as attachment when disposition attachment is explicitly requested", async () => {
+    await ResponseUtil.sendFileResponse(
+      {} as ExpressRequest,
+      response,
+      {
+        fileType: MimeType.mp4,
+        file: Buffer.from("video-bytes"),
+        name: "demo.mp4",
+      } as FileModel,
+      { disposition: "attachment" },
+    );
+
+    expect(
+      captured.headers["Content-Disposition"]?.startsWith("attachment;"),
+    ).toBe(true);
+  });
+
+  test("serves 206 Partial Content for valid HTTP Range requests (explicit, open-ended, and suffix)", async () => {
+    const payload: Buffer = Buffer.from("0123456789");
+
+    // Explicit range bytes=2-5
+    captured = { headers: {}, statusCode: null, body: undefined };
+    await ResponseUtil.sendFileResponse(
+      { headers: { range: "bytes=2-5" } } as unknown as ExpressRequest,
+      response,
+      { fileType: MimeType.mp4, file: payload, name: "demo.mp4" } as FileModel,
+    );
+    expect(captured.statusCode).toBe(206);
+    expect(captured.headers["Content-Range"]).toBe("bytes 2-5/10");
+    expect(captured.headers["Content-Length"]).toBe("4");
+    expect(captured.headers["Accept-Ranges"]).toBe("bytes");
+    expect((captured.body as Buffer).toString()).toBe("2345");
+
+    // Open-ended range bytes=7-
+    captured = { headers: {}, statusCode: null, body: undefined };
+    await ResponseUtil.sendFileResponse(
+      { headers: { range: "bytes=7-" } } as unknown as ExpressRequest,
+      response,
+      { fileType: MimeType.mp4, file: payload, name: "demo.mp4" } as FileModel,
+    );
+    expect(captured.statusCode).toBe(206);
+    expect(captured.headers["Content-Range"]).toBe("bytes 7-9/10");
+    expect((captured.body as Buffer).toString()).toBe("789");
+
+    // Suffix range bytes=-3
+    captured = { headers: {}, statusCode: null, body: undefined };
+    await ResponseUtil.sendFileResponse(
+      { headers: { range: "bytes=-3" } } as unknown as ExpressRequest,
+      response,
+      { fileType: MimeType.mp4, file: payload, name: "demo.mp4" } as FileModel,
+    );
+    expect(captured.statusCode).toBe(206);
+    expect(captured.headers["Content-Range"]).toBe("bytes 7-9/10");
+    expect((captured.body as Buffer).toString()).toBe("789");
+
+    // Clamped end past file length bytes=8-999
+    captured = { headers: {}, statusCode: null, body: undefined };
+    await ResponseUtil.sendFileResponse(
+      { headers: { range: "bytes=8-999" } } as unknown as ExpressRequest,
+      response,
+      { fileType: MimeType.mp4, file: payload, name: "demo.mp4" } as FileModel,
+    );
+    expect(captured.statusCode).toBe(206);
+    expect(captured.headers["Content-Range"]).toBe("bytes 8-9/10");
+    expect((captured.body as Buffer).toString()).toBe("89");
+  });
+
+  test("answers 416 for unsatisfiable byte ranges and falls back to 200 for malformed or multi-range headers", async () => {
+    const payload: Buffer = Buffer.from("0123456789");
+
+    for (const badRange of ["bytes=10-12", "bytes=5-2", "bytes=-0"]) {
+      captured = { headers: {}, statusCode: null, body: undefined };
+      await ResponseUtil.sendFileResponse(
+        { headers: { range: badRange } } as unknown as ExpressRequest,
+        response,
+        {
+          fileType: MimeType.mp4,
+          file: payload,
+          name: "demo.mp4",
+        } as FileModel,
+      );
+      expect(captured.statusCode).toBe(416);
+      expect(captured.headers["Content-Range"]).toBe("bytes */10");
+    }
+
+    for (const ignoredRange of [
+      "items=0-5",
+      "bytes=0-1, 3-4",
+      "bytes=-",
+      "not-a-range",
+    ]) {
+      captured = { headers: {}, statusCode: null, body: undefined };
+      await ResponseUtil.sendFileResponse(
+        { headers: { range: ignoredRange } } as unknown as ExpressRequest,
+        response,
+        {
+          fileType: MimeType.mp4,
+          file: payload,
+          name: "demo.mp4",
+        } as FileModel,
+      );
+      expect(captured.statusCode).toBe(200);
+      expect(captured.body).toEqual(payload);
+    }
+  });
 });

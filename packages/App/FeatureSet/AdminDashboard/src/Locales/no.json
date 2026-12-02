@@ -4956,5 +4956,19 @@
   "{{count}} fixes": "{{count}} feil",
   "{{count}} fixes_one": "{{count}} feil",
   "{{count}} warnings": "{{count}} advarsler",
-  "{{count}} warnings_one": "{{count}} advarsel"
+  "{{count}} warnings_one": "{{count}} advarsel",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
+  "Resize video": "Endre videostørrelse",
+  "Video size": "Videostørrelse",
+  "Remove video": "Fjern video",
+  "Upload Video": "Last opp video",
+  "Drop images or videos to upload": "Slipp bilder eller videoer for å laste dem opp",
+  "Drop video to upload": "Slipp videoen for å laste den opp",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tips: Lim inn, dra og slipp, eller bruk bilde- og videoknappene for å laste opp medier i teksten.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tips: Lim inn, dra og slipp, eller klikk på videoknappen for å laste opp videoer i teksten.",
+  "Click any image or video in the visual editor to resize it.": "Klikk på et bilde eller en video i den visuelle redigeringen for å endre størrelsen."
 }

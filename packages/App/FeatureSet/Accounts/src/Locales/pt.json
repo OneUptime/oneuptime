@@ -809,5 +809,10 @@
     "note": "Nota",
     "tip": "Dica",
     "warning": "Aviso"
-  }
+  },
+  "Video": "Vídeo",
+  "Unable to play video.": "Não foi possível reproduzir o vídeo.",
+  "Open video": "Abrir vídeo",
+  "[video: {{alt}}]": "[vídeo: {{alt}}]",
+  "[video]": "[vídeo]"
 }

@@ -4956,5 +4956,19 @@
   "{{count}} fixes": "{{count}} 项需修复",
   "{{count}} fixes_one": "{{count}} 项需修复",
   "{{count}} warnings": "{{count}} 项警告",
-  "{{count}} warnings_one": "{{count}} 项警告"
+  "{{count}} warnings_one": "{{count}} 项警告",
+  "Video": "视频",
+  "Unable to play video.": "无法播放视频。",
+  "Open video": "打开视频",
+  "[video: {{alt}}]": "[视频：{{alt}}]",
+  "[video]": "[视频]",
+  "Resize video": "调整视频大小",
+  "Video size": "视频尺寸",
+  "Remove video": "移除视频",
+  "Upload Video": "上传视频",
+  "Drop images or videos to upload": "松开即可上传图片或视频",
+  "Drop video to upload": "松开即可上传视频",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "提示：粘贴、拖放或使用图片和视频按钮，即可在正文中上传媒体文件。",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "提示：粘贴、拖放或点击视频按钮，即可在正文中上传视频。",
+  "Click any image or video in the visual editor to resize it.": "在可视化编辑器中点击任意图片或视频以调整其大小。"
 }

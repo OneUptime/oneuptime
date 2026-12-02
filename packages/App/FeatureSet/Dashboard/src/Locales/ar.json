@@ -70997,5 +70997,19 @@
   "Show minimap": "إظهار الخريطة المصغّرة",
   "Step through error spans": "التنقل بين امتدادات الأخطاء",
   "Visible on {{count}} status pages_one": "ظاهرة على صفحة حالة واحدة ({{count}})",
-  "{{position}}/{{total}}": "{{position}}/{{total}}"
+  "{{position}}/{{total}}": "{{position}}/{{total}}",
+  "Video": "فيديو",
+  "Unable to play video.": "تعذّر تشغيل الفيديو.",
+  "Open video": "فتح الفيديو",
+  "[video: {{alt}}]": "[فيديو: {{alt}}]",
+  "[video]": "[فيديو]",
+  "Resize video": "تغيير حجم الفيديو",
+  "Video size": "حجم الفيديو",
+  "Remove video": "إزالة الفيديو",
+  "Upload Video": "رفع فيديو",
+  "Drop images or videos to upload": "أفلت الصور أو الفيديوهات لرفعها",
+  "Drop video to upload": "أفلت الفيديو لرفعه",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "نصيحة: الصق الوسائط أو اسحبها وأفلتها أو استخدم زرّي الصورة والفيديو لرفعها ضمن النص.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "نصيحة: الصق الفيديوهات أو اسحبها وأفلتها أو انقر زر الفيديو لرفعها ضمن النص.",
+  "Click any image or video in the visual editor to resize it.": "انقر على أي صورة أو فيديو في المحرر المرئي لتغيير حجمه."
 }

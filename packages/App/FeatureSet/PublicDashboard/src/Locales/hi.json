@@ -150,5 +150,10 @@
   "Incomplete:": "पूरी नहीं हुई:",
   "Special character included (optional)": "विशेष चिह्न शामिल है (वैकल्पिक)",
   "Special characters are optional. Try !, @, # or $.": "विशेष चिह्न वैकल्पिक हैं। !, @, # या $ आज़माएँ।",
-  "{{field}} should match {{matchField}}": "{{field}} का {{matchField}} से मेल खाना ज़रूरी है"
+  "{{field}} should match {{matchField}}": "{{field}} का {{matchField}} से मेल खाना ज़रूरी है",
+  "Video": "वीडियो",
+  "Unable to play video.": "वीडियो चलाया नहीं जा सका।",
+  "Open video": "वीडियो खोलें",
+  "[video: {{alt}}]": "[वीडियो: {{alt}}]",
+  "[video]": "[वीडियो]"
 }

@@ -4956,5 +4956,19 @@
   "{{count}} fixes": "{{count}} सुधार",
   "{{count}} fixes_one": "{{count}} सुधार",
   "{{count}} warnings": "{{count}} चेतावनियाँ",
-  "{{count}} warnings_one": "{{count}} चेतावनी"
+  "{{count}} warnings_one": "{{count}} चेतावनी",
+  "Video": "वीडियो",
+  "Unable to play video.": "वीडियो चलाया नहीं जा सका।",
+  "Open video": "वीडियो खोलें",
+  "[video: {{alt}}]": "[वीडियो: {{alt}}]",
+  "[video]": "[वीडियो]",
+  "Resize video": "वीडियो का आकार बदलें",
+  "Video size": "वीडियो का आकार",
+  "Remove video": "वीडियो हटाएं",
+  "Upload Video": "वीडियो अपलोड करें",
+  "Drop images or videos to upload": "अपलोड करने के लिए छवियां या वीडियो छोड़ें",
+  "Drop video to upload": "अपलोड करने के लिए वीडियो छोड़ें",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "सुझाव: मीडिया को टेक्स्ट में अपलोड करने के लिए पेस्ट करें, खींचकर छोड़ें, या छवि और वीडियो बटन का उपयोग करें।",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "सुझाव: वीडियो को टेक्स्ट में अपलोड करने के लिए पेस्ट करें, खींचकर छोड़ें, या वीडियो बटन पर क्लिक करें।",
+  "Click any image or video in the visual editor to resize it.": "विजुअल एडिटर में किसी भी छवि या वीडियो का आकार बदलने के लिए उस पर क्लिक करें।"
 }

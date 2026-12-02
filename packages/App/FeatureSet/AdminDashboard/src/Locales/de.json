@@ -4956,5 +4956,19 @@
   "{{count}} fixes": "{{count}} Behebungen",
   "{{count}} fixes_one": "{{count}} Behebung",
   "{{count}} warnings": "{{count}} Warnungen",
-  "{{count}} warnings_one": "{{count}} Warnung"
+  "{{count}} warnings_one": "{{count}} Warnung",
+  "Video": "Video",
+  "Unable to play video.": "Video kann nicht abgespielt werden.",
+  "Open video": "Video öffnen",
+  "[video: {{alt}}]": "[Video: {{alt}}]",
+  "[video]": "[Video]",
+  "Resize video": "Videogröße ändern",
+  "Video size": "Videogröße",
+  "Remove video": "Video entfernen",
+  "Upload Video": "Video hochladen",
+  "Drop images or videos to upload": "Bilder oder Videos zum Hochladen ablegen",
+  "Drop video to upload": "Video zum Hochladen ablegen",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tipp: Fügen Sie Medien ein, ziehen Sie sie per Drag & Drop hierher oder nutzen Sie die Bild- und Videoschaltflächen, um sie inline hochzuladen.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tipp: Fügen Sie Videos ein, ziehen Sie sie per Drag & Drop hierher oder klicken Sie auf die Videoschaltfläche, um sie inline hochzuladen.",
+  "Click any image or video in the visual editor to resize it.": "Klicken Sie im visuellen Editor auf ein Bild oder Video, um seine Größe zu ändern."
 }

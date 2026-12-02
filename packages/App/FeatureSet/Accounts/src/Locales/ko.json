@@ -809,5 +809,10 @@
     "note": "참고",
     "tip": "팁",
     "warning": "경고"
-  }
+  },
+  "Video": "동영상",
+  "Unable to play video.": "동영상을 재생할 수 없습니다.",
+  "Open video": "동영상 열기",
+  "[video: {{alt}}]": "[동영상: {{alt}}]",
+  "[video]": "[동영상]"
 }
