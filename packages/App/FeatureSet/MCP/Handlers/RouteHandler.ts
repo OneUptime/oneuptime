@@ -482,6 +482,7 @@ async function handleStatelessRequest(
     resolvedTools.callableTools,
     credential,
     resolvedTools.listedTools,
+    tools,
   );
 
   transport.onerror = (error: Error): void => {
