@@ -415,6 +415,30 @@
       "alerts": []
     }
   ],
+  "Cron Job": [
+    {
+      "name": "Check if Acme Checkout is offline",
+      "description": "This criteria checks if the Acme Checkout is offline",
+      "incidents": [
+        {
+          "title": "Acme Checkout is offline",
+          "description": "Acme Checkout is currently offline."
+        }
+      ],
+      "alerts": [
+        {
+          "title": "Acme Checkout is offline",
+          "description": "Acme Checkout is currently offline."
+        }
+      ]
+    },
+    {
+      "name": "Check if Acme Checkout is online",
+      "description": "This criteria checks if the Acme Checkout is online",
+      "incidents": [],
+      "alerts": []
+    }
+  ],
   "Incoming Email": [
     {
       "name": "Check if Acme Checkout is offline",
