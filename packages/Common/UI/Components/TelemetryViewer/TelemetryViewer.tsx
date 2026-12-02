@@ -1,15 +1,23 @@
-import { getHandDrawnLookClassName } from "../Button/ButtonStates";
 import Timezone from "../../../Types/Timezone";
 import TableSkeleton from "../Skeleton/TableSkeleton";
 import React, {
   MutableRefObject,
   ReactElement,
   ReactNode,
+  useCallback,
   useEffect,
   useId,
   useRef,
   useState,
 } from "react";
+import {
+  hasOpenModalDialog,
+  isTextEntryTarget,
+  shouldIgnoreGlobalKeyPress,
+} from "../../Utils/GlobalKeyboardShortcut";
+import TelemetryKeyboardShortcutsHelp from "./components/TelemetryKeyboardShortcutsHelp";
+import TelemetryLiveToggle from "./components/TelemetryLiveToggle";
+import TelemetryLivePausedBanner from "./components/TelemetryLivePausedBanner";
 import useTranslateValue from "../../Utils/Translation";
 import { Translator, translatableTerm } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
@@ -219,6 +227,9 @@ export interface TelemetryViewerProps<T> {
   onSearchFieldValueSelect?:
     | ((fieldKey: string, value: string) => boolean | void)
     | undefined;
+  onSearchFieldValueExclude?:
+    | ((fieldKey: string, value: string) => boolean | void)
+    | undefined;
   searchHelpRows?: Array<SearchHelpRow> | undefined;
   searchHelpCombinedExample?: string | undefined;
   searchBarRef?: React.Ref<TelemetrySearchBarRef> | undefined;
@@ -355,6 +366,14 @@ export interface TelemetryViewerProps<T> {
 
   // -- Detail panel overlay (rendered by caller above everything) --
   detailPanel?: ReactNode;
+  /*
+   * Optional pinned detail panel rendered inside the list card above the
+   * rows (e.g. when a live poll pushes an inspected span off page 1 so the
+   * panel never slams shut mid-read).
+   */
+  pinnedDetailContent?: ReactNode;
+  // Whether the user currently has a row details panel open (for live auto-pause).
+  isInspecting?: boolean | undefined;
 
   // -- Bulk Actions on the page's rows; left out, the rows have no boxes --
   bulk?: TelemetryViewerBulk<T> | undefined;
@@ -368,6 +387,16 @@ export interface TelemetryViewerProps<T> {
 }
 
 const DEFAULT_PAGE_SIZE_OPTIONS: Array<number> = [25, 50, 100, 200];
+
+const PRESSABLE_CONTROL_SELECTOR: string =
+  "button, a[href], [role='button'], [role='link'], [role='tab'], [role='menuitem'], [role='option'], [role='checkbox'], [role='switch'], summary";
+
+function isPressableTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest(PRESSABLE_CONTROL_SELECTOR) !== null
+  );
+}
 
 export const TELEMETRY_VIEWER_TOOLBAR_TEST_ID: string =
   "telemetry-viewer-toolbar";
@@ -594,6 +623,256 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
   const [isFacetPanelOpen, setIsFacetPanelOpen] = useState<boolean>(false);
   const facetPanelId: string = useId();
 
+  // Explorer-wide keyboard shortcuts & row focus state
+  const viewerContainerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null!);
+  const internalSearchBarRef: MutableRefObject<TelemetrySearchBarRef | null> =
+    useRef<TelemetrySearchBarRef | null>(null);
+  const shortcutsButtonRef: MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+  const listScrollRef: MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const [focusedRowIndex, setFocusedRowIndex] = useState<number>(-1);
+  const [showKeyboardShortcuts, setShowKeyboardShortcuts] =
+    useState<boolean>(false);
+  const [isScrolledAway, setIsScrolledAway] = useState<boolean>(false);
+
+  const assignSearchBarRef: (instance: TelemetrySearchBarRef | null) => void =
+    useCallback(
+      (instance: TelemetrySearchBarRef | null): void => {
+        internalSearchBarRef.current = instance;
+        const callerRef: React.Ref<TelemetrySearchBarRef> | undefined =
+          props.searchBarRef;
+        if (!callerRef) {
+          return;
+        }
+        if (typeof callerRef === "function") {
+          callerRef(instance);
+        } else {
+          (
+            callerRef as MutableRefObject<TelemetrySearchBarRef | null>
+          ).current = instance;
+        }
+      },
+      [props.searchBarRef],
+    );
+
+  // Reset row focus whenever the displayed items change.
+  useEffect(() => {
+    setFocusedRowIndex(-1);
+  }, [props.items]);
+
+  // Scroll the focused row into view when moving with j/k.
+  useEffect(() => {
+    if (focusedRowIndex < 0) {
+      return;
+    }
+
+    const scrollFocused: () => void = (): void => {
+      const focusedElement: Element | null =
+        viewerContainerRef.current?.querySelector('li[data-focused="true"]') ||
+        null;
+      if (
+        focusedElement &&
+        typeof focusedElement.scrollIntoView === "function"
+      ) {
+        focusedElement.scrollIntoView({ block: "nearest" });
+      }
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(scrollFocused);
+    } else {
+      scrollFocused();
+    }
+  }, [focusedRowIndex]);
+
+  // Auto-pause live tailing when the user scrolls away from the top of the list.
+  const isLiveOn: boolean = Boolean(props.live?.isLive);
+  const onScrollPauseChangeRef: MutableRefObject<
+    ((isPaused: boolean) => void) | undefined
+  > = useRef<((isPaused: boolean) => void) | undefined>(
+    props.live?.onScrollPauseChange,
+  );
+  onScrollPauseChangeRef.current = props.live?.onScrollPauseChange;
+
+  useEffect(() => {
+    if (!isLiveOn) {
+      setIsScrolledAway(false);
+      onScrollPauseChangeRef.current?.(false);
+      return;
+    }
+
+    const updateScrollState: () => void = (): void => {
+      const container: HTMLDivElement | null = listScrollRef.current;
+      const containerScrolled: boolean = Boolean(
+        container && container.scrollTop > 24,
+      );
+      const pageScrolledPastList: boolean = Boolean(
+        container &&
+          typeof container.getBoundingClientRect === "function" &&
+          container.getBoundingClientRect().top < -48 &&
+          typeof window !== "undefined" &&
+          window.scrollY > 48,
+      );
+      const nextScrolledAway: boolean =
+        containerScrolled || pageScrolledPastList;
+
+      setIsScrolledAway((prev: boolean): boolean => {
+        if (prev !== nextScrolledAway) {
+          onScrollPauseChangeRef.current?.(nextScrolledAway);
+        }
+        return nextScrolledAway;
+      });
+    };
+
+    const container: HTMLDivElement | null = listScrollRef.current;
+    container?.addEventListener("scroll", updateScrollState, { passive: true });
+    window.addEventListener("scroll", updateScrollState, { passive: true });
+
+    return () => {
+      container?.removeEventListener("scroll", updateScrollState);
+      window.removeEventListener("scroll", updateScrollState);
+    };
+  }, [isLiveOn]);
+
+  const [localLiveResumeOverride, setLocalLiveResumeOverride] =
+    useState<boolean>(false);
+
+  useEffect(() => {
+    if (!props.isInspecting && !isScrolledAway) {
+      setLocalLiveResumeOverride(false);
+    }
+  }, [props.isInspecting, isScrolledAway]);
+
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrolledAway(false);
+    setLocalLiveResumeOverride(true);
+    onScrollPauseChangeRef.current?.(false);
+    const container: HTMLDivElement | null = listScrollRef.current;
+    if (container) {
+      container.scrollTop = 0;
+    }
+    props.live?.onResume?.();
+  }, [props.live]);
+
+  const isEffectiveAutoPaused: boolean = Boolean(
+    props.live?.isLive &&
+      (props.live.isAutoPaused !== undefined
+        ? props.live.isAutoPaused
+        : !localLiveResumeOverride &&
+          (Boolean(props.isInspecting) || isScrolledAway)),
+  );
+
+  // Explorer-wide keyboard shortcuts: /, Cmd/Ctrl+Enter, j/k, r, ?, Escape.
+  useEffect(() => {
+    const handleKeyDown: (e: KeyboardEvent) => void = (
+      e: KeyboardEvent,
+    ): void => {
+      // Cmd/Ctrl+Enter submits the search even while the search bar is focused.
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        if (hasOpenModalDialog(document)) {
+          return;
+        }
+        const targetNode: Node | null = e.target as Node | null;
+        const isInsideViewer: boolean = Boolean(
+          targetNode && viewerContainerRef.current?.contains(targetNode),
+        );
+        if (!isTextEntryTarget(e.target) || isInsideViewer) {
+          e.preventDefault();
+          props.onSearchSubmit();
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (showKeyboardShortcuts) {
+          setShowKeyboardShortcuts(false);
+          return;
+        }
+        if (focusedRowIndex >= 0) {
+          setFocusedRowIndex(-1);
+        }
+        return;
+      }
+
+      if (shouldIgnoreGlobalKeyPress(e) || hasOpenModalDialog(document)) {
+        return;
+      }
+
+      if (e.key === "/") {
+        e.preventDefault();
+        internalSearchBarRef.current?.focus();
+        return;
+      }
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShowKeyboardShortcuts((prev: boolean): boolean => {
+          return !prev;
+        });
+        return;
+      }
+
+      if (e.key === "r" && props.onRefresh) {
+        e.preventDefault();
+        props.onRefresh();
+        return;
+      }
+
+      if (props.mainContentOverride || props.items.length === 0) {
+        return;
+      }
+
+      if (e.key === "j") {
+        e.preventDefault();
+        setFocusedRowIndex((prev: number): number => {
+          return Math.min(prev + 1, props.items.length - 1);
+        });
+        return;
+      }
+
+      if (e.key === "k") {
+        e.preventDefault();
+        setFocusedRowIndex((prev: number): number => {
+          return Math.max(prev - 1, 0);
+        });
+        return;
+      }
+
+      if (
+        e.key === "Enter" &&
+        focusedRowIndex >= 0 &&
+        focusedRowIndex < props.items.length &&
+        !isPressableTarget(e.target)
+      ) {
+        const focusedLi: Element | null =
+          viewerContainerRef.current?.querySelector(
+            'li[data-focused="true"]',
+          ) || null;
+        const actionEl: HTMLElement | null =
+          focusedLi?.querySelector('button:not([role="checkbox"]), a[href]') ||
+          null;
+        if (actionEl) {
+          e.preventDefault();
+          actionEl.click();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [
+    props.onSearchSubmit,
+    props.onRefresh,
+    props.mainContentOverride,
+    props.items.length,
+    focusedRowIndex,
+    showKeyboardShortcuts,
+  ]);
+
   const showFacetToggle: boolean = showFacets && !props.mainContentOverride;
 
   const rowsBeforePage: number = (Math.max(props.page, 1) - 1) * props.pageSize;
@@ -621,7 +900,10 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
   );
 
   const viewer: ReactElement = (
-    <div className="flex min-h-0 w-full flex-1 flex-col gap-3">
+    <div
+      ref={viewerContainerRef}
+      className="flex min-h-0 w-full flex-1 flex-col gap-3"
+    >
       {/*
        * Toolbar. It wraps: a button that does not fit beside the search goes
        * onto a row of its own, with its words, never a bare icon (#9455).
@@ -644,7 +926,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
           data-testid={TELEMETRY_VIEWER_SEARCH_TEST_ID}
         >
           <TelemetrySearchBar
-            ref={props.searchBarRef}
+            ref={assignSearchBarRef}
             value={props.searchValue}
             onChange={props.onSearchChange}
             onSubmit={props.onSearchSubmit}
@@ -654,6 +936,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
             valueSuggestions={props.searchValueSuggestions}
             fieldAliasMap={props.searchFieldAliasMap}
             onFieldValueSelect={props.onSearchFieldValueSelect}
+            onFieldValueExclude={props.onSearchFieldValueExclude}
             helpRows={props.searchHelpRows}
             helpCombinedExample={props.searchHelpCombinedExample}
             isAttributesLoading={props.searchAttributesLoading}
@@ -699,35 +982,10 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
         />
 
         {props.live && (
-          <button
-            type="button"
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors ${getHandDrawnLookClassName(
-              {
-                className: props.live.isLive
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                  : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50",
-                isLocked: props.live.isDisabled,
-              },
-            )}`}
-            disabled={props.live.isDisabled}
-            onClick={() => {
-              props.live?.onToggle(!props.live.isLive);
-            }}
-            title={translateString(
-              props.live.isLive ? "Pause live updates" : "Enable live updates",
-            )}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                props.live.isLive
-                  ? "animate-pulse bg-emerald-500"
-                  : "bg-gray-300"
-              }`}
-            />
-            <span>
-              {translateString(props.live.isLive ? "Live" : "Paused")}
-            </span>
-          </button>
+          <TelemetryLiveToggle
+            {...props.live}
+            isAutoPaused={isEffectiveAutoPaused}
+          />
         )}
 
         {props.onRefresh && (
@@ -741,6 +999,40 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
             <span>{translateString("Refresh")}</span>
           </button>
         )}
+
+        <div>
+          <button
+            ref={shortcutsButtonRef}
+            type="button"
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs font-medium shadow-sm transition-colors ${
+              showKeyboardShortcuts
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
+            }`}
+            onClick={() => {
+              setShowKeyboardShortcuts((prev: boolean): boolean => {
+                return !prev;
+              });
+            }}
+            title={translateString("Keyboard shortcuts (?)")}
+            aria-label={translateString("Keyboard shortcuts (?)")}
+            aria-expanded={showKeyboardShortcuts}
+            data-testid="telemetry-viewer-shortcuts-button"
+          >
+            <kbd className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded border border-current px-0.5 font-mono text-xs font-semibold leading-none">
+              ?
+            </kbd>
+          </button>
+          {showKeyboardShortcuts && (
+            <TelemetryKeyboardShortcutsHelp
+              anchorRef={shortcutsButtonRef}
+              hasRefresh={Boolean(props.onRefresh)}
+              onClose={() => {
+                setShowKeyboardShortcuts(false);
+              }}
+            />
+          )}
+        </div>
 
         {props.toolbarTrailingActions}
       </div>
@@ -832,6 +1124,20 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
           className="flex min-w-0 flex-1 flex-col rounded-lg border border-gray-200 bg-white"
           data-testid={TELEMETRY_VIEWER_LIST_TEST_ID}
         >
+          {isEffectiveAutoPaused && (
+            <TelemetryLivePausedBanner
+              onResume={
+                props.live?.onResume ||
+                props.live?.isAutoPaused === undefined ||
+                isScrolledAway
+                  ? handleLiveResume
+                  : undefined
+              }
+            />
+          )}
+
+          {props.pinnedDetailContent}
+
           {showResultTotal && props.resultTotal && (
             <div className="border-b border-gray-100 px-4 py-2">
               <TelemetryResultTotal
@@ -951,7 +1257,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
           )}
 
           {!listError && (
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
               {props.isLoading && props.items.length === 0 ? (
                 <div className="flex h-48 items-center justify-center">
                   <TableSkeleton rows={4} hasHeader={false} />
@@ -995,11 +1301,23 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
                         item,
                         index,
                       );
+                      const isRowFocused: boolean = focusedRowIndex === index;
 
                       return (
                         <React.Fragment key={props.getRowKey(item, index)}>
                           {headingItem}
-                          {row ? <li>{row}</li> : null}
+                          {row ? (
+                            <li
+                              data-focused={isRowFocused ? "true" : undefined}
+                              className={
+                                isRowFocused
+                                  ? "bg-indigo-50/40 ring-2 ring-inset ring-indigo-300"
+                                  : undefined
+                              }
+                            >
+                              {row}
+                            </li>
+                          ) : null}
                         </React.Fragment>
                       );
                     }
@@ -1029,6 +1347,8 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
                       bulk.getItemId,
                     );
 
+                    const isRowFocused: boolean = focusedRowIndex === index;
+
                     return (
                       <React.Fragment key={props.getRowKey(item, index)}>
                         {headingItem}
@@ -1037,8 +1357,13 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
                             isSelected
                               ? ` ${TABLE_SELECTED_ROW_CLASS_NAME}`
                               : ""
+                          }${
+                            isRowFocused
+                              ? " bg-indigo-50/40 ring-2 ring-inset ring-indigo-300"
+                              : ""
                           }`}
                           data-selected={isSelected ? "true" : "false"}
+                          data-focused={isRowFocused ? "true" : undefined}
                         >
                           <div className={TELEMETRY_VIEWER_ROW_BOX_CLASS_NAME}>
                             <CheckboxElement
