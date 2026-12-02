@@ -1,20 +1,40 @@
 import Skeleton, {
   getSkeletonWidthClass,
+  SKELETON_SHIMMER_CLASS_NAME,
 } from "../../../UI/Components/Skeleton/Skeleton";
 import "@testing-library/jest-dom";
 import { render, screen } from "@testing-library/react";
+import fs from "fs";
+import path from "path";
 import React from "react";
 import { describe, expect, test } from "@jest/globals";
 
 describe("Skeleton", () => {
-  test("renders a pulsing gray placeholder block", () => {
+  test("renders a shimmering neutral placeholder block instead of flat pulse", () => {
     render(<Skeleton />);
 
     const skeleton: HTMLElement = screen.getByTestId("skeleton");
     expect(skeleton).toBeInTheDocument();
-    expect(skeleton).toHaveClass("motion-safe:animate-pulse");
+    expect(skeleton).toHaveClass(SKELETON_SHIMMER_CLASS_NAME);
+    expect(skeleton).not.toHaveClass("motion-safe:animate-pulse");
+    expect(skeleton).not.toHaveClass("animate-pulse");
     expect(skeleton).toHaveClass("rounded");
     expect(skeleton).toHaveClass("bg-gray-200");
+  });
+
+  test("Theme.css defines light/dark shimmer tokens gated on prefers-reduced-motion: no-preference", () => {
+    const themeCss: string = fs.readFileSync(
+      path.resolve(__dirname, "../../../UI/Styles/Theme.css"),
+      "utf8",
+    );
+
+    expect(themeCss).toContain("--ou-skeleton-base:");
+    expect(themeCss).toContain("--ou-skeleton-highlight:");
+    expect(themeCss).toContain("@keyframes ou-skeleton-shimmer");
+    expect(themeCss).toContain(".ou-skeleton-shimmer");
+    expect(themeCss).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*no-preference\)[\s\S]*\.ou-skeleton-shimmer[\s\S]*ou-skeleton-shimmer/,
+    );
   });
 
   /*

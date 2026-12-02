@@ -424,9 +424,96 @@ describe("BasicForm step navigation", () => {
     );
     await screen.findByRole("textbox", { name: "Name" });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("form-compact-steps")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
+  });
+
+  test("renders an interactive compact horizontal stepper below lg with progress bar and tappable completed pills", async () => {
+    const { user, handleSubmit }: RenderWizardResult = renderWizard();
+    await screen.findByRole("textbox", { name: "Name" });
+
+    const compact: HTMLElement = screen.getByTestId("form-compact-steps");
+    expect(compact).toHaveClass("lg:hidden");
+
+    const progressTrack: HTMLElement = screen.getByTestId(
+      "form-compact-steps-progress",
+    );
+    expect((progressTrack.firstElementChild as HTMLElement).style.width).toBe(
+      "50%",
+    );
+
+    // On Step 1: Details is active (aria-current="step"), Confirmation is not a button.
+    const activePill: HTMLElement = screen.getByTestId(
+      "compact-form-step-details",
+    );
+    expect(activePill.tagName).toBe("SPAN");
+    expect(activePill).toHaveAttribute("aria-current", "step");
+
+    const unreachedPill: HTMLElement = screen.getByTestId(
+      "compact-form-step-confirmation",
+    );
+    expect(unreachedPill.tagName).toBe("SPAN");
+
+    // Advance to Step 2.
+    await enterName();
+    await goNext(user);
+    await screen.findByRole("textbox", { name: "Confirmation Text" });
+
+    expect(
+      (
+        screen.getByTestId("form-compact-steps-progress")
+          .firstElementChild as HTMLElement
+      ).style.width,
+    ).toBe("100%");
+
+    // Completed Step 1 is now a touch-friendly <button type="button"> pill.
+    const completedPill: HTMLElement = screen.getByTestId(
+      "compact-form-step-details",
+    );
+    expect(completedPill.tagName).toBe("BUTTON");
+    expect(completedPill).toHaveAttribute("type", "button");
+    expect(completedPill).toHaveClass("[@media(pointer:coarse)]:min-h-11");
+    expect(completedPill.querySelector("svg")).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
+
+    // Tapping the completed compact pill returns to Step 1 and preserves edits.
+    await user.click(completedPill);
+    await expectInputValue("Name", "Production");
+    expect(handleSubmit).not.toHaveBeenCalled();
+  });
+
+  test("compact stepper lets users jump to any step when allowAnyStepNavigation is enabled", async () => {
+    const user: UserEvent = userEvent.setup({ delay: null });
+
+    render(
+      <BasicForm
+        id="compact-any-step"
+        fields={FIELDS}
+        steps={STEPS}
+        initialValues={{ name: "Production", kind: "server" }}
+        allowAnyStepNavigation={true}
+        onSubmit={getJestMockFunction()}
+        submitButtonText="Save"
+        disableAutofocus={true}
+      />,
+    );
+
+    await screen.findByRole("textbox", { name: "Name" });
+
+    const futurePill: HTMLElement = screen.getByTestId(
+      "compact-form-step-confirmation",
+    );
+    expect(futurePill.tagName).toBe("BUTTON");
+    expect(futurePill).toHaveAttribute("type", "button");
+
+    await user.click(futurePill);
+    expect(
+      await screen.findByRole("textbox", { name: "Confirmation Text" }),
+    ).toBeVisible();
   });
 });

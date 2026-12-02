@@ -21,6 +21,12 @@ import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
 import { wasPressConsumedByAnAnchoredPopup } from "../../Types/LayeredDismissal";
 import { usePageScrollLock } from "../../Utils/PageScrollLock";
+import {
+  getSubmitShortcutAriaKeyShortcuts,
+  getSubmitShortcutHint,
+  isDestructiveButtonStyle,
+  isSubmitShortcutEvent,
+} from "../../Utils/SubmitShortcut";
 import { UNSAVED_CHANGES_SCOPE_ATTRIBUTE } from "../../Utils/NewVersion/UnsavedChanges";
 import React, {
   FunctionComponent,
@@ -402,14 +408,41 @@ const Modal: FunctionComponent<ComponentProps> = (
   const onCloseRef: React.MutableRefObject<(() => void) | undefined> = useRef<
     (() => void) | undefined
   >(props.onClose);
+  const onSubmitRef: React.MutableRefObject<(() => void) | undefined> = useRef<
+    (() => void) | undefined
+  >(props.onSubmit);
+  onSubmitRef.current = props.onSubmit;
+  const secondaryButtonRef: React.MutableRefObject<
+    ModalSecondaryButton | undefined
+  > = useRef<ModalSecondaryButton | undefined>(props.secondaryButton);
+  secondaryButtonRef.current = props.secondaryButton;
+  const isLoadingRef: React.MutableRefObject<boolean> = useRef<boolean>(
+    Boolean(props.isLoading),
+  );
+  isLoadingRef.current = Boolean(props.isLoading);
+  const isBodyLoadingRef: React.MutableRefObject<boolean> = useRef<boolean>(
+    Boolean(props.isBodyLoading),
+  );
+  isBodyLoadingRef.current = Boolean(props.isBodyLoading);
+  const disableSubmitButtonRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(Boolean(props.disableSubmitButton));
+  disableSubmitButtonRef.current = Boolean(props.disableSubmitButton);
   const submitButtonStyleType: ButtonStyleType =
     props.submitButtonStyleType ?? ButtonStyleType.PRIMARY;
+  const isSubmitDestructive: boolean = isDestructiveButtonStyle(
+    submitButtonStyleType,
+  );
   const isSubmitDestructiveRef: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
+    useRef<boolean>(isSubmitDestructive);
+  isSubmitDestructiveRef.current = isSubmitDestructive;
   const isInitialFocusOnDialogRef: React.MutableRefObject<boolean> =
     useRef<boolean>(Boolean(props.isInitialFocusOnDialog));
+  isInitialFocusOnDialogRef.current = Boolean(props.isInitialFocusOnDialog);
   const isInitialFocusOnCloseButtonRef: React.MutableRefObject<boolean> =
     useRef<boolean>(Boolean(props.isInitialFocusOnCloseButton));
+  isInitialFocusOnCloseButtonRef.current = Boolean(
+    props.isInitialFocusOnCloseButton,
+  );
   // Whether the way out waits, as the Escape handler reads it (isCloseDisabled).
   const isCloseDisabledRef: React.MutableRefObject<boolean> = useRef<boolean>(
     Boolean(props.isCloseDisabled),
@@ -461,9 +494,6 @@ const Modal: FunctionComponent<ComponentProps> = (
     setShowDiscardConfirm(false);
     onCloseRef.current?.();
   }, []);
-  isSubmitDestructiveRef.current =
-    submitButtonStyleType === ButtonStyleType.DANGER ||
-    submitButtonStyleType === ButtonStyleType.DANGER_OUTLINE;
   const backdropPressStartedOutsideRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
   const backdropPressEndedInsideRef: React.MutableRefObject<boolean> =
@@ -814,6 +844,45 @@ const Modal: FunctionComponent<ComponentProps> = (
         return;
       }
 
+      /*
+       * Cmd+Enter (macOS) / Ctrl+Enter (Win/Linux) submits the topmost
+       * non-destructive modal, or advances Next on a non-final stepped wizard
+       * step. Never fires on destructive confirmations, close-button-first or
+       * dialog-first confirmations, loading/disabled states, discard prompts,
+       * IME compositions, or already-handled events.
+       */
+      if (isSubmitShortcutEvent(event)) {
+        const isBlockedBySafetyGuard: boolean =
+          isSubmitDestructiveRef.current ||
+          isInitialFocusOnCloseButtonRef.current ||
+          isInitialFocusOnDialogRef.current ||
+          isLoadingRef.current ||
+          isBodyLoadingRef.current ||
+          showDiscardConfirmRef.current;
+
+        if (isBlockedBySafetyGuard) {
+          return;
+        }
+
+        if (onSubmitRef.current && !disableSubmitButtonRef.current) {
+          event.preventDefault();
+          onSubmitRef.current();
+          return;
+        }
+
+        if (
+          !onSubmitRef.current &&
+          secondaryButtonRef.current &&
+          !secondaryButtonRef.current.disabled
+        ) {
+          event.preventDefault();
+          secondaryButtonRef.current.onClick();
+          return;
+        }
+
+        return;
+      }
+
       if (event.key !== "Tab") {
         return;
       }
@@ -976,6 +1045,18 @@ const Modal: FunctionComponent<ComponentProps> = (
   const panelTransitionClassName: string = hasEntered
     ? "opacity-100"
     : "translate-y-6 opacity-0 sm:translate-y-0 sm:scale-95";
+
+  const showSubmitShortcutHint: boolean = Boolean(
+    props.onSubmit &&
+      submitButtonStyleType === ButtonStyleType.PRIMARY &&
+      !isSubmitDestructive &&
+      !props.isInitialFocusOnCloseButton &&
+      !props.isInitialFocusOnDialog &&
+      !props.isLoading &&
+      !props.isBodyLoading &&
+      !props.disableSubmitButton &&
+      !showDiscardConfirm,
+  );
 
   return (
     <div className="relative z-50">
@@ -1142,6 +1223,14 @@ const Modal: FunctionComponent<ComponentProps> = (
                 translatedSubmitButtonText
                   ? translatedSubmitButtonText
                   : translateString("Save") || "Save"
+              }
+              submitShortcutHint={
+                showSubmitShortcutHint ? getSubmitShortcutHint() : undefined
+              }
+              submitAriaKeyShortcuts={
+                showSubmitShortcutHint
+                  ? getSubmitShortcutAriaKeyShortcuts()
+                  : undefined
               }
               closeButtonText={
                 translatedCloseButtonText
