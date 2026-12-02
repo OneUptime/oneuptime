@@ -14,11 +14,13 @@ import { AddressInfo } from "net";
 import AdminHealthRouter, {
   getInstallationHealthFacts,
   getPendingMigrationFailure,
+  getRedactedConfigWarnings,
   InstallationHealthReaders,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
 import ClusterKeyAuthorization, {
   CLUSTER_KEY_IN_URL_MESSAGE,
@@ -955,5 +957,257 @@ describe("over HTTP", () => {
       answer: null,
     });
     expect(createProof).not.toHaveBeenCalled();
+  });
+
+  test("GET /support-bundle includes all Day 2 diagnostic sections and evaluated doctor findings", async () => {
+    signInAs(session(true));
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      repeatable: 0,
+      total: 0,
+    });
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+
+    const response: globalThis.Response = await fetch(
+      `${baseUrl}/api/admin/health/support-bundle`,
+      { method: "GET" },
+    );
+    const body: JSONObject = (await response.json()) as JSONObject;
+
+    expect(response.status).toBe(200);
+    expect(body["doctor"]).toBeTruthy();
+    const doctorAnswer: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer(body["doctor"]);
+    expect(doctorAnswer).not.toBeNull();
+    expect(
+      doctorAnswer!.findings.map((finding: { id: string }): string => {
+        return finding.id;
+      }),
+    ).toEqual(EVERY_DATASTORE_DOWN);
+
+    expect(body).toHaveProperty("visitorAddresses");
+    expect(body).toHaveProperty("globalProbesBehind");
+    expect(body).toHaveProperty("probeWorkRefusals");
+    expect(body).toHaveProperty("probeFleetDiagnostics");
+    expect(body).toHaveProperty("postgresSessionDiagnostics");
+    expect(body).toHaveProperty("postgresReadReplica");
+    expect(body).toHaveProperty("tlsCertificates");
+    expect(body).toHaveProperty("configWarnings");
+    expect(Array.isArray(body["configWarnings"])).toBe(true);
+  });
+});
+
+describe("Day 2 readers & secret scrubbing (#12025)", () => {
+  test("getInstallationHealthFacts wires every Day 2 reader and gates datastore-dependent readers", async () => {
+    let valkeyCalls: number = 0;
+    let queueValkeyCalls: number = 0;
+    let postgresCalls: number = 0;
+    let clickhouseCalls: number = 0;
+
+    const valkeyHealthReader: NonNullable<
+      InstallationHealthReaders["valkeyHealth"]
+    > = async () => {
+      valkeyCalls += 1;
+      return { maxMemoryPolicy: "allkeys-lru", evictedKeys: 3 };
+    };
+    const queueValkeyHealthReader: NonNullable<
+      InstallationHealthReaders["queueValkeyHealth"]
+    > = async () => {
+      queueValkeyCalls += 1;
+      return { maxMemoryPolicy: "volatile-lru", evictedKeys: 0 };
+    };
+    const postgresHealthReader: NonNullable<
+      InstallationHealthReaders["postgresHealth"]
+    > = async () => {
+      postgresCalls += 1;
+      return { totalConnections: 92, maxConnections: 100, blockedQueries: 2 };
+    };
+    const clickhouseHealthReader: NonNullable<
+      InstallationHealthReaders["clickhouseHealth"]
+    > = async () => {
+      clickhouseCalls += 1;
+      return { isInsertBackpressureActive: true, failedMutations: 1 };
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isQueueValkeySeparate: (): boolean => {
+          return true;
+        },
+        isQueueValkeyConnected: async (): Promise<boolean> => {
+          return true;
+        },
+        valkeyHealth: valkeyHealthReader,
+        queueValkeyHealth: queueValkeyHealthReader,
+        postgresHealth: postgresHealthReader,
+        clickhouseHealth: clickhouseHealthReader,
+        sharedVisitorAddresses: async () => {
+          return [{ address: "10.0.0.1", people: 5 }];
+        },
+        runtimeConfig: async () => {
+          return {
+            isTlsVerifyDisabled: true,
+            isEncryptionSecretShipped: false,
+            isDevelopment: false,
+            invalidEnvVars: ["POSTGRES_PORT"],
+          };
+        },
+        tlsCertificateIssues: async () => {
+          return [
+            {
+              domain: "status.example.com",
+              status: "expired",
+              daysUntilExpiry: -1,
+              recentOrderFailures: 0,
+            },
+          ];
+        },
+        enterpriseLicense: async () => {
+          return {
+            isEnterpriseLoaded: true,
+            isBillingEnabled: false,
+            status: "valid",
+            daysUntilExpiry: 5,
+          };
+        },
+        extendedSendingChannels: async () => {
+          return [
+            {
+              channel: "whatsapp",
+              state: "failing",
+              lastFailure: "401 Unauthorized",
+            },
+          ];
+        },
+      }),
+    );
+
+    expect(facts.isQueueValkeySeparate).toBe(true);
+    expect(facts.isQueueValkeyConnected).toBe(true);
+    expect(facts.valkeyHealth?.maxMemoryPolicy).toBe("allkeys-lru");
+    expect(facts.queueValkeyHealth?.maxMemoryPolicy).toBe("volatile-lru");
+    expect(facts.postgresHealth?.totalConnections).toBe(92);
+    expect(facts.clickhouseHealth?.isInsertBackpressureActive).toBe(true);
+    expect(facts.sharedVisitorAddresses).toEqual([
+      { address: "10.0.0.1", people: 5 },
+    ]);
+    expect(facts.runtimeConfig?.isTlsVerifyDisabled).toBe(true);
+    expect(facts.tlsCertificateIssues).toHaveLength(1);
+    expect(facts.enterpriseLicense?.daysUntilExpiry).toBe(5);
+    expect(facts.extendedSendingChannels).toHaveLength(1);
+
+    // When datastores are disconnected, datastore-dependent Day 2 readers are not called.
+    valkeyCalls = 0;
+    queueValkeyCalls = 0;
+    postgresCalls = 0;
+    clickhouseCalls = 0;
+
+    const downFacts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        isClickhouseConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        isValkeyConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        isQueueValkeySeparate: (): boolean => {
+          return true;
+        },
+        isQueueValkeyConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        valkeyHealth: valkeyHealthReader,
+        queueValkeyHealth: queueValkeyHealthReader,
+        postgresHealth: postgresHealthReader,
+        clickhouseHealth: clickhouseHealthReader,
+      }),
+    );
+
+    expect(valkeyCalls).toBe(0);
+    expect(queueValkeyCalls).toBe(0);
+    expect(postgresCalls).toBe(0);
+    expect(clickhouseCalls).toBe(0);
+    expect(downFacts.isQueueValkeyConnected).toBe(false);
+    expect(downFacts.valkeyHealth).toBe(null);
+    expect(downFacts.queueValkeyHealth).toBe(null);
+    expect(downFacts.postgresHealth).toBe(null);
+    expect(downFacts.clickhouseHealth).toBe(null);
+  });
+
+  test("a failing Day 2 reader never fails getInstallationHealthFacts or hides other findings", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    try {
+      const boom: () => Promise<never> = async (): Promise<never> => {
+        throw new Error("reader exploded");
+      };
+
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          valkeyHealth: boom,
+          postgresHealth: boom,
+          clickhouseHealth: boom,
+          probeFleetDiagnostics: boom,
+          sharedVisitorAddresses: boom,
+          runtimeConfig: boom,
+          tlsCertificateIssues: boom,
+          enterpriseLicense: boom,
+          extendedSendingChannels: boom,
+        }),
+      );
+
+      expect(facts.isPostgresConnected).toBe(true);
+      expect(facts.valkeyHealth).toBe(null);
+      expect(facts.postgresHealth).toBe(null);
+      expect(facts.clickhouseHealth).toBe(null);
+      expect(facts.probeFleetDiagnostics).toBe(null);
+      expect(facts.sharedVisitorAddresses).toBe(null);
+      expect(facts.runtimeConfig).toBe(null);
+      expect(facts.tlsCertificateIssues).toBe(null);
+      expect(facts.enterpriseLicense).toBe(null);
+      expect(facts.extendedSendingChannels).toBe(null);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test("getRedactedConfigWarnings redacts secret-looking env var values and scrubs inline secrets", () => {
+    const redacted: JSONArray = getRedactedConfigWarnings([
+      {
+        envVar: "DATABASE_PASSWORD",
+        rawValue: "super-secret-db-pass",
+        fallbackValue: null,
+        reason: "invalid",
+        message: "DATABASE_PASSWORD='super-secret-db-pass' is invalid",
+      },
+      {
+        envVar: "DATABASE_PORT",
+        rawValue: "postgres://user:leaked-pass@db:5432/app",
+        fallbackValue: 5432,
+        reason: "not_a_number",
+        message: "DATABASE_PORT has password=leaked-pass instead of a number",
+      },
+    ]);
+
+    expect(redacted).toHaveLength(2);
+    const first: JSONObject = redacted[0] as JSONObject;
+    expect(first["envVar"]).toBe("DATABASE_PASSWORD");
+    expect(first["rawValue"]).toBe("***REDACTED***");
+    expect(String(first["message"])).not.toContain("super-secret-db-pass");
+
+    const second: JSONObject = redacted[1] as JSONObject;
+    expect(second["envVar"]).toBe("DATABASE_PORT");
+    expect(String(second["rawValue"])).not.toContain("leaked-pass");
+    expect(String(second["message"])).not.toContain("leaked-pass");
   });
 });

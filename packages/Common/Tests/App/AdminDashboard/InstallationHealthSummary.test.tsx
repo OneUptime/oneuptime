@@ -72,7 +72,12 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
+  INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthFacts,
@@ -497,6 +502,82 @@ describe("the card", () => {
     );
   });
 
+  test("renders a card-shaped skeleton while loading with Re-check disabled", async () => {
+    let resolveLoad!: (value: unknown) => void;
+    mockGet.mockImplementationOnce((): Promise<unknown> => {
+      return new Promise<unknown>((resolve: (value: unknown) => void) => {
+        resolveLoad = resolve;
+      });
+    });
+
+    const instance: i18n = await instanceFor("en");
+
+    render(
+      <I18nextProvider i18n={instance}>
+        <MemoryRouter>
+          <InstallationHealthSummary />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+
+    expect(screen.getByTestId("installation-health")).toBeVisible();
+    const skeleton: HTMLElement = screen.getByTestId(
+      "installation-health-skeleton",
+    );
+    expect(skeleton).toBeVisible();
+    expect(within(skeleton).getByRole("status")).toBeVisible();
+
+    const recheckBtn: HTMLElement = screen.getByRole("button", {
+      name: INSTALLATION_HEALTH_COPY.recheck,
+    });
+    expect(recheckBtn).toBeDisabled();
+
+    resolveLoad(
+      new HTTPResponse<JSONObject>(
+        200,
+        { findings: [], checked: [], version: {}, checkedAt: EARLIER },
+        {},
+      ),
+    );
+    await flush();
+
+    expect(screen.queryByTestId("installation-health-skeleton")).toBeNull();
+    expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+    expect(recheckBtn).not.toBeDisabled();
+  });
+
+  test("shows Fix and Warn summary pills, checkedAt timestamp, and Re-check reloads in place", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    // busyFacts produces 2 Fix (Valkey, setup-email) and 2 Warn (ClickHouse disk, UpdateAvailable).
+    expect(
+      screen.getByTestId("installation-health-fix-count"),
+    ).toHaveTextContent("2 fixes");
+    expect(
+      screen.getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("2 warnings");
+    expect(
+      screen.getByTestId("installation-health-checked-at"),
+    ).toHaveTextContent(/Checked /);
+
+    // Clicking Re-check re-fetches /admin/health/doctor in place and updates findings.
+    respond({ findings: [], checked: [], version: {}, checkedAt: EARLIER });
+
+    await act(async () => {
+      screen
+        .getByRole("button", { name: INSTALLATION_HEALTH_COPY.recheck })
+        .click();
+    });
+    await flush();
+
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+    expect(screen.queryByTestId("installation-health-fix-count")).toBeNull();
+    expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
+  });
+
   test("it opens the OneUptime Health page, above everything else", async () => {
     mockGet.mockImplementation(async (data: unknown): Promise<unknown> => {
       const url: string = String((data as { url: URL }).url);
@@ -535,7 +616,16 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_COPY.loadError,
   INSTALLATION_HEALTH_COPY.loadFailed,
   INSTALLATION_HEALTH_COPY.readTheGuide,
+  INSTALLATION_HEALTH_COPY.recheck,
+  INSTALLATION_HEALTH_COPY.checkedAt,
+  INSTALLATION_HEALTH_COPY.fixCount.other,
+  INSTALLATION_HEALTH_COPY.warnCount.other,
   INSTALLATION_HEALTH_SETUP_FIX,
+  INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

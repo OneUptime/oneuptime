@@ -305,7 +305,7 @@ export function parseProbeReplicaDiagnostics(
 }
 
 function formatMiB(bytes: number): string {
-  return `${Math.round(bytes / (1024 * 1024))} MiB`;
+  return `${Math.round(bytes / (1024 * 1024))}\u00A0MiB`;
 }
 
 /*

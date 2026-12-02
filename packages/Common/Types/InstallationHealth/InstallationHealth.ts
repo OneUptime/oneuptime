@@ -21,6 +21,13 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import {
+  ProbeFleetDiagnosticsSummary,
+  ProbeFleetProbeDiagnostics,
+  ProbeReplicaDiagnostics,
+  ProbeReplicaIssueKind,
+} from "../Probe/ProbeReplicaDiagnostics";
+import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -91,6 +98,20 @@ export enum InstallationHealthFindingId {
   Postgres = "postgres",
   Clickhouse = "clickhouse",
   Valkey = "valkey",
+  QueueValkey = "queue-valkey",
+  ValkeyEvictionPolicy = "valkey-eviction-policy",
+  ValkeyMemory = "valkey-memory",
+  ValkeyEvictions = "valkey-evictions",
+  ValkeyRejectedConnections = "valkey-rejected-connections",
+  ValkeyPersistenceFailed = "valkey-persistence-failed",
+  PostgresConnections = "postgres-connections",
+  PostgresBlockedQueries = "postgres-blocked-queries",
+  PostgresWraparound = "postgres-wraparound",
+  PostgresReadReplica = "postgres-read-replica",
+  PostgresStartupParamsStripped = "postgres-startup-params-stripped",
+  ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
+  ClickhouseFailedMutations = "clickhouse-failed-mutations",
+  ClickhouseTooManyParts = "clickhouse-too-many-parts",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
@@ -110,6 +131,17 @@ export enum InstallationHealthFindingId {
    * (#11323): one finding, naming them.
    */
   ProbeWorkRefused = "probe-work-refused",
+  ProbeInvertedBatching = "probe-inverted-batching",
+  ProbeIcmpUnavailable = "probe-icmp-unavailable",
+  ProbePlaywrightUnavailable = "probe-playwright-unavailable",
+  ProbeReplicaDegraded = "probe-replica-degraded",
+  SharedVisitorAddresses = "shared-visitor-addresses",
+  InsecureTlsBypass = "insecure-tls-bypass",
+  ShippedEncryptionSecret = "shipped-encryption-secret",
+  InvalidEnvironmentConfig = "invalid-environment-config",
+  TlsCertificateExpiry = "tls-certificate-expiry",
+  EnterpriseLicenseExpiring = "enterprise-license-expiring",
+  ExtendedSendingChannelFailing = "extended-sending-channel-failing",
   UpdateAvailable = "update-available",
 }
 
@@ -118,24 +150,47 @@ export enum InstallationHealthCheck {
   Postgres = "postgres",
   Clickhouse = "clickhouse",
   Valkey = "valkey",
+  QueueValkey = "queue-valkey",
+  ValkeyHealth = "valkey-health",
+  PostgresHealth = "postgres-health",
+  ClickhouseHealth = "clickhouse-health",
   Migrations = "migrations",
   ClickhouseDisk = "clickhouse-disk",
   Queues = "queues",
   GlobalProbes = "global-probes",
+  ProbeFleet = "probe-fleet",
+  RuntimeConfig = "runtime-config",
+  TlsCertificates = "tls-certificates",
+  EnterpriseLicense = "enterprise-license",
+  ExtendedSendingChannels = "extended-sending-channels",
   Version = "version",
   ServerSetup = "server-setup",
 }
 
 // The Admin Dashboard pages the findings are fixed on.
 export const INSTALLATION_HEALTH_ADMIN_PATHS: {
+  postgres: string;
+  redis: string;
   clickhouse: string;
+  queues: string;
   migrations: string;
   probes: string;
+  host: string;
+  license: string;
+  whatsapp: string;
+  telegram: string;
   setup: string;
 } = {
+  postgres: "/admin/health/postgres",
+  redis: "/admin/health/redis",
   clickhouse: "/admin/health/clickhouse",
+  queues: "/admin/health/queues",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  host: "/admin/settings/host",
+  license: "/admin/settings/license",
+  whatsapp: "/admin/settings/whatsapp",
+  telegram: "/admin/settings/telegram",
   setup: SERVER_SETUP_ADMIN_PATHS.setup,
 };
 
@@ -161,6 +216,27 @@ export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
  * about now; a backlog that grows does.
  */
 export const QUEUE_BACKLOG_LIMIT: number = 1000;
+
+/*
+ * Day 2 Operations root-cause thresholds (#12025).
+ */
+export const VALKEY_MEMORY_WARN_PERCENT: number = 80;
+export const VALKEY_MEMORY_FIX_PERCENT: number = 90;
+export const VALKEY_REJECTED_CONNECTIONS_FIX_COUNT: number = 100;
+
+export const POSTGRES_CONNECTIONS_WARN_PERCENT: number = 75;
+export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
+export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number = 5;
+export const POSTGRES_XID_WRAPAROUND_LIMIT: number = 2_000_000_000;
+export const POSTGRES_WRAPAROUND_WARN_PERCENT: number = 50;
+export const POSTGRES_WRAPAROUND_FIX_PERCENT: number = 75;
+
+export const CLICKHOUSE_FAILED_MUTATIONS_FIX_COUNT: number = 5;
+export const CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT: number = 150;
+export const CLICKHOUSE_PARTITION_PARTS_FIX_LIMIT: number = 250;
+
+export const TLS_CERT_REPEATED_FAILURE_FIX_COUNT: number = 3;
+export const ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS: number = 14;
 
 // What each finding says: the title, what is wrong and why, and the fix.
 export const INSTALLATION_HEALTH_WORDS: Readonly<
@@ -194,6 +270,132 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Check that Valkey is running, and read its log for the reason.",
+    ),
+  },
+  [InstallationHealthFindingId.QueueValkey]: {
+    title: translationKey("Queue Valkey"),
+    words: translationKey(
+      "Queue Valkey does not answer, so background jobs, telemetry ingestion and probe updates stop.",
+    ),
+    fix: translationKey(
+      "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
+    ),
+  },
+  [InstallationHealthFindingId.ValkeyEvictionPolicy]: {
+    title: translationKey("Valkey eviction policy"),
+    words: translationKey(
+      "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so it silently evicts BullMQ job state and cron locks.",
+    ),
+    fix: translationKey(
+      "Set maxmemory-policy noeviction in your Valkey configuration so background jobs and locks are never evicted.",
+    ),
+  },
+  [InstallationHealthFindingId.ValkeyMemory]: {
+    title: translationKey("Valkey memory"),
+    words: translationKey(
+      "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
+    ),
+    fix: translationKey(
+      "Raise Valkey maxmemory, or isolate background queues onto a dedicated VALKEY_QUEUE_HOST instance.",
+    ),
+  },
+  [InstallationHealthFindingId.ValkeyEvictions]: {
+    title: translationKey("Valkey key evictions"),
+    words: translationKey(
+      "{{instance}} has evicted {{count}} keys, dropping BullMQ jobs, rate-limit counters or distributed locks.",
+    ),
+    fix: translationKey(
+      "Set maxmemory-policy noeviction and raise Valkey maxmemory so keys are never evicted.",
+    ),
+  },
+  [InstallationHealthFindingId.ValkeyRejectedConnections]: {
+    title: translationKey("Valkey rejected connections"),
+    words: translationKey(
+      "{{instance}} rejected {{count}} client connections because it reached its client limit.",
+    ),
+    fix: translationKey(
+      "Raise maxclients in your Valkey configuration, or reduce app and worker replica fan-out.",
+    ),
+  },
+  [InstallationHealthFindingId.ValkeyPersistenceFailed]: {
+    title: translationKey("Valkey persistence"),
+    words: translationKey(
+      "{{instance}} failed to save to disk, which can trigger MISCONF errors and block all writes.",
+    ),
+    fix: translationKey(
+      "Check disk space, permissions and memory overcommit on the Valkey host, and read its log for the save error.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresConnections]: {
+    title: translationKey("PostgreSQL connections"),
+    words: translationKey(
+      "PostgreSQL is using {{active}} of {{max}} connections ({{percent}}%), risking connection refusal under load.",
+    ),
+    fix: translationKey(
+      "Enable PgBouncer (pgbouncer.enabled: true in Helm or --profile pgbouncer in Compose), or raise max_connections and lower DATABASE_MAX_OPEN_CONNECTIONS.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresBlockedQueries]: {
+    title: translationKey("PostgreSQL lock waits"),
+    words: translationKey(
+      "PostgreSQL queries blocked waiting on locks: {{count}}. Lock waits can stall requests and background jobs.",
+    ),
+    fix: translationKey(
+      "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresWraparound]: {
+    title: translationKey("PostgreSQL transaction ID age"),
+    words: translationKey(
+      "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.",
+    ),
+    fix: translationKey(
+      "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresReadReplica]: {
+    title: translationKey("PostgreSQL read replica"),
+    words: translationKey(
+      "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.",
+    ),
+    fix: translationKey(
+      "Check DATABASE_READ_REPLICA_HOST, network reachability and the replica's logs.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresStartupParamsStripped]: {
+    title: translationKey("PostgreSQL session settings"),
+    words: translationKey(
+      "An external connection pooler stripped PostgreSQL startup settings such as lock_timeout or jit=off, leaving queries without safety timeouts.",
+    ),
+    fix: translationKey(
+      "Set lock_timeout and jit = off via ALTER ROLE or ALTER DATABASE, or add options to PgBouncer ignore_startup_parameters.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseInsertBackpressure]: {
+    title: translationKey("ClickHouse insert backpressure"),
+    words: translationKey(
+      "ClickHouse is refusing telemetry inserts, so ingestion workers are paused under backpressure.",
+    ),
+    fix: translationKey(
+      "Check ClickHouse disk space, active merges and insert concurrency on the ClickHouse page of OneUptime Health.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseFailedMutations]: {
+    title: translationKey("ClickHouse mutations"),
+    words: translationKey(
+      "ClickHouse has failed mutations in system.mutations ({{count}}), which can block background merges and retention deletes.",
+    ),
+    fix: translationKey(
+      "Inspect system.mutations on the ClickHouse page of OneUptime Health and resolve or kill stuck mutations.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseTooManyParts]: {
+    title: translationKey("ClickHouse active parts"),
+    words: translationKey(
+      "ClickHouse partition {{partition}} in {{table}} has {{parts}} active parts. ClickHouse rejects inserts at 300 parts.",
+    ),
+    fix: translationKey(
+      "Enable telemetry batching or fan-in writes, or give ClickHouse more CPU and disk I/O for merges.",
     ),
   },
   [InstallationHealthFindingId.MigrationFailed]: {
@@ -257,6 +459,103 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.",
+    ),
+  },
+  [InstallationHealthFindingId.ProbeInvertedBatching]: {
+    title: translationKey("Probe batching"),
+    words: translationKey(
+      "Probe {{probe}} runs {{workers}} monitoring workers with a fetch limit of {{fetchLimit}}, multiplying monitor claim load on PostgreSQL.",
+    ),
+    fix: translationKey(
+      "Raise PROBE_MONITOR_FETCH_LIMIT (for example 50) and lower PROBE_MONITORING_WORKERS to keep throughput with fewer database queries.",
+    ),
+  },
+  [InstallationHealthFindingId.ProbeIcmpUnavailable]: {
+    title: translationKey("Probe ICMP pings"),
+    words: translationKey(
+      "Probe {{probe}} cannot send native ICMP pings: {{reason}}",
+    ),
+    fix: translationKey(
+      "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.",
+    ),
+  },
+  [InstallationHealthFindingId.ProbePlaywrightUnavailable]: {
+    title: translationKey("Probe synthetic browser"),
+    words: translationKey(
+      "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}",
+    ),
+    fix: translationKey(
+      "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
+    ),
+  },
+  [InstallationHealthFindingId.ProbeReplicaDegraded]: {
+    title: translationKey("Probe replica health"),
+    words: translationKey(
+      "Probe {{probe}} has degraded replicas experiencing batcher drops, saturated check queues or event-loop stalls.",
+    ),
+    fix: translationKey(
+      "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
+    ),
+  },
+  [InstallationHealthFindingId.SharedVisitorAddresses]: {
+    title: translationKey("Shared visitor address"),
+    words: translationKey(
+      "Multiple users are signing in from the same private proxy address ({{ip}}), which breaks per-client rate limits and IP allowlists.",
+    ),
+    fix: translationKey(
+      "Set TRUSTED_PROXY_HOPS to match your proxy chain and preserve client IPs on ingress (externalTrafficPolicy: Local on Kubernetes).",
+    ),
+  },
+  [InstallationHealthFindingId.InsecureTlsBypass]: {
+    title: translationKey("TLS certificate verification"),
+    words: translationKey(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections.",
+    ),
+    fix: translationKey(
+      "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedEncryptionSecret]: {
+    title: translationKey("Encryption secret"),
+    words: translationKey(
+      "ENCRYPTION_SECRET is still unset or set to a placeholder shipped in the repository, so encrypted credentials use a public key.",
+    ),
+    fix: translationKey(
+      "Generate a unique random ENCRYPTION_SECRET in config.env or your Helm values before storing production credentials.",
+    ),
+  },
+  [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
+    title: translationKey("Environment configuration"),
+    words: translationKey(
+      "Invalid environment variable values fell back to defaults: {{vars}}.",
+    ),
+    fix: translationKey(
+      "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.",
+    ),
+  },
+  [InstallationHealthFindingId.TlsCertificateExpiry]: {
+    title: translationKey("TLS certificate"),
+    words: translationKey(
+      "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections.",
+    ),
+    fix: translationKey(
+      "Check DNS records, port 80 and 443 reachability, and the Nginx logs to restore ACME certificate renewal.",
+    ),
+  },
+  [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
+    title: translationKey("Enterprise license"),
+    words: translationKey(
+      "The OneUptime Enterprise license has expired or is invalid, so Enterprise features are restricted.",
+    ),
+    fix: translationKey(
+      "Renew or update your license under Settings > License in the Admin Dashboard.",
+    ),
+  },
+  [InstallationHealthFindingId.ExtendedSendingChannelFailing]: {
+    title: translationKey("Messaging channel"),
+    words: translationKey("{{channel}} notifications are failing: {{error}}"),
+    fix: translationKey(
+      "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
   },
   [InstallationHealthFindingId.UpdateAvailable]: {
@@ -330,6 +629,32 @@ export const INSTALLATION_HEALTH_ALL_RIGHT: string = translationKey(
   "Everything looks right.",
 );
 
+// Variant wording when a configured read replica is reachable now but recorded fallbacks.
+export const INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS: string =
+  translationKey(
+    "The PostgreSQL read replica fell back to the primary database ({{count}} fallbacks recorded), which increases load on the primary.",
+  );
+
+// Variant wording for TLS certificates that have repeated ACME renewal failures.
+export const INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS: string =
+  translationKey(
+    "Automatic TLS certificate renewal for {{domain}} has failed repeatedly, risking HTTPS expiration.",
+  );
+
+// Variant wording for TLS certificates expiring soon ({{expiresIn}} uses the day plural).
+export const INSTALLATION_HEALTH_TLS_EXPIRING_WORDS: string = translationKey(
+  "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
+);
+
+// Variant wording for an Enterprise license currently in its grace period.
+export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
+  "The OneUptime Enterprise license is in its grace period and expires in {{expiresIn}}.",
+);
+
+// Variant wording for an Enterprise license expiring within the warning window.
+export const INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS: string =
+  translationKey("The OneUptime Enterprise license expires in {{expiresIn}}.");
+
 /*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
  * is the translation key, and `one` is read for the counts a language calls
@@ -394,11 +719,117 @@ export interface InstallationHealthProbeBehind {
   behindByMs?: number | undefined;
 }
 
+// Valkey INFO snapshot evaluated by the doctor (primary or dedicated queue instance).
+export interface InstallationHealthValkeySnapshot {
+  usedMemoryInBytes?: number | null | undefined;
+  maxMemoryInBytes?: number | null | undefined;
+  maxMemoryPolicy?: string | null | undefined;
+  evictedKeys?: number | null | undefined;
+  rejectedConnections?: number | null | undefined;
+  rdbLastBgsaveStatus?: string | null | undefined;
+  isAofEnabled?: boolean | null | undefined;
+  aofLastWriteStatus?: string | null | undefined;
+  aofLastBgrewriteStatus?: string | null | undefined;
+}
+
+// PostgreSQL saturation, lock-wait, wraparound, replica and session-setting signals.
+export interface InstallationHealthPostgresSnapshot {
+  activeConnections?: number | null | undefined;
+  totalConnections?: number | null | undefined;
+  maxConnections?: number | null | undefined;
+  blockedQueries?: number | null | undefined;
+  waitingOnLock?: number | null | undefined;
+  maxXidAge?: number | null | undefined;
+  readReplica?:
+    | {
+        configured: boolean;
+        connected: boolean;
+        fallbackCount?: number | null | undefined;
+        error?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  sessionDiagnostics?:
+    | {
+        startupParametersStripped: boolean;
+        lockTimeoutStripped?: boolean | undefined;
+        jitStripped?: boolean | undefined;
+        statementTimeoutStripped?: boolean | undefined;
+      }
+    | null
+    | undefined;
+}
+
+export interface InstallationHealthClickhousePartitionParts {
+  table: string;
+  partition: string;
+  parts: number;
+}
+
+// ClickHouse backpressure, failed mutations, and per-partition active part pressure.
+export interface InstallationHealthClickhouseSnapshot {
+  isInsertBackpressureActive?: boolean | null | undefined;
+  failedMutations?: number | null | undefined;
+  maxPartsPerPartition?:
+    | InstallationHealthClickhousePartitionParts
+    | null
+    | undefined;
+}
+
+// A private proxy IP shared by multiple signed-in users.
+export interface InstallationHealthSharedVisitorAddress {
+  address: string;
+  people: number;
+}
+
+// Runtime security and environment variable traps.
+export interface InstallationHealthRuntimeConfig {
+  isTlsVerifyDisabled?: boolean | undefined;
+  isEncryptionSecretShipped?: boolean | undefined;
+  isDevelopment?: boolean | undefined;
+  invalidEnvVars?: Array<string> | undefined;
+}
+
+// An ACME TLS certificate that is expired, expiring soon, or failing renewal.
+export interface InstallationHealthTlsCertificateIssue {
+  domain: string;
+  status: "expired" | "expiring_soon" | "healthy";
+  daysUntilExpiry: number;
+  recentOrderFailures: number;
+  lastOrderError?: string | null | undefined;
+}
+
+// Enterprise Edition license health snapshot (skipped on Community and Cloud).
+export interface InstallationHealthEnterpriseLicense {
+  isEnterpriseLoaded: boolean;
+  isBillingEnabled?: boolean | undefined;
+  status: "missing" | "valid" | "grace" | "expired" | "invalid";
+  graceReason?: "expired" | "unlicensed" | null | undefined;
+  expiresAt?: string | null | undefined;
+  graceEndsAt?: string | null | undefined;
+  daysUntilExpiry?: number | null | undefined;
+}
+
+// Extended server sending channel health (WhatsApp, Telegram).
+export interface InstallationHealthExtendedSendingChannel {
+  channel: string;
+  state: string;
+  lastFailure?: string | null | undefined;
+}
+
 // The facts the server reads to answer.
 export interface InstallationHealthFacts {
   isPostgresConnected: boolean;
   isClickhouseConnected: boolean;
   isValkeyConnected: boolean;
+  // True when VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS isolates queues onto a separate Valkey.
+  isQueueValkeySeparate?: boolean | undefined;
+  // Null or omitted when queues share primary Valkey.
+  isQueueValkeyConnected?: boolean | null | undefined;
+  valkeyHealth?: InstallationHealthValkeySnapshot | null | undefined;
+  queueValkeyHealth?: InstallationHealthValkeySnapshot | null | undefined;
+  postgresHealth?: InstallationHealthPostgresSnapshot | null | undefined;
+  clickhouseHealth?: InstallationHealthClickhouseSnapshot | null | undefined;
   // Null when PostgreSQL does not answer: nothing can be said.
   migrations: {
     pending: number;
@@ -428,6 +859,25 @@ export interface InstallationHealthFacts {
    * could not be read; left out by a reader that does not ask.
    */
   probeWorkRefusals?: ProbeWorkRefusals | null | undefined;
+  /*
+   * Per-replica probe self-diagnostics reported on POST /alive (#12026).
+   * Null when unreadable; left out by a reader that does not ask.
+   */
+  probeFleetDiagnostics?: ProbeFleetDiagnosticsSummary | null | undefined;
+  sharedVisitorAddresses?:
+    | Array<InstallationHealthSharedVisitorAddress>
+    | null
+    | undefined;
+  runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
+  tlsCertificateIssues?:
+    | Array<InstallationHealthTlsCertificateIssue>
+    | null
+    | undefined;
+  enterpriseLicense?: InstallationHealthEnterpriseLicense | null | undefined;
+  extendedSendingChannels?:
+    | Array<InstallationHealthExtendedSendingChannel>
+    | null
+    | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -659,20 +1109,32 @@ export default class InstallationHealthUtil {
     const datastores: Array<{
       id: InstallationHealthFindingId;
       isConnected: boolean;
+      adminPath: string;
     }> = [
       {
         id: InstallationHealthFindingId.Postgres,
         isConnected: facts.isPostgresConnected,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
       },
       {
         id: InstallationHealthFindingId.Clickhouse,
         isConnected: facts.isClickhouseConnected,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       },
       {
         id: InstallationHealthFindingId.Valkey,
         isConnected: facts.isValkeyConnected,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
       },
     ];
+
+    if (facts.isQueueValkeySeparate && facts.isQueueValkeyConnected === false) {
+      datastores.push({
+        id: InstallationHealthFindingId.QueueValkey,
+        isConnected: false,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+      });
+    }
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
@@ -680,9 +1142,880 @@ export default class InstallationHealthUtil {
           InstallationHealthUtil.ofCatalogue({
             id: datastore.id,
             level: InstallationHealthLevel.Fix,
+            adminPath: datastore.adminPath,
           }),
         );
       }
+    }
+
+    return findings;
+  }
+
+  private static evaluateOneValkeySnapshot(data: {
+    snapshot: InstallationHealthValkeySnapshot | null | undefined;
+    instance: string;
+    idSuffix: string;
+  }): Array<InstallationHealthFinding> {
+    const snapshot: InstallationHealthValkeySnapshot | null | undefined =
+      data.snapshot;
+
+    if (!snapshot) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const findingId: (base: InstallationHealthFindingId) => string = (
+      base: InstallationHealthFindingId,
+    ): string => {
+      return data.idSuffix ? `${base}${data.idSuffix}` : base;
+    };
+
+    const policy: string = (snapshot.maxMemoryPolicy || "").trim();
+
+    if (
+      policy &&
+      policy.toLowerCase() !== "unknown" &&
+      policy.toLowerCase() !== "noeviction"
+    ) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ValkeyEvictionPolicy
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: findingId(InstallationHealthFindingId.ValkeyEvictionPolicy),
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words: words.words,
+          fix: words.fix,
+          values: { instance: data.instance, policy: policy },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    if (
+      typeof snapshot.maxMemoryInBytes === "number" &&
+      Number.isFinite(snapshot.maxMemoryInBytes) &&
+      snapshot.maxMemoryInBytes > 0 &&
+      typeof snapshot.usedMemoryInBytes === "number" &&
+      Number.isFinite(snapshot.usedMemoryInBytes) &&
+      snapshot.usedMemoryInBytes >= 0
+    ) {
+      const percent: number =
+        (snapshot.usedMemoryInBytes / snapshot.maxMemoryInBytes) * 100;
+
+      if (percent >= VALKEY_MEMORY_WARN_PERCENT) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: findingId(InstallationHealthFindingId.ValkeyMemory),
+            level:
+              percent >= VALKEY_MEMORY_FIX_PERCENT
+                ? InstallationHealthLevel.Fix
+                : InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: {
+              instance: data.instance,
+              percent: String(Math.round(percent)),
+              used: InstallationHealthUtil.formatBytes(
+                snapshot.usedMemoryInBytes,
+              ),
+              max: InstallationHealthUtil.formatBytes(
+                snapshot.maxMemoryInBytes,
+              ),
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+          }),
+        );
+      }
+    }
+
+    if (
+      typeof snapshot.evictedKeys === "number" &&
+      Number.isFinite(snapshot.evictedKeys) &&
+      snapshot.evictedKeys > 0
+    ) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyEvictions];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: findingId(InstallationHealthFindingId.ValkeyEvictions),
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words: words.words,
+          fix: words.fix,
+          values: {
+            instance: data.instance,
+            count: String(Math.floor(snapshot.evictedKeys)),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    if (
+      typeof snapshot.rejectedConnections === "number" &&
+      Number.isFinite(snapshot.rejectedConnections) &&
+      snapshot.rejectedConnections > 0
+    ) {
+      const count: number = Math.floor(snapshot.rejectedConnections);
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ValkeyRejectedConnections
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: findingId(InstallationHealthFindingId.ValkeyRejectedConnections),
+          level:
+            count >= VALKEY_REJECTED_CONNECTIONS_FIX_COUNT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title: words.title,
+          words: words.words,
+          fix: words.fix,
+          values: { instance: data.instance, count: String(count) },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    const isFailedStatus: (status: string | null | undefined) => boolean = (
+      status: string | null | undefined,
+    ): boolean => {
+      const normalized: string = (status || "").trim().toLowerCase();
+
+      return Boolean(
+        normalized && normalized !== "ok" && normalized !== "unknown",
+      );
+    };
+
+    const rdbFailed: boolean = isFailedStatus(snapshot.rdbLastBgsaveStatus);
+    const aofFailed: boolean =
+      snapshot.isAofEnabled !== false &&
+      (isFailedStatus(snapshot.aofLastWriteStatus) ||
+        isFailedStatus(snapshot.aofLastBgrewriteStatus));
+
+    if (rdbFailed || aofFailed) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ValkeyPersistenceFailed
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: findingId(InstallationHealthFindingId.ValkeyPersistenceFailed),
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words: words.words,
+          fix: words.fix,
+          values: { instance: data.instance },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  public static valkeyHealthFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return [
+      ...InstallationHealthUtil.evaluateOneValkeySnapshot({
+        snapshot: facts.valkeyHealth,
+        instance: "Valkey",
+        idSuffix: "",
+      }),
+      ...InstallationHealthUtil.evaluateOneValkeySnapshot({
+        snapshot: facts.queueValkeyHealth,
+        instance: "Queue Valkey",
+        idSuffix: "-queue",
+      }),
+    ];
+  }
+
+  public static postgresHealthFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const pg: InstallationHealthPostgresSnapshot | null | undefined =
+      facts.postgresHealth;
+
+    if (!pg) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+
+    const usedConnections: number | null =
+      typeof pg.totalConnections === "number" &&
+      Number.isFinite(pg.totalConnections)
+        ? pg.totalConnections
+        : typeof pg.activeConnections === "number" &&
+            Number.isFinite(pg.activeConnections)
+          ? pg.activeConnections
+          : null;
+
+    if (
+      usedConnections !== null &&
+      usedConnections >= 0 &&
+      typeof pg.maxConnections === "number" &&
+      Number.isFinite(pg.maxConnections) &&
+      pg.maxConnections > 0
+    ) {
+      const percent: number = (usedConnections / pg.maxConnections) * 100;
+
+      if (percent >= POSTGRES_CONNECTIONS_WARN_PERCENT) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.PostgresConnections,
+            level:
+              percent >= POSTGRES_CONNECTIONS_FIX_PERCENT
+                ? InstallationHealthLevel.Fix
+                : InstallationHealthLevel.Warn,
+            values: {
+              active: String(Math.floor(usedConnections)),
+              max: String(Math.floor(pg.maxConnections)),
+              percent: String(Math.round(percent)),
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+          }),
+        );
+      }
+    }
+
+    const blockedCount: number = Math.max(
+      typeof pg.blockedQueries === "number" &&
+        Number.isFinite(pg.blockedQueries)
+        ? Math.floor(pg.blockedQueries)
+        : 0,
+      typeof pg.waitingOnLock === "number" && Number.isFinite(pg.waitingOnLock)
+        ? Math.floor(pg.waitingOnLock)
+        : 0,
+    );
+
+    if (blockedCount > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.PostgresBlockedQueries,
+          level:
+            blockedCount >= POSTGRES_BLOCKED_QUERIES_FIX_COUNT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          values: { count: String(blockedCount) },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+        }),
+      );
+    }
+
+    if (
+      typeof pg.maxXidAge === "number" &&
+      Number.isFinite(pg.maxXidAge) &&
+      pg.maxXidAge > 0
+    ) {
+      const wraparoundPercent: number =
+        (pg.maxXidAge / POSTGRES_XID_WRAPAROUND_LIMIT) * 100;
+
+      if (wraparoundPercent >= POSTGRES_WRAPAROUND_WARN_PERCENT) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.PostgresWraparound,
+            level:
+              wraparoundPercent >= POSTGRES_WRAPAROUND_FIX_PERCENT
+                ? InstallationHealthLevel.Fix
+                : InstallationHealthLevel.Warn,
+            values: { percent: String(Math.round(wraparoundPercent)) },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+          }),
+        );
+      }
+    }
+
+    if (pg.readReplica && pg.readReplica.configured) {
+      if (!pg.readReplica.connected) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.PostgresReadReplica,
+            level: InstallationHealthLevel.Fix,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+          }),
+        );
+      } else if (
+        typeof pg.readReplica.fallbackCount === "number" &&
+        Number.isFinite(pg.readReplica.fallbackCount) &&
+        pg.readReplica.fallbackCount > 0
+      ) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.PostgresReadReplica
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: InstallationHealthFindingId.PostgresReadReplica,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+            fix: words.fix,
+            values: { count: String(Math.floor(pg.readReplica.fallbackCount)) },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+          }),
+        );
+      }
+    }
+
+    if (
+      pg.sessionDiagnostics &&
+      (pg.sessionDiagnostics.startupParametersStripped ||
+        pg.sessionDiagnostics.lockTimeoutStripped ||
+        pg.sessionDiagnostics.jitStripped)
+    ) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.PostgresStartupParamsStripped,
+          level: InstallationHealthLevel.Warn,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  public static clickhouseHealthFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const ch: InstallationHealthClickhouseSnapshot | null | undefined =
+      facts.clickhouseHealth;
+
+    if (!ch) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (ch.isInsertBackpressureActive === true) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseInsertBackpressure,
+          level: InstallationHealthLevel.Fix,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    if (
+      typeof ch.failedMutations === "number" &&
+      Number.isFinite(ch.failedMutations) &&
+      ch.failedMutations > 0
+    ) {
+      const count: number = Math.floor(ch.failedMutations);
+
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseFailedMutations,
+          level:
+            count >= CLICKHOUSE_FAILED_MUTATIONS_FIX_COUNT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          values: { count: String(count) },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    if (
+      ch.maxPartsPerPartition &&
+      typeof ch.maxPartsPerPartition.parts === "number" &&
+      Number.isFinite(ch.maxPartsPerPartition.parts) &&
+      ch.maxPartsPerPartition.parts >= CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT
+    ) {
+      const parts: number = Math.floor(ch.maxPartsPerPartition.parts);
+
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseTooManyParts,
+          level:
+            parts >= CLICKHOUSE_PARTITION_PARTS_FIX_LIMIT
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          values: {
+            partition: ch.maxPartsPerPartition.partition || "unknown",
+            table: ch.maxPartsPerPartition.table || "unknown",
+            parts: String(parts),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  public static probeFleetFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const fleet: ProbeFleetDiagnosticsSummary | null | undefined =
+      facts.probeFleetDiagnostics;
+
+    if (!fleet || !Array.isArray(fleet.probes) || fleet.probes.length === 0) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+
+    for (const probeEntry of fleet.probes as Array<ProbeFleetProbeDiagnostics>) {
+      const probeName: string = probeEntry.probeName || probeEntry.probeId;
+      const counts: Partial<Record<ProbeReplicaIssueKind, number>> =
+        probeEntry.evaluation?.issueCountsByKind || {};
+      const replicas: Array<ProbeReplicaDiagnostics> =
+        probeEntry.replicas || [];
+
+      if ((counts[ProbeReplicaIssueKind.InvertedBatching] || 0) > 0) {
+        const worst: ProbeReplicaDiagnostics | undefined = replicas.find(
+          (replica: ProbeReplicaDiagnostics): boolean => {
+            return replica.invertedBatching;
+          },
+        );
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeInvertedBatching
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeInvertedBatching}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              workers: String(worst?.monitoringWorkers ?? 0),
+              fetchLimit: String(worst?.monitorFetchLimit ?? 0),
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      if ((counts[ProbeReplicaIssueKind.IcmpUnavailable] || 0) > 0) {
+        const affected: ProbeReplicaDiagnostics | undefined = replicas.find(
+          (replica: ProbeReplicaDiagnostics): boolean => {
+            return (
+              !replica.icmpCapable ||
+              replica.icmpFallbackActive ||
+              Boolean(replica.icmpError)
+            );
+          },
+        );
+        const reason: string =
+          affected?.icmpError?.trim() ||
+          (affected?.icmpFallbackActive
+            ? "native ICMP unavailable; falling back to TCP port 80."
+            : "native ICMP sockets are unavailable.");
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeIcmpUnavailable
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeIcmpUnavailable}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              reason: reason,
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      if (
+        (counts[ProbeReplicaIssueKind.PlaywrightNotReady] || 0) > 0 ||
+        (counts[ProbeReplicaIssueKind.LowDevShm] || 0) > 0
+      ) {
+        const affected: ProbeReplicaDiagnostics | undefined = replicas.find(
+          (replica: ProbeReplicaDiagnostics): boolean => {
+            return (
+              !replica.playwrightReady ||
+              Boolean(replica.playwrightError) ||
+              (replica.devShmFreeBytes !== null &&
+                replica.devShmFreeBytes < 128 * 1024 * 1024)
+            );
+          },
+        );
+        const reason: string =
+          affected?.playwrightError?.trim() ||
+          (affected &&
+          affected.devShmFreeBytes !== null &&
+          affected.devShmFreeBytes < 128 * 1024 * 1024
+            ? `/dev/shm has only ${InstallationHealthUtil.formatBytes(affected.devShmFreeBytes)} free.`
+            : "Playwright Chromium browser runtime is not ready.");
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbePlaywrightUnavailable
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbePlaywrightUnavailable}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: {
+              probe: probeName,
+              reason: reason,
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      if (
+        (counts[ProbeReplicaIssueKind.BatcherDrops] || 0) > 0 ||
+        (counts[ProbeReplicaIssueKind.SyntheticSaturated] || 0) > 0 ||
+        (counts[ProbeReplicaIssueKind.DevicePollSaturated] || 0) > 0 ||
+        (counts[ProbeReplicaIssueKind.HighEventLoopDrift] || 0) > 0
+      ) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ProbeReplicaDegraded
+          ];
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeReplicaDegraded}-${probeEntry.probeId}`,
+            level: InstallationHealthLevel.Warn,
+            title: words.title,
+            words: words.words,
+            fix: words.fix,
+            values: { probe: probeName },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+    }
+
+    return findings;
+  }
+
+  public static runtimeConfigFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (
+      Array.isArray(facts.sharedVisitorAddresses) &&
+      facts.sharedVisitorAddresses.length > 0 &&
+      facts.sharedVisitorAddresses[0]?.address
+    ) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.SharedVisitorAddresses,
+          level: InstallationHealthLevel.Warn,
+          values: { ip: facts.sharedVisitorAddresses[0].address },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+        }),
+      );
+    }
+
+    const config: InstallationHealthRuntimeConfig | null | undefined =
+      facts.runtimeConfig;
+
+    if (config) {
+      if (config.isTlsVerifyDisabled === true) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.InsecureTlsBypass,
+            level: InstallationHealthLevel.Fix,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          }),
+        );
+      }
+
+      if (
+        config.isEncryptionSecretShipped === true &&
+        config.isDevelopment !== true
+      ) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.ShippedEncryptionSecret,
+            level: InstallationHealthLevel.Fix,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
+          }),
+        );
+      }
+
+      if (
+        Array.isArray(config.invalidEnvVars) &&
+        config.invalidEnvVars.length > 0
+      ) {
+        const uniqueVars: Array<string> = Array.from(
+          new Set(
+            config.invalidEnvVars
+              .map((name: string): string => {
+                return name.trim();
+              })
+              .filter(Boolean),
+          ),
+        );
+
+        if (uniqueVars.length > 0) {
+          findings.push(
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.InvalidEnvironmentConfig,
+              level: InstallationHealthLevel.Warn,
+              values: { vars: uniqueVars.join(", ") },
+              adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            }),
+          );
+        }
+      }
+    }
+
+    return findings;
+  }
+
+  public static tlsCertificateFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (
+      !Array.isArray(facts.tlsCertificateIssues) ||
+      facts.tlsCertificateIssues.length === 0
+    ) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TlsCertificateExpiry
+      ];
+
+    for (const cert of facts.tlsCertificateIssues) {
+      const domain: string = (cert.domain || "").trim();
+
+      if (!domain) {
+        continue;
+      }
+
+      if (cert.status === "expired") {
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words: catalogue.words,
+            fix: catalogue.fix,
+            values: { domain },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          }),
+        );
+        continue;
+      }
+
+      if (cert.recentOrderFailures >= TLS_CERT_REPEATED_FAILURE_FIX_COUNT) {
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words: INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+            fix: catalogue.fix,
+            values: { domain },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          }),
+        );
+        continue;
+      }
+
+      if (cert.status === "expiring_soon") {
+        const days: number = Math.max(1, Math.floor(cert.daysUntilExpiry));
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
+            level: InstallationHealthLevel.Warn,
+            title: catalogue.title,
+            words: INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+            fix: catalogue.fix,
+            values: { domain },
+            plurals: {
+              expiresIn: {
+                count: days,
+                ...INSTALLATION_HEALTH_BEHIND_BY.day,
+              },
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          }),
+        );
+      }
+    }
+
+    return findings;
+  }
+
+  public static enterpriseLicenseFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const license: InstallationHealthEnterpriseLicense | null | undefined =
+      facts.enterpriseLicense;
+
+    if (!license || !license.isEnterpriseLoaded || license.isBillingEnabled) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.EnterpriseLicenseExpiring
+      ];
+
+    if (
+      license.status === "expired" ||
+      license.status === "invalid" ||
+      (license.status === "missing" && Boolean(license.graceEndsAt))
+    ) {
+      return [
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.EnterpriseLicenseExpiring,
+          level: InstallationHealthLevel.Fix,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.license,
+        }),
+      ];
+    }
+
+    if (license.status === "grace") {
+      const days: number | null =
+        typeof license.daysUntilExpiry === "number" &&
+        Number.isFinite(license.daysUntilExpiry)
+          ? Math.max(1, Math.floor(license.daysUntilExpiry))
+          : null;
+
+      if (days !== null) {
+        return [
+          InstallationHealthUtil.finding({
+            id: InstallationHealthFindingId.EnterpriseLicenseExpiring,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words: INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+            fix: catalogue.fix,
+            plurals: {
+              expiresIn: {
+                count: days,
+                ...INSTALLATION_HEALTH_BEHIND_BY.day,
+              },
+            },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.license,
+          }),
+        ];
+      }
+
+      return [
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.EnterpriseLicenseExpiring,
+          level: InstallationHealthLevel.Fix,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.license,
+        }),
+      ];
+    }
+
+    if (
+      license.status === "valid" &&
+      typeof license.daysUntilExpiry === "number" &&
+      Number.isFinite(license.daysUntilExpiry) &&
+      license.daysUntilExpiry >= 0 &&
+      license.daysUntilExpiry <= ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS
+    ) {
+      const days: number = Math.max(1, Math.floor(license.daysUntilExpiry));
+
+      return [
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.EnterpriseLicenseExpiring,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+          fix: catalogue.fix,
+          plurals: {
+            expiresIn: {
+              count: days,
+              ...INSTALLATION_HEALTH_BEHIND_BY.day,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.license,
+        }),
+      ];
+    }
+
+    return [];
+  }
+
+  public static extendedSendingChannelFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (
+      !Array.isArray(facts.extendedSendingChannels) ||
+      facts.extendedSendingChannels.length === 0
+    ) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ExtendedSendingChannelFailing
+      ];
+
+    for (const entry of facts.extendedSendingChannels) {
+      if (entry.state !== ServerSendingState.Failing) {
+        continue;
+      }
+
+      const key: string = (entry.channel || "").trim().toLowerCase();
+
+      if (!key) {
+        continue;
+      }
+
+      const displayChannel: string =
+        key === "whatsapp"
+          ? "WhatsApp"
+          : key === "telegram"
+            ? "Telegram"
+            : entry.channel.trim();
+      const adminPath: string =
+        key === "whatsapp"
+          ? INSTALLATION_HEALTH_ADMIN_PATHS.whatsapp
+          : key === "telegram"
+            ? INSTALLATION_HEALTH_ADMIN_PATHS.telegram
+            : INSTALLATION_HEALTH_ADMIN_PATHS.setup;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-${key}`,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            channel: displayChannel,
+            error: entry.lastFailure?.trim() || "Unknown error.",
+          },
+          adminPath: adminPath,
+        }),
+      );
     }
 
     return findings;
@@ -793,6 +2126,7 @@ export default class InstallationHealthUtil {
         id: InstallationHealthFindingId.QueueBacklog,
         level: InstallationHealthLevel.Warn,
         values: { count: String(behind.waiting), queue: behind.name },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
       }),
     ];
   }
@@ -1010,12 +2344,20 @@ export default class InstallationHealthUtil {
   ): Array<InstallationHealthFinding> {
     const findings: Array<InstallationHealthFinding> = [
       ...InstallationHealthUtil.datastoreFindings(facts),
+      ...InstallationHealthUtil.valkeyHealthFindings(facts),
+      ...InstallationHealthUtil.postgresHealthFindings(facts),
+      ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
+      ...InstallationHealthUtil.tlsCertificateFindings(facts),
+      ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
+      ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
+      ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
+      ...InstallationHealthUtil.probeFleetFindings(facts),
       ...InstallationHealthUtil.versionFindings(facts),
     ];
 
