@@ -71063,7 +71063,7 @@
   "Start with": "开始方式",
   "Step actions": "步骤操作",
   "Copy raw": "复制原始文本",
-  "Copy the source-mapped stack trace": "复制经 Source Map 解析的堆栈跟踪",
+  "Copy the source-mapped stack trace": "复制经 Source Map 解析的堆栈追踪",
   "Exception event recorded on this span": "此跨度记录了异常事件",
   "Hide minimap": "隐藏缩略图",
   "Infrastructure map minimap": "基础设施地图缩略图",

@@ -71275,7 +71275,7 @@
   "No audit log entries to download": "Aucune entrée du journal d'audit à télécharger",
   "No other active sessions to sign out.": "Aucune autre session active à déconnecter.",
   "No permissions": "Aucune autorisation",
-  "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.": "Téléchargez la dernière image de conteneur ou le dernier chart Helm OneUptime Probe correspondant à cette version de OneUptime.",
+  "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.": "Téléchargez la dernière image de conteneur ou le dernier chart Helm de la sonde OneUptime correspondant à cette version de OneUptime.",
   "Restart the probe keeping your existing PROBE_ID and PROBE_KEY environment variables.": "Redémarrez la sonde en conservant vos variables d'environnement PROBE_ID et PROBE_KEY existantes.",
   "Revoke Session": "Révoquer la session",
   "Revoke session on {{device}}?": "Révoquer la session sur {{device}} ?",

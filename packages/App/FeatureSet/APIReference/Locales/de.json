@@ -162,7 +162,7 @@
       "ecoCliTitle": "OneUptime CLI",
       "ecoCliBody": "Abfragen, Erstellen und Skripten von OneUptime-Ressourcen direkt im Terminal.",
       "ecoTerraformTitle": "Terraform-Provider",
-      "ecoTerraformBody": "Verwalten Sie Monitore, Alarme, Bereitschaftspläne und Statusseiten als Code.",
+      "ecoTerraformBody": "Verwalten Sie Monitore, Warnungen, Bereitschaftspläne und Statusseiten als Code.",
       "ecoMcpTitle": "MCP-Server für KI",
       "ecoMcpBody": "Verbinden Sie Claude, Cursor und KI-Coding-Agenten direkt mit Ihrem OneUptime-Projekt.",
       "directoryTitle": "Ressourcen nach Kategorie durchsuchen",

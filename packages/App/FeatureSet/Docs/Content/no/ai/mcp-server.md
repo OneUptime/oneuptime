@@ -455,7 +455,7 @@ De andre `list_`-verktøyene, for hendelser, monitorer og alle andre slags poste
 
 ## Feltvalg og paginering
 
-Verktøyene `get_` og `list_` tar en valgfri `select`-matrise med feltnavn. Som standard kommer alle lesbare felt tilbake unntatt de tunge (JSON, svært lang tekst og HTML-kolonner), som må bes om i `select`. En tilstand, en status eller en alvorlighetsgrad kommer tilbake med navnet sitt ved siden av ID-en: en hendelses `currentIncidentState` som `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, dens `incidentSeverity` med sitt `name`, et varsels tilstand og alvorlighetsgrad på samme måte, og en monitors `currentMonitorStatus` med om den er i drift eller frakoblet. Slik kan en agent ut fra `list_incidents` alene si hvilke hendelser som fortsatt er åpne, og hvor alvorlig hver av dem er.
+Verktøyene `get_` og `list_` tar en valgfri `select`-matrise med feltnavn. Som standard kommer alle lesbare felt tilbake unntatt de tunge (JSON, svært lang tekst og HTML-kolonner), som må bes om i `select`. En tilstand, en status eller en alvorlighetsgrad kommer tilbake med navnet sitt ved siden av ID-en: en hendelses `currentIncidentState` som `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, dens `incidentSeverity` med sitt `name`, et varsels tilstand og alvorlighetsgrad på samme måte, og en monitors `currentMonitorStatus` med om den er i drift eller offline. Slik kan en agent ut fra `list_incidents` alene si hvilke hendelser som fortsatt er åpne, og hvor alvorlig hver av dem er.
 
 Listeverktøy blar med `limit` (10 som standard, maks 100) og `skip`, og hvert listesvar sier nøyaktig hva det returnerte:
 

@@ -162,7 +162,7 @@
       "ecoCliTitle": "OneUptime CLI",
       "ecoCliBody": "터미널에서 직접 OneUptime 리소스를 조회, 생성 및 스크립트로 자동화하세요.",
       "ecoTerraformTitle": "Terraform 프로바이더",
-      "ecoTerraformBody": "모니터, 알림, 온콜 정책 및 상태 페이지를 코드로 관리하세요.",
+      "ecoTerraformBody": "모니터, 경고, 온콜 정책 및 상태 페이지를 코드로 관리하세요.",
       "ecoMcpTitle": "AI용 MCP 서버",
       "ecoMcpBody": "Claude, Cursor 및 AI 코딩 에이전트를 OneUptime 프로젝트에 바로 연결하세요.",
       "directoryTitle": "카테고리별 리소스 둘러보기",
