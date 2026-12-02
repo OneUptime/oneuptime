@@ -10,7 +10,10 @@ import {
 } from "./alertEpisodes";
 import { createIncidentNote } from "./incidentNotes";
 import { createAlertNote } from "./alertNotes";
-import { createIncidentPublicNote } from "./incidentCommander";
+import {
+  createIncidentEpisodePublicNote,
+  createIncidentPublicNote,
+} from "./incidentCommander";
 import {
   setOfflineMutationExecutor,
   type OfflineMutationPayload,
@@ -71,11 +74,23 @@ export async function replayOfflineMutationPayload(
       await createAlertNote(payload.projectId, payload.alertId, payload.note);
       return;
     case "incident-episode-note":
-      await createIncidentEpisodeNote(
-        payload.projectId,
-        payload.episodeId,
-        payload.note,
-      );
+      if (payload.isPublic) {
+        await createIncidentEpisodePublicNote(
+          payload.projectId,
+          payload.episodeId,
+          payload.note,
+          {
+            shouldStatusPageSubscribersBeNotifiedOnNoteCreated:
+              payload.notifySubscribers ?? true,
+          },
+        );
+      } else {
+        await createIncidentEpisodeNote(
+          payload.projectId,
+          payload.episodeId,
+          payload.note,
+        );
+      }
       return;
     case "alert-episode-note":
       await createAlertEpisodeNote(

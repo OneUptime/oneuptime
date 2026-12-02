@@ -748,6 +748,19 @@ export default function IncidentDetailScreen({
     });
   const activeVideoCall: IncidentVideoCallItem | undefined = videoCalls?.[0];
   const rolesList: IncidentMemberItem[] = incidentMembers ?? [];
+  const parentEpisodeId: string | null =
+    incident.incidentEpisode?._id ?? incident.incidentEpisodeId ?? null;
+  const parentEpisodeLabel: string = (() => {
+    const ep: IncidentItem["incidentEpisode"] = incident.incidentEpisode;
+    const epNum: string =
+      ep?.episodeNumberWithPrefix ||
+      (ep?.episodeNumber !== undefined ? `#${ep.episodeNumber}` : "");
+    const epTitle: string = toPlainText(ep?.title).trim();
+    if (epNum && epTitle) {
+      return `${epNum} · ${epTitle}`;
+    }
+    return epTitle || epNum || "View parent episode";
+  })();
 
   /*
    * Acknowledge again first while the reader is paged again, then the
@@ -1126,6 +1139,70 @@ export default function IncidentDetailScreen({
             monitors={incident.monitors}
             onPressMonitor={handleOpenMonitor}
           />
+        ) : null}
+        {parentEpisodeId ? (
+          <Pressable
+            testID="incident-parent-episode-row"
+            accessibilityRole="button"
+            accessibilityLabel={`Episode: ${parentEpisodeLabel}`}
+            onPress={() => {
+              navigation?.navigate?.("IncidentEpisodeDetail", {
+                episodeId: parentEpisodeId,
+                projectId,
+              });
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.lg,
+                minHeight: 44,
+                paddingVertical: spacing.md,
+                opacity: pressed ? 0.65 : 1,
+              };
+            }}
+          >
+            <Text
+              style={{
+                ...typography.subhead,
+                width: 96,
+                flexShrink: 0,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              Episode
+            </Text>
+            <View
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.xs,
+              }}
+            >
+              <Ionicons
+                name="layers-outline"
+                size={15}
+                color={theme.colors.actionPrimary}
+              />
+              <Text
+                numberOfLines={2}
+                style={{
+                  ...typography.subhead,
+                  flex: 1,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {parentEpisodeLabel}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={theme.colors.textTertiary}
+              />
+            </View>
+          </Pressable>
         ) : null}
         {rolesList.length > 0 ? (
           <View
