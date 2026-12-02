@@ -41,13 +41,6 @@ import ts from "typescript";
 
 const SENTINEL_CUTOFF: Date = new Date("2026-10-09T11:31:07.000Z");
 
-type FindBySweep = {
-  name: string;
-  service: { findBy: (...args: Array<unknown>) => Promise<unknown> };
-  run: () => Promise<unknown>;
-  silenceInMinutes: number;
-};
-
 type BulkSqlSweep = {
   name: string;
   service: { getRepository: () => unknown };
@@ -160,12 +153,9 @@ const BULK_SQL_SWEEPS: Array<BulkSqlSweep> = [
     },
     silenceInMinutes: 15,
   },
-];
-
-const FIND_BY_SWEEPS: Array<FindBySweep> = [
   {
     name: "IoTFleetService.markDisconnectedFleets",
-    service: IoTFleetService as unknown as FindBySweep["service"],
+    service: IoTFleetService as unknown as BulkSqlSweep["service"],
     run: () => {
       return IoTFleetService.markDisconnectedFleets();
     },
@@ -173,21 +163,13 @@ const FIND_BY_SWEEPS: Array<FindBySweep> = [
   },
   {
     name: "RumApplicationService.markDisconnectedApplications",
-    service: RumApplicationService as unknown as FindBySweep["service"],
+    service: RumApplicationService as unknown as BulkSqlSweep["service"],
     run: () => {
       return RumApplicationService.markDisconnectedApplications();
     },
     silenceInMinutes: 15,
   },
 ];
-
-// The value a QueryHelper.lessThan(...) was built with.
-function lessThanValue(operator: unknown): unknown {
-  const parameters: Record<string, unknown> =
-    (operator as { objectLiteralParameters?: Record<string, unknown> })
-      ?.objectLiteralParameters || {};
-  return Object.values(parameters)[0];
-}
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -221,33 +203,6 @@ describe("Every disconnected sweep measures silence in receiving time", () => {
       });
       expect(query).toHaveBeenCalledTimes(1);
       expect(query.mock.calls[0]![1]).toContain(SENTINEL_CUTOFF);
-    },
-  );
-
-  test.each(
-    FIND_BY_SWEEPS.map((sweep: FindBySweep): [string, FindBySweep] => {
-      return [sweep.name, sweep];
-    }),
-  )(
-    "%s asks for its cutoff and queries by it",
-    async (_name: string, sweep: FindBySweep) => {
-      const cutoffSpy: SpyInstance<typeof ReceivingCoverage.getSilenceCutoff> =
-        jest
-          .spyOn(ReceivingCoverage, "getSilenceCutoff")
-          .mockResolvedValue(SENTINEL_CUTOFF);
-      const findBy: SpyInstance<(...args: Array<unknown>) => Promise<unknown>> =
-        jest.spyOn(sweep.service, "findBy").mockResolvedValue([]);
-
-      await sweep.run();
-
-      expect(cutoffSpy).toHaveBeenCalledWith({
-        silenceInMinutes: sweep.silenceInMinutes,
-      });
-      expect(findBy).toHaveBeenCalledTimes(1);
-      const query: Record<string, unknown> = (
-        findBy.mock.calls[0]![0] as { query: Record<string, unknown> }
-      ).query;
-      expect(lessThanValue(query["lastSeenAt"])).toEqual(SENTINEL_CUTOFF);
     },
   );
 
@@ -413,9 +368,7 @@ describe("Guard: silence sweeps use ReceivingCoverage", () => {
   }
 
   test("finds every sweep this suite knows about", () => {
-    expect(sweeps.length).toBeGreaterThanOrEqual(
-      BULK_SQL_SWEEPS.length + FIND_BY_SWEEPS.length + 2,
-    );
+    expect(sweeps.length).toBeGreaterThanOrEqual(BULK_SQL_SWEEPS.length + 2);
   });
 
   test("every sweep asks ReceivingCoverage for its cutoff", () => {
