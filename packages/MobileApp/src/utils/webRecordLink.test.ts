@@ -64,6 +64,13 @@ describe("webRecordLink", () => {
       "case-9",
       "https://oneuptime.com/dashboard/proj-4/security-events/cases/case-9",
     ],
+    [
+      "scheduled-maintenance",
+      "https://oneuptime.com",
+      "proj-5",
+      "sm-12",
+      "https://oneuptime.com/dashboard/proj-5/scheduled-maintenance-events/sm-12",
+    ],
   ])(
     "builds dashboard URL for %s",
     (
