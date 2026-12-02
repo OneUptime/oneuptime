@@ -448,7 +448,7 @@ describe("EventStatusPanel secondary actions", () => {
     const code: string = dense(EVENT_STATUS_PANEL);
 
     expect(code).toContain(
-      "exportinterfaceEventPanelAction{id:string;label:string;icon?:IconProp|undefined;onClick:()=>void;isDisabled?:boolean|undefined;tooltip?:string|undefined;href?:string|undefined;menuItems?:Array<EventPanelMenuItem>|undefined;}",
+      "exportinterfaceEventPanelAction{id:string;label:string;icon?:IconProp|undefined;onClick:()=>void;isDisabled?:boolean|undefined;tooltip?:string|undefined;shortcutKey?:string|undefined;href?:string|undefined;menuItems?:Array<EventPanelMenuItem>|undefined;}",
     );
     expect(code).toContain(
       "exportinterfaceEventPanelMenuItem{id:string;label:string;icon?:IconProp|undefined;onClick:()=>void;}",
@@ -848,9 +848,9 @@ describe("the create-incident page flagging alerts that already have an incident
     );
     expect(countOf(hint, "<Link")).toBe(1);
 
-    // Link turns openInNewTab into target="_blank".
+    // Link turns openInNewTab into target="_blank" with rel="noopener noreferrer".
     expect(denseCommon("UI/Components/Link/Link.tsx")).toContain(
-      'if(props.openInNewTab){linkProps["target"]="_blank";}',
+      'if(props.openInNewTab){linkProps["target"]="_blank";linkProps["rel"]="noopenernoreferrer";}',
     );
   });
 });
