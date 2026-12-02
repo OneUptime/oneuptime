@@ -1,5 +1,6 @@
 import ProjectPickerFilterBox from "./ProjectPickerFilterBox";
 import { ProjectPickerMenuPlacement } from "./ProjectPickerMenuPlacement";
+import { LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME } from "../../Tooltip/LayeredPopover";
 import {
   PluralTemplate,
   translationKey,
@@ -79,10 +80,16 @@ const ProjectPickerMenu: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
 
+  /*
+   * Placed on the shared tooltip layer by ProjectPicker's LayeredPopover,
+   * which aligns the start edge and keeps it inside the window in both LTR
+   * and RTL. When the trigger is narrower than 20rem (phones, tablets, tight
+   * headers), `placement.widthInPx` widens the panel to 20rem (or the window
+   * less its gutters); otherwise it matches the trigger's own width.
+   */
   const placementStyle: CSSProperties | undefined = props.placement
     ? {
         width: `${props.placement.widthInPx}px`,
-        [props.placement.side]: `${props.placement.offsetInPx}px`,
       }
     : undefined;
 
@@ -113,7 +120,7 @@ const ProjectPickerMenu: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className="absolute z-10 mt-2 w-full origin-top rounded-xl bg-white pt-2 text-base shadow-lg ring-1 ring-gray-200 focus:outline-none sm:text-sm ou-animate-menu-in"
+      className={`${LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME} max-w-[calc(100vw-1rem)] origin-top rounded-xl bg-white pt-2 text-base shadow-lg ring-1 ring-gray-200 focus:outline-none sm:text-sm ou-animate-menu-in`}
       style={placementStyle}
       data-testid="project-picker-menu"
     >

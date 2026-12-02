@@ -1,5 +1,5 @@
-import useComponentOutsideClick from "../../../Types/UseComponentOutsideClick";
 import Icon from "../../Icon/Icon";
+import LayeredPopover from "../../Tooltip/LayeredPopover";
 import CreateNewProjectButton from "./CreateNewProjectButton";
 import ProjectPickerMenu from "./ProjectPickerMenu";
 import ProjectPickerMenuItem, {
@@ -114,10 +114,7 @@ export const isOpenProject: (
 const ProjectPicker: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const { ref, isComponentVisible, setIsComponentVisible } =
-    useComponentOutsideClick(false);
-
-  const [isDropdownVisible, setDropdownVisible] = useState<boolean>(false);
+  const [isComponentVisible, setIsComponentVisible] = useState<boolean>(false);
 
   // What is typed in the list's search box, as typed.
   const [searchText, setSearchText] = useState<string>("");
@@ -146,7 +143,6 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
   const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
 
   useEffect(() => {
-    setDropdownVisible(isComponentVisible);
     setSearchText("");
     // Each opening starts on the open project again (startRowId).
     setActiveRowId(undefined);
@@ -299,10 +295,9 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
 
     if (event.key === "Tab") {
       /*
-       * Once the browser has moved the focus: the box taken away before
-       * that would leave the focus nowhere.
+       * LayeredPopover's keepTabOrder hands focus back to the picker button
+       * and closes the popover before the browser's Tab advances.
        */
-      window.setTimeout(closeList, 0);
       return;
     }
 
@@ -389,17 +384,17 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
              * tap leaves the focus where it was - on a phone, a focused box
              * would put the keyboard over the list.
              */
-            if (!isDropdownVisible && event.detail === 0) {
+            if (!isComponentVisible && event.detail === 0) {
               openFromKeyboard();
               return;
             }
 
-            setIsComponentVisible(!isDropdownVisible);
+            setIsComponentVisible(!isComponentVisible);
           }}
           onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) => {
             // Down or Up on the closed picker opens it, as a list button does.
             if (
-              !isDropdownVisible &&
+              !isComponentVisible &&
               (event.key === "ArrowDown" || event.key === "ArrowUp")
             ) {
               event.preventDefault();
@@ -440,8 +435,13 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
             />
           </span>
         </button>
-        <div ref={ref}>
-          {isComponentVisible && (
+        {isComponentVisible && (
+          <LayeredPopover
+            anchorRef={buttonRef}
+            align="start"
+            gap={8}
+            onClose={closeList}
+          >
             <ProjectPickerMenu
               placement={menuPlacement}
               searchInputId={ids.search}
@@ -503,8 +503,8 @@ const ProjectPicker: FunctionComponent<ComponentProps> = (
                 <></>
               )}
             </ProjectPickerMenu>
-          )}
-        </div>
+          </LayeredPopover>
+        )}
       </div>
     </div>
   );
