@@ -854,6 +854,150 @@ const MarkdownListItem: FunctionComponent<any> = ({
   );
 };
 
+/*
+ * Pulls clean tab-separated text out of a rendered markdown <table> so pasting
+ * into a spreadsheet, doc, or editor preserves every row and column.
+ */
+export function extractMarkdownTableTsv(table: HTMLTableElement): string {
+  const lines: Array<string> = [];
+  const rows: Array<HTMLTableRowElement> = Array.from(
+    table.querySelectorAll("tr"),
+  );
+  for (const row of rows) {
+    const cells: Array<HTMLTableCellElement> = Array.from(row.cells);
+    if (cells.length === 0) {
+      continue;
+    }
+    lines.push(
+      cells
+        .map((cell: HTMLTableCellElement): string => {
+          return (cell.textContent || "").replace(/\s+/g, " ").trim();
+        })
+        .join("\t"),
+    );
+  }
+  return lines.join("\n");
+}
+
+/*
+ * Rendered GFM markdown table: scrolls horizontally inside narrow panels
+ * (such as the docked Ask AI pane) instead of hard-clipping columns, and
+ * offers a hover/focus "Copy table" control backed by the shared clipboard
+ * helper.
+ */
+const MarkdownTable: FunctionComponent<Record<string, unknown>> = (
+  props: Record<string, unknown>,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const clipboard: ClipboardCopy = useClipboardCopy();
+  const tableRef: React.RefObject<HTMLTableElement> =
+    useRef<HTMLTableElement>(null);
+
+  const handleCopyTable: () => void = useCallback((): void => {
+    if (!tableRef.current) {
+      return;
+    }
+    const tsv: string = extractMarkdownTableTsv(tableRef.current);
+    void clipboard.copy(tsv).then((hasCopied: boolean): void => {
+      if (!hasCopied && tableRef.current) {
+        Clipboard.selectForManualCopy(tableRef.current);
+      }
+    });
+  }, [clipboard]);
+
+  let copyText: string = translator.translateText("Copy table") || "Copy table";
+  if (clipboard.isCopied) {
+    copyText = translator.translateText("Copied!") || "Copied!";
+  } else if (clipboard.isFailed) {
+    copyText = translator.translateText("Copy failed") || "Copy failed";
+  }
+
+  const showAlways: boolean = clipboard.isCopied || clipboard.isFailed;
+
+  return (
+    <div className="group/table relative mt-4 mb-4 rounded-lg border border-gray-200 shadow-sm">
+      <div
+        className={`pointer-events-none absolute right-2 top-1.5 z-10 flex justify-end select-none transition-opacity duration-150 ${
+          showAlways
+            ? "opacity-100"
+            : "opacity-100 sm:opacity-0 sm:group-hover/table:opacity-100 sm:group-focus-within/table:opacity-100"
+        }`}
+        data-markdown-ignore="true"
+      >
+        <button
+          type="button"
+          onClick={handleCopyTable}
+          data-testid="markdown-table-copy"
+          data-copy-state={clipboard.status}
+          aria-label={translator.translateText("Copy table") || "Copy table"}
+          className={`pointer-events-auto inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium shadow-sm transition-colors cursor-pointer ${
+            clipboard.isCopied
+              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+              : clipboard.isFailed
+                ? "border-red-200 bg-red-50 text-red-700"
+                : "border-gray-200 bg-white/95 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+          }`}
+        >
+          {clipboard.isFailed ? (
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M12 10.5v3.75m-9.303 3.376C1.83 19.126 2.914 21 4.645 21h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 4.88c-.866-1.501-3.032-1.501-3.898 0L2.697 17.626zM12 17.25h.007v.008H12v-.008z"
+              />
+            </svg>
+          ) : clipboard.isCopied ? (
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M5 13l4 4L19 7"
+              />
+            </svg>
+          ) : (
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              viewBox="0 0 24 24"
+            >
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
+            </svg>
+          )}
+          <span aria-live="polite">{copyText}</span>
+        </button>
+      </div>
+      <div
+        className="overflow-x-auto overscroll-x-contain rounded-lg"
+        data-testid="markdown-table-scroll"
+      >
+        <table
+          ref={tableRef}
+          className="min-w-full table-auto border-collapse text-sm"
+          {...withoutTreeNode(props)}
+        />
+      </div>
+    </div>
+  );
+};
+
 const MarkdownViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -1106,14 +1250,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
         return <MarkdownBlockquote {...props} />;
       },
       table: ({ ...props }: any) => {
-        return (
-          <div className="overflow-hidden rounded-lg border border-gray-200 mt-4 mb-4 shadow-sm">
-            <table
-              className="min-w-full table-auto border-collapse text-sm"
-              {...withoutTreeNode(props)}
-            />
-          </div>
-        );
+        return <MarkdownTable {...props} />;
       },
       thead: ({ ...props }: any) => {
         return <thead className="bg-gray-50" {...withoutTreeNode(props)} />;
