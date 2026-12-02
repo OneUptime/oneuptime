@@ -6,6 +6,7 @@ import GoogleSignInAPI from "./API/GoogleSignIn";
 import SignInMethodsAPI from "./API/SignInMethods";
 import SsoSignInLinksAPI from "./API/SsoSignInLinks";
 import MobileSsoExchangeAPI from "./API/MobileSsoExchange";
+import UserSessionsAPI from "./API/UserSessions";
 import StatusPageAuthenticationAPI from "./API/StatusPageAuthentication";
 import DashboardPrivateUserAuthenticationAPI from "./API/DashboardPrivateUserAuthentication";
 import { SSO_ROUTERS } from "./SsoRouters";
@@ -57,6 +58,13 @@ const IdentityFeatureSet: FeatureSet = {
      * back to it, with its PKCE verifier (./API/MobileSsoExchange, #9989).
      */
     app.use([`/${APP_NAME}`, "/"], MobileSsoExchangeAPI);
+
+    /*
+     * Scoped self-service active session listing and revocation for the
+     * signed-in user (./API/UserSessions, #12003). Generic /user-session CRUD
+     * remains unmounted.
+     */
+    app.use([`/${APP_NAME}`, "/"], UserSessionsAPI);
 
     /*
      * Single sign-on - SAML and OIDC for projects, the whole instance and
