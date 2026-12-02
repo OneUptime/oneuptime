@@ -3014,153 +3014,148 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                         )}
                                       </div>
                                     </button>
-                                    <div className="relative z-10 flex-shrink-0 flex items-center gap-0.5">
-                                      <div className="max-sm:hidden items-center gap-0.5 sm:flex">
-                                        <button
-                                          type="button"
-                                          className={getStepMoveButtonClassName(
-                                            idx === 0,
-                                          )}
-                                          aria-label={translator.translateTemplate(
-                                            "Move Up: {{name}}",
-                                            {
-                                              name: step.title || meta.label,
-                                            },
-                                          )}
-                                          title={translator.translateText(
-                                            "Move Up",
-                                          )}
-                                          disabled={idx === 0}
-                                          data-testid={`runbook-step-${idx}-move-up`}
-                                          onClick={() => {
-                                            moveStep(idx, -1);
-                                          }}
-                                        >
-                                          <Icon
+                                    <div className="relative z-10 flex-shrink-0 max-sm:hidden items-center gap-0.5 sm:flex">
+                                      <button
+                                        type="button"
+                                        className={getStepMoveButtonClassName(
+                                          idx === 0,
+                                        )}
+                                        aria-label={translator.translateTemplate(
+                                          "Move Up: {{name}}",
+                                          {
+                                            name: step.title || meta.label,
+                                          },
+                                        )}
+                                        title={translator.translateText(
+                                          "Move Up",
+                                        )}
+                                        disabled={idx === 0}
+                                        data-testid={`runbook-step-${idx}-move-up`}
+                                        onClick={() => {
+                                          moveStep(idx, -1);
+                                        }}
+                                      >
+                                        <Icon
+                                          icon={IconProp.ChevronUp}
+                                          className="h-4 w-4"
+                                        />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={getStepMoveButtonClassName(
+                                          idx === steps.length - 1,
+                                        )}
+                                        aria-label={translator.translateTemplate(
+                                          "Move Down: {{name}}",
+                                          {
+                                            name: step.title || meta.label,
+                                          },
+                                        )}
+                                        title={translator.translateText(
+                                          "Move Down",
+                                        )}
+                                        disabled={idx === steps.length - 1}
+                                        data-testid={`runbook-step-${idx}-move-down`}
+                                        onClick={() => {
+                                          moveStep(idx, 1);
+                                        }}
+                                      >
+                                        <Icon
+                                          icon={IconProp.ChevronDown}
+                                          className="h-4 w-4"
+                                        />
+                                      </button>
+                                      <Button
+                                        icon={IconProp.DocumentDuplicate}
+                                        buttonStyle={ButtonStyleType.ICON}
+                                        buttonSize={ButtonSize.Small}
+                                        ariaLabel={translator.translateTemplate(
+                                          "Duplicate {{itemName}}",
+                                          {
+                                            itemName: step.title || meta.label,
+                                          },
+                                        )}
+                                        isAriaLabelTranslated={true}
+                                        dataTestId={`runbook-step-${idx}-duplicate`}
+                                        onClick={() => {
+                                          duplicateStep(idx);
+                                        }}
+                                      />
+                                      <Button
+                                        icon={IconProp.Trash}
+                                        buttonStyle={ButtonStyleType.ICON}
+                                        buttonSize={ButtonSize.Small}
+                                        ariaLabel={translator.translateTemplate(
+                                          "Delete {{itemName}}",
+                                          {
+                                            itemName: step.title || meta.label,
+                                          },
+                                        )}
+                                        isAriaLabelTranslated={true}
+                                        onClick={() => {
+                                          return remove(idx);
+                                        }}
+                                      />
+                                    </div>
+                                    <div className="relative z-10 flex-shrink-0 sm:hidden">
+                                      <MoreMenu
+                                        isMenuPortaled={true}
+                                        elementToBeShownInsteadOfButton={
+                                          <Button
+                                            icon={IconProp.EllipsisHorizontal}
+                                            buttonStyle={ButtonStyleType.ICON}
+                                            buttonSize={ButtonSize.Small}
+                                            ariaLabel={translator.translateTemplate(
+                                              "More actions for {{name}}",
+                                              {
+                                                name: step.title || meta.label,
+                                              },
+                                            )}
+                                            isAriaLabelTranslated={true}
+                                            dataTestId={`runbook-step-${idx}-more-actions`}
+                                          />
+                                        }
+                                      >
+                                        {[
+                                          <MoreMenuItem
+                                            key="move-up"
                                             icon={IconProp.ChevronUp}
-                                            className="h-4 w-4"
-                                          />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className={getStepMoveButtonClassName(
-                                            idx === steps.length - 1,
-                                          )}
-                                          aria-label={translator.translateTemplate(
-                                            "Move Down: {{name}}",
-                                            {
-                                              name: step.title || meta.label,
-                                            },
-                                          )}
-                                          title={translator.translateText(
-                                            "Move Down",
-                                          )}
-                                          disabled={idx === steps.length - 1}
-                                          data-testid={`runbook-step-${idx}-move-down`}
-                                          onClick={() => {
-                                            moveStep(idx, 1);
-                                          }}
-                                        >
-                                          <Icon
+                                            text="Move Up"
+                                            isDisabled={idx === 0}
+                                            onClick={() => {
+                                              moveStep(idx, -1);
+                                            }}
+                                          />,
+                                          <MoreMenuItem
+                                            key="move-down"
                                             icon={IconProp.ChevronDown}
-                                            className="h-4 w-4"
-                                          />
-                                        </button>
-                                        <Button
-                                          icon={IconProp.DocumentDuplicate}
-                                          buttonStyle={ButtonStyleType.ICON}
-                                          buttonSize={ButtonSize.Small}
-                                          ariaLabel={translator.translateTemplate(
-                                            "Duplicate {{itemName}}",
-                                            {
-                                              itemName:
-                                                step.title || meta.label,
-                                            },
-                                          )}
-                                          isAriaLabelTranslated={true}
-                                          dataTestId={`runbook-step-${idx}-duplicate`}
-                                          onClick={() => {
-                                            duplicateStep(idx);
-                                          }}
-                                        />
-                                        <Button
-                                          icon={IconProp.Trash}
-                                          buttonStyle={ButtonStyleType.ICON}
-                                          buttonSize={ButtonSize.Small}
-                                          ariaLabel={translator.translateTemplate(
-                                            "Delete {{itemName}}",
-                                            {
-                                              itemName:
-                                                step.title || meta.label,
-                                            },
-                                          )}
-                                          isAriaLabelTranslated={true}
-                                          onClick={() => {
-                                            return remove(idx);
-                                          }}
-                                        />
-                                      </div>
-                                      <div className="sm:hidden">
-                                        <MoreMenu
-                                          isMenuPortaled={true}
-                                          elementToBeShownInsteadOfButton={
-                                            <Button
-                                              icon={IconProp.EllipsisHorizontal}
-                                              buttonStyle={ButtonStyleType.ICON}
-                                              buttonSize={ButtonSize.Small}
-                                              ariaLabel={translator.translateTemplate(
-                                                "More actions for {{name}}",
-                                                {
-                                                  name:
-                                                    step.title || meta.label,
-                                                },
-                                              )}
-                                              isAriaLabelTranslated={true}
-                                              dataTestId={`runbook-step-${idx}-more-actions`}
-                                            />
-                                          }
-                                        >
-                                          {[
-                                            <MoreMenuItem
-                                              key="move-up"
-                                              icon={IconProp.ChevronUp}
-                                              text="Move Up"
-                                              isDisabled={idx === 0}
-                                              onClick={() => {
-                                                moveStep(idx, -1);
-                                              }}
-                                            />,
-                                            <MoreMenuItem
-                                              key="move-down"
-                                              icon={IconProp.ChevronDown}
-                                              text="Move Down"
-                                              isDisabled={
-                                                idx === steps.length - 1
-                                              }
-                                              onClick={() => {
-                                                moveStep(idx, 1);
-                                              }}
-                                            />,
-                                            <MoreMenuItem
-                                              key="duplicate"
-                                              icon={IconProp.DocumentDuplicate}
-                                              text="Duplicate"
-                                              onClick={() => {
-                                                duplicateStep(idx);
-                                              }}
-                                            />,
-                                            <MoreMenuItem
-                                              key="delete"
-                                              icon={IconProp.Trash}
-                                              text="Delete"
-                                              isDestructive={true}
-                                              onClick={() => {
-                                                return remove(idx);
-                                              }}
-                                            />,
-                                          ]}
-                                        </MoreMenu>
-                                      </div>
+                                            text="Move Down"
+                                            isDisabled={
+                                              idx === steps.length - 1
+                                            }
+                                            onClick={() => {
+                                              moveStep(idx, 1);
+                                            }}
+                                          />,
+                                          <MoreMenuItem
+                                            key="duplicate"
+                                            icon={IconProp.DocumentDuplicate}
+                                            text="Duplicate"
+                                            onClick={() => {
+                                              duplicateStep(idx);
+                                            }}
+                                          />,
+                                          <MoreMenuItem
+                                            key="delete"
+                                            icon={IconProp.Trash}
+                                            text="Delete"
+                                            isDestructive={true}
+                                            onClick={() => {
+                                              return remove(idx);
+                                            }}
+                                          />,
+                                        ]}
+                                      </MoreMenu>
                                     </div>
                                   </div>
 
