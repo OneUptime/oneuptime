@@ -19,7 +19,9 @@ own, `none` for a failed lookup), `private=1` (a page only signed-in readers see
 `Fixture/logo-dark.svg`), `grid=wide` (the grid group by six regions rather than
 three), `notMonitored=1` (resources nothing checks, drawn as Not monitored: a group of
 their own, "Legacy", and the grid's API cell in Asia Pacific), `logo=none` (a page with
-no logo, named in its header) and `lang` (the page's default language: its HTML is sent
+no logo, named in its header), `allOperational=1` (every resource operational and no
+incident, maintenance event or announcement under way: the page most visitors see) and
+`lang` (the page's default language: its HTML is sent
 in it, with the `<html lang dir>` the page servers write, and the app shows it to a
 visitor who never chose another - `lang=ar` is an Arabic page, right to left). The server's `/hold` and `/release` hold Tailwind and the
 app's bundle back, so a test can look at the page as the browser has it before

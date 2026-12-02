@@ -120,10 +120,6 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
   const heroStyle: HeroStyle = {
     "--ou-hero-accent": accentColor,
   };
-  const shouldPulse: boolean =
-    props.kind === StatusHeroBannerKind.Operational ||
-    props.kind === StatusHeroBannerKind.Degraded;
-
   return (
     <div
       id={props.id}
@@ -133,45 +129,45 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
       style={heroStyle}
       className="status-hero-banner relative overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
     >
-      {/* Precision semantic top accent rail */}
+      {/*
+       * Decoration a visual theme can draw on (Bold's sheen, Compact's top
+       * line). The default Modern theme leaves both empty: the status colour
+       * is carried by the emblem alone, on a plain card.
+       */}
       <span
         aria-hidden="true"
         className="status-hero-accent-rail pointer-events-none absolute inset-x-0 top-0 h-[3px]"
       />
-      {/* Subtle architectural dot-matrix sheen overlay */}
       <span
         aria-hidden="true"
         className="status-hero-mesh pointer-events-none absolute inset-0"
       />
-      <div className="status-hero-inner relative flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-7 sm:py-6">
-        <div className="flex min-w-0 items-center gap-4 sm:gap-5">
+      <div className="status-hero-inner relative flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-7 sm:py-7">
+        <div className="flex min-w-0 items-center gap-4">
           <div
             aria-hidden="true"
-            className="status-hero-emblem relative flex h-12 w-12 flex-none items-center justify-center rounded-full sm:h-14 sm:w-14"
+            className="status-hero-emblem relative flex h-11 w-11 flex-none items-center justify-center rounded-full sm:h-12 sm:w-12"
           >
-            {shouldPulse ? (
-              <span className="status-hero-pulse absolute inset-0 rounded-full" />
-            ) : null}
             <span
-              className={`status-hero-core relative flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10 ${inkClassName}`}
+              className={`status-hero-core relative flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 ${inkClassName}`}
               style={{ backgroundColor: accentColor }}
             >
               <Icon
                 icon={getIconForKind(props.kind)}
-                className="h-4 w-4 sm:h-5 sm:w-5"
+                className="h-4 w-4 sm:h-[18px] sm:w-[18px]"
                 thick={ThickProp.Thick}
               />
             </span>
           </div>
 
           <div className="min-w-0 flex-1">
-            <h2 className="status-hero-title min-w-0 break-words text-xl font-semibold leading-snug tracking-[-0.025em] text-gray-900 sm:text-[26px] sm:leading-[1.2]">
+            <h2 className="status-hero-title min-w-0 break-words text-lg font-semibold leading-snug tracking-[-0.02em] text-gray-900 sm:text-2xl sm:leading-tight">
               {props.title}
             </h2>
             {props.subtitle ? (
               <p
                 data-testid="status-hero-subtitle"
-                className="status-hero-subtitle mt-1 text-xs font-medium text-gray-600 sm:text-sm"
+                className="status-hero-subtitle mt-0.5 text-[13px] text-gray-500 sm:text-sm"
               >
                 {props.subtitle}
               </p>
@@ -180,9 +176,9 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
         </div>
 
         {props.uptimeLabel ? (
-          <div className="status-hero-stat flex w-full flex-none items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:w-auto sm:flex-col sm:items-end sm:justify-center sm:gap-1 sm:px-5 sm:py-3">
+          <div className="status-hero-stat flex w-full flex-none items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:w-auto sm:flex-col sm:items-end sm:justify-center sm:gap-0.5 sm:px-0 sm:py-0">
             {props.uptimeCaption ? (
-              <span className="status-hero-stat-label text-[11px] font-semibold uppercase tracking-[0.06em] text-gray-500">
+              <span className="status-hero-stat-label text-xs font-medium text-gray-500">
                 {props.uptimeCaption}
               </span>
             ) : null}
@@ -194,7 +190,7 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
               />
               <span
                 data-testid="status-hero-uptime"
-                className="status-hero-stat-value text-base font-bold tracking-[-0.015em] tabular-nums text-gray-900 sm:text-lg"
+                className="status-hero-stat-value text-base font-semibold tracking-[-0.01em] tabular-nums text-gray-900 sm:text-xl"
               >
                 {props.uptimeLabel}
               </span>
@@ -221,7 +217,7 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
                   }
                 }
               }}
-              className="status-hero-badge group inline-flex flex-none items-center gap-2 self-start rounded-full border border-gray-200 bg-white px-4 py-2 text-xs font-semibold tabular-nums text-gray-900 transition-all duration-150 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:self-center sm:text-sm"
+              className="status-hero-badge group inline-flex flex-none items-center gap-2 self-start rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 transition-colors duration-150 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:self-center sm:text-sm"
             >
               <span
                 aria-hidden="true"
@@ -237,7 +233,7 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
           ) : (
             <div
               data-testid="status-hero-badge"
-              className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-full border border-gray-200 bg-white px-4 py-2 text-xs font-semibold tabular-nums text-gray-900 sm:self-center sm:text-sm"
+              className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 sm:self-center sm:text-sm"
             >
               <span
                 aria-hidden="true"

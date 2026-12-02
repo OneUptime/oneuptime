@@ -93,7 +93,7 @@ export const EVENT_ITEM_LABEL_CLASS_NAME: string = "min-w-0 max-w-full";
  * Link adds the pointer cursor itself.
  */
 export const EVENT_ITEM_VIEW_LINK_CLASS_NAME: string =
-  "rounded text-sm font-medium text-gray-600 underline-offset-2 hover:text-gray-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
+  "inline-flex items-center gap-1 rounded text-sm font-medium text-gray-600 underline-offset-2 hover:text-gray-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 /*
  * Words that frame what the card says - "Affected resources" before the
@@ -506,7 +506,7 @@ const EventItem: FunctionComponent<ComponentProps> = (
       )}
 
       {props.eventViewRoute && (
-        <div className="active-event-box-body-timestamp flex justify-end border-t border-gray-100 bg-gray-50 px-5 py-3 sm:px-6">
+        <div className="status-page-event-card-footer active-event-box-body-timestamp flex justify-end border-t border-gray-100 px-5 py-3 sm:px-6">
           <Link
             className={EVENT_ITEM_VIEW_LINK_CLASS_NAME}
             to={props.eventViewRoute}
@@ -516,6 +516,10 @@ const EventItem: FunctionComponent<ComponentProps> = (
                 eventType: props.eventType,
                 defaultValue: "View {{eventType}}",
               })}
+              <Icon
+                icon={IconProp.ChevronRight}
+                className="h-3.5 w-3.5 flex-none"
+              />
             </>
           </Link>
         </div>
