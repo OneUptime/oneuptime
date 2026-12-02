@@ -179,6 +179,7 @@ const MasterPasswordPage: FunctionComponent<ComponentProps> = (
             // What unlocks the page: password managers may fill it.
             autoComplete: "current-password",
             isOwnCredential: true,
+            showPasswordToggle: true,
             disableSpellCheck: true,
           },
         ]}
