@@ -18,6 +18,7 @@ import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import { showFullValueWhenCutShort } from "Common/UI/Components/Table/FullValueTitle";
@@ -373,7 +374,11 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
                   onClick={() => {
                     props.onQuickAction?.(insight, action);
                   }}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${appearance.className}`}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${appearance.className} ${getHandDrawnButtonStateClassName(
+                    {
+                      isBusy: Boolean(props.isBusy),
+                    },
+                  )}`}
                 >
                   <Icon icon={appearance.icon} className="h-3.5 w-3.5" />
                   <span>{translator.translateText(appearance.labelKey)}</span>

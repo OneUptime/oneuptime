@@ -2,6 +2,7 @@ import AIConversation from "Common/Models/DatabaseModels/AIConversation";
 import ColumnLength from "Common/Types/Database/ColumnLength";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -470,7 +471,12 @@ const AskAiHistory: FunctionComponent<ComponentProps> = (
                                 onClick={() => {
                                   commitRename(conversationId);
                                 }}
-                                className="rounded-md bg-indigo-600 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                                className={`rounded-md bg-indigo-600 px-2 py-1 text-xs font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+                                  {
+                                    isLocked: !draftTitle.trim(),
+                                    hoverClassName: "hover:bg-indigo-700",
+                                  },
+                                )}`}
                               >
                                 {translator.translateText("Save")}
                               </button>
@@ -691,7 +697,12 @@ const AskAiHistory: FunctionComponent<ComponentProps> = (
             onClick={() => {
               props.onLoadMore?.();
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className={`inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+              {
+                isBusy: Boolean(props.isLoadingMore),
+                hoverClassName: "hover:bg-gray-50 hover:text-gray-900",
+              },
+            )}`}
           >
             {props.isLoadingMore
               ? translator.translateText("Loading…")
