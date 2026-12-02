@@ -123,7 +123,6 @@ export function buildOfflineCriteriaInstance(args: {
         incidentSeverityId: args.incidentSeverityId,
         autoResolveIncident: true,
         id: ObjectID.generate().toString(),
-        onCallPolicyIds: [],
       },
     ],
     alerts: [
@@ -133,7 +132,6 @@ export function buildOfflineCriteriaInstance(args: {
         alertSeverityId: args.alertSeverityId,
         autoResolveAlert: true,
         id: ObjectID.generate().toString(),
-        onCallPolicyIds: [],
       },
     ],
     changeMonitorStatus: true,
