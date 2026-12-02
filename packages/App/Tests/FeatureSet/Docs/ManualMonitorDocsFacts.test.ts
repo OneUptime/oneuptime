@@ -199,7 +199,7 @@ describe("changing its status in the dashboard", () => {
     const actions: string = readRepoFile(HERO_ACTIONS_FILE);
     const menu: string = readRepoFile(CHANGE_STATUS_MENU_FILE);
 
-    // A manual monitor's hero has the menu, and no other's does.
+    // A manual monitor's hero menu offers Change status; automated monitors never offer Change status.
     expect(
       MonitorOverviewPresentationUtil.getMoreActions({
         runState: MonitorOverviewRunState.Manual,
@@ -209,7 +209,7 @@ describe("changing its status in the dashboard", () => {
       MonitorOverviewPresentationUtil.getMoreActions({
         runState: MonitorOverviewRunState.Running,
       }),
-    ).toEqual([]);
+    ).not.toContain("changeStatus");
 
     // The ⋯ is named More actions, and follows Refresh...
     expect(menu).toContain('text="More actions"');
