@@ -1,0 +1,41 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{!--
+  The record a form submission created moved into another state, to
+  everybody following the request (Common/Server/Utils/Form/FormFollowUp,
+  tellOfStateChange): the request, its new status and the reader's own link.
+  The form's name, the request's title and the state's name are written by
+  the form's team and by the submitter, so every line that carries them is
+  printed through plainInfo or plainText - escaped - never the raw `info`.
+  The state's colour is the #rrggbb pair EmailColorUtil writes, never a
+  colour as the project typed it.
+--}}
+
+{{> EmailTitle title="Your request has a new status" }}
+
+{{> InfoBlock plainInfo=(concat "The team moved a request you follow, sent through " formName ", to " currentState ".")}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Request" plainText=requestTitle }}
+{{> DetailBoxField title="Status" plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
+{{> DetailBoxEnd this }}
+
+{{#if isClosed}}
+{{> InfoBlock info="If something is still not right, open the request and write to the team."}}
+{{/if}}
+
+{{> ButtonBlock buttonUrl=requestUrl buttonText="Open the Request"}}
+
+{{> LinkBlock linkUrl=requestUrl linkLabel="You can also copy and paste this link:"}}
+
+{{#if isSignInRequired}}
+{{> InfoBlock info="Sign in with this email address to open it."}}
+{{/if}}
+
+{{> InfoBlock info="You get this email because you follow this request. To stop, open it and choose Stop following."}}
+
+{{> VerticalSpace this}}
+
+{{> End this}}
