@@ -95,7 +95,11 @@ const CronJobMonitorCard: FunctionComponent<ComponentProps> = (
   );
 
   const scheduleInWords: string | null = props.cronJobMonitor
-    ? describeCronSchedule(props.cronJobMonitor.schedule, translator)
+    ? describeCronSchedule(
+        props.cronJobMonitor.schedule,
+        translator,
+        props.cronJobMonitor.timezone,
+      )
     : null;
 
   const nextRunAt: Date | null = props.cronJobMonitor
