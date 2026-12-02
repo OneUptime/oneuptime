@@ -41,7 +41,6 @@ import DataObservabilityReadScope, {
 } from "../Utils/DataObservability/DataObservabilityReadScope";
 import {
   DATA_OBSERVABILITY_API_ROUTES,
-  DataObservabilityAgentState,
   DataObservabilityAiAppTable,
   DataObservabilityAttentionCountResponse,
   DataObservabilityBiConnectionSummary,

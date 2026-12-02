@@ -1084,16 +1084,17 @@ for (const live of ENGINES) {
           assert.strictEqual(scoped.snapshot?.target.databaseName, null);
 
           const schemas: Set<string> = new Set(
-            (scoped.snapshot?.tables || []).map(
-              (table: DatabaseAgentTable) => {
-                return table.schema;
-              },
-            ),
+            (scoped.snapshot?.tables || []).map((table: DatabaseAgentTable) => {
+              return table.schema;
+            }),
           );
 
           assert.ok(schemas.has(DATABASE), `expected ${DATABASE}`);
           assert.ok(schemas.has(extraDb), `expected ${extraDb}`);
-          assert.ok(!schemas.has(hiddenDb), `must not see ungranted ${hiddenDb}`);
+          assert.ok(
+            !schemas.has(hiddenDb),
+            `must not see ungranted ${hiddenDb}`,
+          );
 
           for (const systemSchema of [
             "mysql",
@@ -1157,12 +1158,14 @@ for (const live of ENGINES) {
           );
         } finally {
           await live
-            .admin(`
+            .admin(
+              `
               REVOKE SHOW VIEW, REFERENCES ON *.* FROM 'do_catalog'@'%';
               DROP DATABASE IF EXISTS ${extraDb};
               DROP DATABASE IF EXISTS ${hiddenDb};
               DROP DATABASE IF EXISTS ${discoveredDb};
-            `)
+            `,
+            )
             .catch(() => {});
         }
       });

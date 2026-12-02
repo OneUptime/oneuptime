@@ -708,10 +708,7 @@ describe("Data Observability on a Database Agent: one collection, over scripted 
       ),
       ["shop.orders", "billing.invoices"],
     );
-    assert.strictEqual(
-      report.snapshot?.tables[0]?.isChangeTimeFromData,
-      true,
-    );
+    assert.strictEqual(report.snapshot?.tables[0]?.isChangeTimeFromData, true);
     assert.deepStrictEqual(
       (report.snapshot?.checkResults || []).map(
         (result: {
@@ -755,7 +752,10 @@ describe("Data Observability on a Database Agent: one collection, over scripted 
       target: { host: null, port: null },
     });
 
-    assert.match(report.error || "", /Name the database on this PostgreSQL server/);
+    assert.match(
+      report.error || "",
+      /Name the database on this PostgreSQL server/,
+    );
     assert.strictEqual(drivers.connects.length, 0);
   });
 

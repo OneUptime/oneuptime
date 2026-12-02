@@ -349,9 +349,9 @@ describe("Collect Now", () => {
     jest
       .spyOn(DataCheckService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
-    jest.spyOn(DataStoreService, "findOneBy").mockImplementation((async (
-      args: { query: { _id: ObjectID } },
-    ) => {
+    jest.spyOn(DataStoreService, "findOneBy").mockImplementation((async (args: {
+      query: { _id: ObjectID };
+    }) => {
       return args.query._id.toString() === STORE.toString()
         ? agentStore
         : directStore;

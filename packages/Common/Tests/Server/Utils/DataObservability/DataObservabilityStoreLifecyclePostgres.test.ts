@@ -1690,9 +1690,9 @@ describePostgres(
           },
           props: DATA_OBSERVABILITY_ADMIN(),
         });
-        expect((await readStoreRow(mysqlStoreId))?.tableHealthDatabaseName).toBe(
-          "orders",
-        );
+        expect(
+          (await readStoreRow(mysqlStoreId))?.tableHealthDatabaseName,
+        ).toBe("orders");
 
         await DataObservabilityStoreSettings.update({
           projectId,
@@ -1725,7 +1725,9 @@ describePostgres(
           databaseServerId: mysqlServerId.toString(),
           databaseName: null,
         });
-        expect((await readStoreRow(knownMysql))?.tableHealthDatabaseName).toBeNull();
+        expect(
+          (await readStoreRow(knownMysql))?.tableHealthDatabaseName,
+        ).toBeNull();
 
         // PostgreSQL still refuses an empty/null databaseName on connect and update.
         await expect(

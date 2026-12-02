@@ -20,7 +20,6 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import OneUptimeDate from "../../../Types/Date";
 import {
-  DataObservabilityAgentState,
   DataObservabilityCollector,
   DataObservabilityStoreConnection,
   DataObservabilityStoreRefusal,
