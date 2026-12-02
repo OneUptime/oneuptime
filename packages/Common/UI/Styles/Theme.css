@@ -2610,6 +2610,19 @@ html.dark .border-t-gray-600 {
 }
 
 /*
+ * Keyboard shortcut hint chips drawn on filled buttons (PRIMARY / DANGER):
+ * translucent white pill with pale indigo ink reads cleanly on filled
+ * buttons in both light and dark themes.
+ */
+html.dark .bg-white\/15 {
+  background-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+html.dark .text-indigo-50 {
+  color: #eef2ff !important;
+}
+
+/*
  * Korean keeps its words whole. Korean puts spaces between its words, and
  * a word broken over two lines reads as two words ("처리" and "량" for
  * 처리량, throughput), but a browser breaks Korean between any two
