@@ -1140,7 +1140,7 @@ export const ObservabilityOpenProducts: Dictionary<Product> = {
     migrationBenefits: [
       "Keep all existing Prometheus exporters and `/metrics` endpoints: add OneUptime as a remote write target, and Prometheus keeps scraping as it does now while sending a copy of every sample.",
       "Import Prometheus rule files and Grafana dashboards and alert rules—Grafana's PromQL is kept as written, and OneUptime previews what each rule and panel becomes before anything is created.",
-      "Eliminate Thanos, Cortex, Mimir, Blackbox Exporter, and Alertmanager operational sprawl in one step.",
+      "Retire the Thanos, Cortex or Mimir, Blackbox Exporter, and Alertmanager you run today: OneUptime stores long-term metrics, runs the probes, and routes the alerts.",
       "Immediately gain correlated logs, distributed traces, error tracking, profiling, and RUM beside your metrics.",
       "Replace external PagerDuty and Statuspage tools with built-in on-call rotations and unlimited status pages.",
       "Add SAML/OIDC SSO, RBAC, and team isolation natively inside the Apache 2.0 Community Edition.",
