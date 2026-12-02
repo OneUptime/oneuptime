@@ -32,12 +32,15 @@ import {
   DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH,
   DATABASE_AGENT_MAX_LINEAGE_EDGES,
   DATABASE_AGENT_MAX_TABLES,
+  DATABASE_AGENT_MIN_WORK_VERSION,
+  DATABASE_AGENT_SERVER_WIDE_WORK_VERSION,
   DATABASE_AGENT_STORES_PER_POLL,
   DATABASE_AGENT_WORK_VERSION,
   DatabaseAgentCheck,
   DatabaseAgentEngine,
   DatabaseAgentSnapshot,
   DatabaseAgentWork,
+  doesDatabaseAgentEngineSupportServerWide,
   getDatabaseAgentEngineOfSystem,
   isDatabaseAgentDatabaseName,
   readDatabaseAgentDataObservabilityPosture,
@@ -644,6 +647,53 @@ describe("The conversation is read strictly", () => {
     expect(isDatabaseAgentDatabaseName("a/b")).toBe(false);
   });
 
+  test("server-wide work (no databaseName) is accepted for MySQL and refused for PostgreSQL", () => {
+    expect(DATABASE_AGENT_MIN_WORK_VERSION).toBe(1);
+    expect(DATABASE_AGENT_SERVER_WIDE_WORK_VERSION).toBe(2);
+    expect(DATABASE_AGENT_WORK_VERSION).toBeGreaterThanOrEqual(
+      DATABASE_AGENT_SERVER_WIDE_WORK_VERSION,
+    );
+    expect(doesDatabaseAgentEngineSupportServerWide("mysql")).toBe(true);
+    expect(doesDatabaseAgentEngineSupportServerWide("postgresql")).toBe(false);
+
+    for (const omitted of [null, undefined, ""]) {
+      const mysqlWork: DatabaseAgentWork | null = readDatabaseAgentWork({
+        ...work,
+        engine: "mysql",
+        databaseName: omitted,
+      });
+
+      expect(mysqlWork?.engine).toBe("mysql");
+      expect(mysqlWork?.databaseName).toBeNull();
+
+      expect(
+        readDatabaseAgentWork({
+          ...work,
+          engine: "postgresql",
+          databaseName: omitted,
+        }),
+      ).toBeNull();
+    }
+
+    // Malformed database names are still refused on MySQL.
+    for (const badName of [
+      "../etc",
+      " shop",
+      "shop ",
+      "shop\u0000",
+      "x".repeat(65),
+      42,
+    ]) {
+      expect(
+        readDatabaseAgentWork({
+          ...work,
+          engine: "mysql",
+          databaseName: badName,
+        }),
+      ).toBeNull();
+    }
+  });
+
   test("limits are held to the agent's own, and an answer to the stores per poll", () => {
     const huge: DatabaseAgentWork | null = readDatabaseAgentWork({
       ...work,
@@ -853,5 +903,88 @@ describe("What a Database Agent reports is a probe's snapshot to the server", ()
     expect(assembled.tables[0]!.columns).toBeNull();
     expect(assembled.isComplete).toBe(false);
     expect(assembled.warnings).toHaveLength(2);
+  });
+
+  test("a server-wide MySQL snapshot keeps target.databaseName null and tables from every database", () => {
+    const now: Date = new Date("2026-11-26T12:00:00Z");
+    const assembled: ReturnType<typeof assembleDatabaseAgentTables> =
+      assembleDatabaseAgentTables({
+        engine: "mysql",
+        tables: [
+          {
+            schema: "orders",
+            name: "items",
+            kind: DataAssetKind.Table,
+            estimatedRows: 10,
+            sizeInBytes: 16384,
+            writeCount: 4,
+            secondsSinceChange: 30,
+            readCount: 2,
+            secondsSinceRead: null,
+          },
+          {
+            schema: "billing",
+            name: "invoices",
+            kind: DataAssetKind.Table,
+            estimatedRows: 3,
+            sizeInBytes: 8192,
+            writeCount: 1,
+            secondsSinceChange: 60,
+            readCount: 1,
+            secondsSinceRead: null,
+          },
+        ],
+        columns: [
+          readDatabaseAgentColumnRow({
+            table_schema: "orders",
+            table_name: "items",
+            column_name: "id",
+            data_type: "int",
+            is_nullable: "NO",
+            ordinal_position: 1,
+          })!,
+          readDatabaseAgentColumnRow({
+            table_schema: "billing",
+            table_name: "invoices",
+            column_name: "total",
+            data_type: "decimal",
+            is_nullable: "YES",
+            ordinal_position: 1,
+          })!,
+        ],
+        maxTables: 100,
+        maxColumns: 1000,
+        exclusions: [],
+      });
+    const sent: DatabaseAgentSnapshot = {
+      engine: "mysql",
+      collectedAt: "2026-11-26T11:59:00.000Z",
+      tables: assembled.tables,
+      isComplete: assembled.isComplete,
+      warnings: assembled.warnings,
+      secondsSinceStatsReset: 3600,
+      target: { databaseName: null, host: "mysql.example.com", port: 3306 },
+      checkResults: [],
+      lineage: [],
+      isViewLineageComplete: true,
+    };
+
+    const read: TableHealthSnapshot | null = readTableHealthSnapshot(
+      JSON.parse(JSON.stringify(sent)),
+      now,
+    );
+
+    expect(read).not.toBeNull();
+    expect(read!.engine).toBe("mysql");
+    expect(read!.target).toEqual({
+      databaseName: null,
+      host: "mysql.example.com",
+      port: 3306,
+    });
+    expect(
+      read!.tables.map((table: { schema: string; name: string }) => {
+        return `${table.schema}.${table.name}`;
+      }),
+    ).toEqual(["orders.items", "billing.invoices"]);
   });
 });

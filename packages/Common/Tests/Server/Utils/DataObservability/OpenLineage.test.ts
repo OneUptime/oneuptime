@@ -283,6 +283,108 @@ describe("matchDataset", () => {
       expect(matchDataset({ dataset, stores, assets })).toBe(null);
     }
   });
+
+  test("server-wide MySQL and ClickHouse stores (databaseName null) match datasets across their databases", () => {
+    const serverWideStores: Array<UsageStore> = [
+      {
+        dataStoreId: "store-mysql-prod",
+        kind: DataStoreKind.MySql,
+        databaseName: null,
+        serverAddress: "mysql-prod",
+      },
+      {
+        dataStoreId: "store-mysql-staging",
+        kind: DataStoreKind.MySql,
+        databaseName: null,
+        serverAddress: "mysql-staging",
+      },
+      {
+        dataStoreId: "store-ch",
+        kind: DataStoreKind.ClickHouse,
+        databaseName: null,
+        serverAddress: "ch-prod",
+      },
+    ];
+    const serverWideAssets: Array<UsageAsset> = [
+      {
+        dataAssetId: "asset-prod-orders",
+        dataStoreId: "store-mysql-prod",
+        schemaName: "orders",
+        name: "items",
+      },
+      {
+        dataAssetId: "asset-prod-billing",
+        dataStoreId: "store-mysql-prod",
+        schemaName: "billing",
+        name: "invoices",
+      },
+      {
+        dataAssetId: "asset-staging-billing",
+        dataStoreId: "store-mysql-staging",
+        schemaName: "billing",
+        name: "invoices",
+      },
+      {
+        dataAssetId: "asset-ch-events",
+        dataStoreId: "store-ch",
+        schemaName: "analytics",
+        name: "events",
+      },
+    ];
+
+    expect(
+      matchDataset({
+        dataset: { namespace: "mysql://mysql-prod:3306", name: "orders.items" },
+        stores: serverWideStores,
+        assets: serverWideAssets,
+      })?.dataAssetId,
+    ).toBe("asset-prod-orders");
+
+    expect(
+      matchDataset({
+        dataset: {
+          namespace: "mysql://mysql-prod:3306",
+          name: "billing.invoices",
+        },
+        stores: serverWideStores,
+        assets: serverWideAssets,
+      })?.dataAssetId,
+    ).toBe("asset-prod-billing");
+
+    expect(
+      matchDataset({
+        dataset: {
+          namespace: "mysql://mysql-staging:3306",
+          name: "billing.invoices",
+        },
+        stores: serverWideStores,
+        assets: serverWideAssets,
+      })?.dataAssetId,
+    ).toBe("asset-staging-billing");
+
+    // Unknown host when multiple server-wide MySQL stores exist matches nothing.
+    expect(
+      matchDataset({
+        dataset: {
+          namespace: "mysql://mysql-unknown:3306",
+          name: "billing.invoices",
+        },
+        stores: serverWideStores,
+        assets: serverWideAssets,
+      }),
+    ).toBe(null);
+
+    expect(
+      matchDataset({
+        dataset: {
+          namespace: "clickhouse://ch-prod:8443",
+          name: "analytics.events",
+        },
+        stores: serverWideStores,
+        assets: serverWideAssets,
+      })?.dataAssetId,
+    ).toBe("asset-ch-events");
+  });
 });
 
 describe("OpenLineageIngest helpers", () => {
