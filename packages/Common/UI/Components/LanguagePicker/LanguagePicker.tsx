@@ -31,6 +31,11 @@ export interface ComponentProps {
   value: string;
   onChange: (code: string) => void;
   className?: string | undefined;
+  /*
+   * Compact bar sizing (28px tall on desktop, 44px under touch) so the
+   * language picker matches compact sibling icon buttons in footers and bars.
+   */
+  isCompact?: boolean | undefined;
 }
 
 export const LANGUAGE_PICKER_CLASS_NAME: string =
@@ -38,6 +43,9 @@ export const LANGUAGE_PICKER_CLASS_NAME: string =
 
 export const LANGUAGE_PICKER_DROPDOWN_CLASS_NAME: string =
   "relative w-44 max-w-full overflow-visible";
+
+export const LANGUAGE_PICKER_COMPACT_DROPDOWN_CLASS_NAME: string =
+  "relative w-36 max-w-full overflow-visible";
 
 export function getLanguagePickerOptions(
   languages: Array<LanguagePickerLanguage>,
@@ -73,7 +81,12 @@ const LanguagePicker: FunctionComponent<ComponentProps> = (
       </label>
       <Dropdown
         inputId={props.inputId}
-        className={LANGUAGE_PICKER_DROPDOWN_CLASS_NAME}
+        className={
+          props.isCompact
+            ? LANGUAGE_PICKER_COMPACT_DROPDOWN_CLASS_NAME
+            : LANGUAGE_PICKER_DROPDOWN_CLASS_NAME
+        }
+        isCompact={props.isCompact}
         options={options}
         value={findDropdownOption(options, props.value)}
         isClearable={false}
