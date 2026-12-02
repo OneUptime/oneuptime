@@ -51,7 +51,9 @@ import PublicNoteApprovalNotifications, {
   PublicNoteApprovalChatAsk,
   PublicNoteApprovalMessageFacts,
 } from "./PublicNoteApprovalNotifications";
-import PublicNoteApprovalPolicy from "./PublicNoteApprovalPolicy";
+import PublicNoteApprovalPolicy, {
+  PublicNoteApprovalStepMembership,
+} from "./PublicNoteApprovalPolicy";
 import PublicNoteApprovalRequests, {
   PublicNoteApprovalRequestKey,
 } from "./PublicNoteApprovalRequests";
@@ -257,6 +259,13 @@ export interface PublicNoteApprovalStepSummary {
   isAskedAgain: boolean;
   people: Array<string>;
   teams: Array<string>;
+  /*
+   * Active (accepted) project members on this step now, and how many of them
+   * may approve this note (less its sender and earlier-step approvers). Left
+   * out when membership could not be read, so the Dashboard never guesses.
+   */
+  activeApproverCount?: number | undefined;
+  eligibleApproverCount?: number | undefined;
 }
 
 // What the Dashboard is told about who approves a kind of note.
@@ -268,6 +277,8 @@ export interface PublicNoteApprovalPolicySummary {
     name?: string | undefined;
     people: Array<string>;
     teams: Array<string>;
+    // Active (accepted) project members on this step now; left out if unreadable.
+    activeApproverCount?: number | undefined;
   }>;
 }
 
@@ -1512,6 +1523,16 @@ export default class PublicNoteApprovalEngine {
     const teamNames: Record<string, string> = await this.getTeamNames(
       Array.from(teamIds),
     );
+    const hasWaitingNotes: boolean = notes.some((note: NoteFields): boolean => {
+      return PublicNoteApproval.isWaiting(PublicNoteApproval.getState(note));
+    });
+    const stepMembership: PublicNoteApprovalStepMembership | null =
+      hasWaitingNotes && steps.length > 0
+        ? await this.readStepMembership({
+            projectId: data.projectId,
+            steps,
+          })
+        : null;
 
     return notes.map(
       (note: NoteFields, index: number): PublicNoteApprovalNoteSummary => {
@@ -1562,6 +1583,26 @@ export default class PublicNoteApprovalEngine {
             PublicNoteApproval.getPosition(round, steps);
 
           if (position.step) {
+            const activeCounts: {
+              activeApproverCount?: number;
+              eligibleApproverCount?: number;
+            } = stepMembership
+              ? {
+                  activeApproverCount: PublicNoteApproval.getActiveApproverIds({
+                    step: position.step,
+                    acceptedUserIds: stepMembership.acceptedUserIds,
+                    teamMembers: stepMembership.teamMembers,
+                  }).length,
+                  eligibleApproverCount:
+                    PublicNoteApproval.getEligibleApproverIds({
+                      step: position.step,
+                      acceptedUserIds: stepMembership.acceptedUserIds,
+                      teamMembers: stepMembership.teamMembers,
+                      round,
+                    }).length,
+                }
+              : {};
+
             summary.step = {
               number: position.number,
               count: position.count,
@@ -1578,6 +1619,7 @@ export default class PublicNoteApprovalEngine {
                   return teamNames[id] || "";
                 })
                 .filter(Boolean),
+              ...activeCounts,
             };
           }
 
@@ -1646,6 +1688,13 @@ export default class PublicNoteApprovalEngine {
         return step.teamIds;
       }),
     );
+    const stepMembership: PublicNoteApprovalStepMembership | null =
+      steps.length > 0
+        ? await this.readStepMembership({
+            projectId: data.projectId,
+            steps,
+          })
+        : null;
 
     return {
       isRequired: policy.isRequired,
@@ -1664,9 +1713,37 @@ export default class PublicNoteApprovalEngine {
               return teamNames[id] || "";
             })
             .filter(Boolean),
+          ...(stepMembership
+            ? {
+                activeApproverCount: PublicNoteApproval.getActiveApproverIds({
+                  step,
+                  acceptedUserIds: stepMembership.acceptedUserIds,
+                  teamMembers: stepMembership.teamMembers,
+                }).length,
+              }
+            : {}),
         };
       }),
     };
+  }
+
+  /*
+   * Best-effort membership read for step readiness counts: a failure leaves
+   * counts omitted so the Dashboard never warns on a guess or breaks a feed.
+   */
+  private static async readStepMembership(data: {
+    projectId: ObjectID;
+    steps: ReadonlyArray<PublicNoteApprovalStepRule>;
+  }): Promise<PublicNoteApprovalStepMembership | null> {
+    try {
+      return await PublicNoteApprovalPolicy.getStepMembership(data);
+    } catch (error) {
+      logger.debug(
+        "Public note approval: could not read active approver membership for steps.",
+      );
+      logger.debug(error);
+      return null;
+    }
   }
 
   // ---------- after a decision ----------
