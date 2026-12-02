@@ -628,3 +628,94 @@ describe("In dark mode", () => {
     });
   });
 });
+
+describe("Templates, public reach details & edit mode (#11955)", () => {
+  test("inserts selected note template markdown into the draft", async () => {
+    await render(
+      <AddNoteModal
+        visible={true}
+        onClose={noop}
+        onSubmit={noop}
+        isSubmitting={false}
+        templates={[
+          {
+            _id: "tpl-1",
+            templateName: "Investigating",
+            note: "We are investigating elevated error rates.",
+          },
+        ]}
+      />,
+    );
+
+    await fireEvent.press(screen.getByTestId("note-template-tpl-1"));
+    expect(screen.getByTestId("add-note-input").props.value).toBe(
+      "We are investigating elevated error rates.",
+    );
+  });
+
+  test("shows status page and subscriber counts and hides notify switch while reach loads", async () => {
+    const { rerender } = await render(
+      <AddNoteModal
+        visible={true}
+        onClose={noop}
+        onSubmit={noop}
+        onSubmitPublic={noop}
+        allowPublic
+        initialVisibility="public"
+        isSubmitting={false}
+        isLoadingReach={true}
+      />,
+    );
+
+    expect(screen.queryByTestId("public-note-notify-switch")).toBeNull();
+
+    await rerender(
+      <AddNoteModal
+        visible={true}
+        onClose={noop}
+        onSubmit={noop}
+        onSubmitPublic={noop}
+        allowPublic
+        initialVisibility="public"
+        isSubmitting={false}
+        isLoadingReach={false}
+        publicNoteReach={{
+          nothingSentReason: null,
+          statusPageCount: 2,
+          subscriberCount: 45,
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "Visible on 2 status pages · 45 subscribers will be notified.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId("public-note-notify-switch")).toBeTruthy();
+  });
+
+  test("prefills existing text in Edit Note mode", async () => {
+    const onSubmit: jest.Mock = jest.fn();
+    await render(
+      <AddNoteModal
+        visible={true}
+        onClose={noop}
+        onSubmit={onSubmit}
+        isSubmitting={false}
+        editingNote={{ id: "n-1", text: "Original note" }}
+      />,
+    );
+
+    expect(screen.getByRole("header", { name: "Edit Note" })).toBeTruthy();
+    expect(screen.getByTestId("add-note-input").props.value).toBe(
+      "Original note",
+    );
+    await fireEvent.changeText(
+      screen.getByTestId("add-note-input"),
+      "Updated note",
+    );
+    await fireEvent.press(screen.getByText("Save Changes"));
+    expect(onSubmit).toHaveBeenCalledWith("Updated note");
+  });
+});

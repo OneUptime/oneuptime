@@ -632,3 +632,66 @@ describe("In dark mode", () => {
     });
   });
 });
+
+describe("Pending sync, System author, and Edit/Delete own notes (#11955)", () => {
+  test("labels automated notes as System and renders optimistic pending offline notes", async () => {
+    await render(
+      <NotesSection
+        notes={[
+          makeNote({
+            _id: "n-sys",
+            createdByUser: null,
+            note: "Auto-escalated",
+          }),
+        ]}
+        pendingNotes={[
+          {
+            id: "offline-1",
+            note: "Restarted pods from subway",
+            createdAt: "2026-08-30T10:15:00.000Z",
+          },
+        ]}
+        setNoteModalVisible={noop}
+      />,
+    );
+
+    expect(screen.getByText("System")).toBeTruthy();
+    expect(screen.getByText("Pending sync")).toBeTruthy();
+    expect(screen.getByText("Restarted pods from subway")).toBeTruthy();
+  });
+
+  test("shows Edit and Delete buttons only on notes authored by currentUserId", async () => {
+    const onEdit: jest.Mock = jest.fn();
+    const onDelete: jest.Mock = jest.fn();
+    await render(
+      <NotesSection
+        notes={[
+          makeNote({
+            _id: "mine",
+            note: "My note",
+            createdByUser: { _id: "user-me", name: "Alex" },
+          }),
+          makeNote({
+            _id: "theirs",
+            note: "Their note",
+            createdByUser: { _id: "user-other", name: "Priya" },
+          }),
+        ]}
+        currentUserId="user-me"
+        onEditNote={onEdit}
+        onDeleteNote={onDelete}
+        setNoteModalVisible={noop}
+      />,
+    );
+
+    expect(screen.getByTestId("notes-edit-mine")).toBeTruthy();
+    expect(screen.getByTestId("notes-delete-mine")).toBeTruthy();
+    expect(screen.queryByTestId("notes-edit-theirs")).toBeNull();
+    expect(screen.queryByTestId("notes-delete-theirs")).toBeNull();
+
+    await fireEvent.press(screen.getByTestId("notes-edit-mine"));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId("notes-delete-mine"));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+});
