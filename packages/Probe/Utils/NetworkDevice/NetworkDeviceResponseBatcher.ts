@@ -217,6 +217,7 @@ export default class NetworkDeviceResponseBatcher {
 
   private static batchUnsupportedUntilMs: number = 0;
   private static batchUnsupportedBaseUrl: string | null = null;
+  private static droppedCount: number = 0;
 
   public static configure(options: NetworkDeviceResponseBatcherOptions): void {
     if (options.batchSize !== undefined) {
@@ -288,10 +289,15 @@ export default class NetworkDeviceResponseBatcher {
     };
     this.batchUnsupportedUntilMs = 0;
     this.batchUnsupportedBaseUrl = null;
+    this.droppedCount = 0;
   }
 
   public static getPendingCount(): number {
     return this.queue.length;
+  }
+
+  public static getDroppedCount(): number {
+    return this.droppedCount;
   }
 
   public static isBatchFallbackActive(): boolean {
@@ -337,8 +343,13 @@ export default class NetworkDeviceResponseBatcher {
     count: number,
     reason: "queue_full" | "delivery_failed",
   ): void {
+    if (count <= 0) {
+      return;
+    }
+
+    this.droppedCount += count;
+
     if (
-      count <= 0 ||
       typeof Telemetry.isMetricsEnabled !== "function" ||
       !Telemetry.isMetricsEnabled() ||
       typeof AppMetrics.getProbeNetworkDeviceIngestDroppedCounter !== "function"

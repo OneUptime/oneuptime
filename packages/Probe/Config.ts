@@ -40,6 +40,7 @@ import {
 import ProbeInterfaceAddressesUtil, {
   ProbeHostAddressesSetting,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import { isInvertedMonitorBatching } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 if (!process.env["PROBE_INGEST_URL"] && !process.env["ONEUPTIME_URL"]) {
   logger.error(ProbeStartupMessages.noServerAddress);
@@ -95,6 +96,33 @@ export const PROBE_MONITOR_FETCH_LIMIT: number =
     defaultValue: 50,
     min: 1,
   });
+
+export { isInvertedMonitorBatching };
+
+/*
+ * Actionable startup warning when classic-monitor batching is inverted
+ * (#11924): many concurrent workers each claiming a handful of monitors
+ * amplify HTTP /monitor/list calls and Postgres claim queries for the same
+ * total concurrency. Returns null when the configuration is balanced.
+ */
+export function getInvertedMonitorBatchingWarning(data: {
+  monitoringWorkers: number;
+  monitorFetchLimit: number;
+}): string | null {
+  if (!isInvertedMonitorBatching(data)) {
+    return null;
+  }
+
+  const totalConcurrency: number =
+    data.monitoringWorkers * data.monitorFetchLimit;
+  const recommendedFetchLimit: number = Math.max(50, data.monitorFetchLimit);
+  const recommendedWorkers: number = Math.max(
+    1,
+    Math.min(10, Math.ceil(totalConcurrency / recommendedFetchLimit)),
+  );
+
+  return `Inverted monitor batching detected: PROBE_MONITORING_WORKERS=${data.monitoringWorkers} (> 10) with PROBE_MONITOR_FETCH_LIMIT=${data.monitorFetchLimit} (< 10). Many workers claiming tiny batches amplify HTTP /monitor/list requests and Postgres monitor claim queries/lock contention without adding throughput. Increase PROBE_MONITOR_FETCH_LIMIT (for example ${recommendedFetchLimit}) and reduce PROBE_MONITORING_WORKERS (for example ${recommendedWorkers}) to keep the same ~${totalConcurrency}-check concurrency with far fewer server round trips.`;
+}
 
 /*
  * Client-side batching for periodic monitor results reported to

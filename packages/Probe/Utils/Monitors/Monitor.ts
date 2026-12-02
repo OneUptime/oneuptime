@@ -5,6 +5,7 @@ import {
 } from "../../Config";
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeCapabilityCheck from "../ProbeCapabilityCheck";
 import ProbeResponseBatcher from "./ProbeResponseBatcher";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
@@ -63,7 +64,6 @@ import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import ScreenSizeType from "Common/Types/ScreenSizeType";
 import API from "Common/Utils/API";
 import MonitorRequestBody from "Common/Utils/Monitor/MonitorRequestBody";
-import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger from "Common/Server/Utils/Logger";
 import LogSecretValues from "Common/Server/Utils/LogSecretValues";
@@ -823,8 +823,8 @@ export default class MonitorUtil {
 
       result.monitorDestination = monitorStep.data.monitorDestination;
 
-      if (LocalCache.getString("PROBE", "PING_MONITORING") === "PORT") {
-        // probe is online but ping monitoring is blocked by the cloud provider. Fallback to port monitoring.
+      if (ProbeCapabilityCheck.isIcmpFallbackActive()) {
+        // ICMP is currently degraded or blocked; temporarily fall back to TCP port 80 monitoring until ProbeCapabilityCheck recovers.
 
         const response: PortMonitorResponse | null = await PortMonitor.ping(
           monitorStep.data?.monitorDestination,
