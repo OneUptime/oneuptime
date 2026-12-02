@@ -713,7 +713,7 @@ describe("the cloud marketplaces, for machines", () => {
       md.split("\n").filter((line: string): boolean => {
         return line.startsWith("### ");
       }),
-    ).toEqual(["### Asia Pacific"]);
+    ).toEqual(["### Asia Pacific", "### Europe, Middle East and Africa"]);
   });
 
   test("pricing markdown names OneUptime Cloud's public listings under the plans", () => {
