@@ -1,5 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
-import MonitorCheckSlots from "../../../Utils/Monitors/MonitorCheckSlots";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorCheckSlots, {
+  MonitorCheckLane,
+  SplitMonitorCheckSlots,
+} from "../../../Utils/Monitors/MonitorCheckSlots";
 
 /*
  * The slots that bound how many monitor checks a probe runs at once
@@ -239,5 +243,124 @@ describe("MonitorCheckSlots", () => {
     await expect(waiting).resolves.toBe(0);
     expect(slots.getInUse()).toBe(0);
     expect(slots.getWaiting()).toBe(0);
+  });
+
+  describe("bounded waiter queue backpressure (#12027)", () => {
+    test("tryReserve rejects with null once maxWaiters is reached and tracks rejected count", async () => {
+      const slots: MonitorCheckSlots = new MonitorCheckSlots(2, {
+        maxWaiters: 2,
+      });
+
+      expect(slots.getMaxWaiters()).toBe(2);
+      expect(slots.isWaiterQueueFull()).toBe(false);
+      expect(slots.hasReserveCapacity(1)).toBe(true);
+
+      // Fill the 2 running slots.
+      await expect(slots.tryReserve(1, 1)).resolves.toBe(1);
+      await expect(slots.tryReserve(1, 1)).resolves.toBe(1);
+      expect(slots.getFree()).toBe(0);
+      expect(slots.hasReserveCapacity(1)).toBe(true);
+
+      // Fill the 2 bounded waiter slots.
+      const w1: Promise<number> | null = slots.tryReserve(1, 1);
+      const w2: Promise<number> | null = slots.tryReserve(1, 1);
+      expect(w1).not.toBeNull();
+      expect(w2).not.toBeNull();
+      expect(slots.getWaiting()).toBe(2);
+      expect(slots.isWaiterQueueFull()).toBe(true);
+      expect(slots.hasReserveCapacity(1)).toBe(false);
+
+      // Additional reservations are rejected without growing waiters.
+      expect(slots.tryReserve(1, 1)).toBeNull();
+      expect(slots.getWaiting()).toBe(2);
+      expect(slots.getRejectedCount()).toBe(1);
+
+      // reserve() delegates to tryReserve() and resolves 0 on rejection.
+      await expect(slots.reserve(1, 1)).resolves.toBe(0);
+      expect(slots.getWaiting()).toBe(2);
+      expect(slots.getRejectedCount()).toBe(2);
+
+      // Releasing one slot wakes the first waiter and frees waiter capacity.
+      slots.release(1);
+      await expect(w1!).resolves.toBe(1);
+      expect(slots.getWaiting()).toBe(1);
+      expect(slots.isWaiterQueueFull()).toBe(false);
+      expect(slots.hasReserveCapacity(1)).toBe(true);
+
+      const w3: Promise<number> | null = slots.tryReserve(1, 1);
+      expect(w3).not.toBeNull();
+      expect(slots.getWaiting()).toBe(2);
+
+      // reset() resolves remaining waiters with 0 and clears rejectedWaiters.
+      slots.reset();
+      await expect(w2!).resolves.toBe(0);
+      await expect(w3!).resolves.toBe(0);
+      expect(slots.getRejectedCount()).toBe(0);
+      expect(slots.getWaiting()).toBe(0);
+    });
+
+    test("maxWaiters: 0 still allows immediate reservations while slots are free and rejects once full", async () => {
+      const slots: MonitorCheckSlots = new MonitorCheckSlots(2, {
+        maxWaiters: 0,
+      });
+
+      expect(slots.hasReserveCapacity(1)).toBe(true);
+      await expect(slots.tryReserve(1, 1)).resolves.toBe(1);
+      expect(slots.hasReserveCapacity(1)).toBe(true);
+      await expect(slots.tryReserve(1, 1)).resolves.toBe(1);
+
+      // Now all running slots are full and no waiters are allowed.
+      expect(slots.hasReserveCapacity(1)).toBe(false);
+      expect(slots.tryReserve(1, 1)).toBeNull();
+      expect(slots.getRejectedCount()).toBe(1);
+
+      // Releasing one slot restores capacity immediately.
+      slots.release(1);
+      expect(slots.hasReserveCapacity(1)).toBe(true);
+      await expect(slots.tryReserve(1, 1)).resolves.toBe(1);
+    });
+
+    test("SplitMonitorCheckSlots bounds the synthetic waiter queue without affecting the lightweight lane", async () => {
+      const split: SplitMonitorCheckSlots = new SplitMonitorCheckSlots({
+        lightweightCapacity: 10,
+        syntheticCapacity: 2,
+        syntheticMaxWaiters: 3,
+      });
+
+      expect(split.lightweight.getMaxWaiters()).toBeNull();
+      expect(split.synthetic.getMaxWaiters()).toBe(3);
+      expect(split.getLaneSlots(MonitorCheckLane.Synthetic)).toBe(
+        split.synthetic,
+      );
+      expect(
+        SplitMonitorCheckSlots.laneForMonitorType(MonitorType.SyntheticMonitor),
+      ).toBe(MonitorCheckLane.Synthetic);
+      expect(split.isSyntheticSaturated()).toBe(false);
+
+      // 2 running + 3 waiting fills synthetic lane.
+      await expect(split.synthetic.tryReserve(1, 1)).resolves.toBe(1);
+      await expect(split.synthetic.tryReserve(1, 1)).resolves.toBe(1);
+      const waiters: Array<Promise<number>> = [
+        split.synthetic.tryReserve(1, 1)!,
+        split.synthetic.tryReserve(1, 1)!,
+        split.synthetic.tryReserve(1, 1)!,
+      ];
+      expect(split.getSyntheticWaiterCount()).toBe(3);
+      expect(split.isSyntheticSaturated()).toBe(true);
+
+      // Next synthetic check is rejected.
+      expect(split.synthetic.tryReserve(1, 1)).toBeNull();
+      expect(split.getSyntheticRejectedCount()).toBe(1);
+
+      // Lightweight lane stays completely unaffected.
+      expect(split.lightweight.hasReserveCapacity(10)).toBe(true);
+      await expect(split.lightweight.reserve(10, 10)).resolves.toBe(10);
+
+      split.reset();
+      await Promise.all(waiters);
+      expect(split.getSyntheticWaiterCount()).toBe(0);
+      expect(split.getSyntheticRejectedCount()).toBe(0);
+      expect(split.isSyntheticSaturated()).toBe(false);
+    });
   });
 });

@@ -201,6 +201,31 @@ export const PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: number =
     min: 1,
   });
 
+/*
+ * Bounded synthetic monitor waiter queue cap (#12027). Prevents a probe from
+ * claiming unlimited synthetic monitors onto an unbounded waiter array and
+ * OOMing when Playwright executions fall behind.
+ */
+export const PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE"],
+    defaultValue: Math.max(4, PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY * 4),
+    min: 1,
+  });
+
+/*
+ * Maximum concurrent traceroute child processes forked on failed network
+ * monitor checks (#12027). Prevents egress outages from spawning hundreds of
+ * 20-second traceroute processes simultaneously.
+ */
+export const PROBE_MAX_CONCURRENT_TRACEROUTES: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_MAX_CONCURRENT_TRACEROUTES"],
+    defaultValue: 8,
+    min: 1,
+    max: 64,
+  });
+
 export const PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES"],
