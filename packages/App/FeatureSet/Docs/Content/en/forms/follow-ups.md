@@ -29,7 +29,7 @@ A record a submission created shows a **Follow-Ups** card: the form it came thro
 - **On a form anybody can open**, whoever holds a person's link. Treat it as you would a password.
 - **On a form that asks its visitors to sign in**, only a signed-in visitor whose address follows the request: a link alone is not enough. They also get **My requests**, every request of the form they follow.
 
-A request is held to the form's own protections: the form must be accepting submissions, on a plan that includes forms, and opened from inside its IP allowlist. While the form is not accepting submissions, or its project is below that plan, nobody following is emailed when its state changes.
+A request is held to the form's own protections: the form must be accepting submissions, on a plan that includes forms, and opened from inside its IP allowlist. While the project is below that plan, nobody following is emailed when its state changes.
 
 ## Next steps
 

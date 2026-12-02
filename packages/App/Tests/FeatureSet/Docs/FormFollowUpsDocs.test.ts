@@ -220,9 +220,23 @@ describe("Following Up on a Submission", () => {
     expect(FormsCopy.followUpsOn).toContain("whenever its state changes");
   });
 
-  it("says nobody is emailed of a change while the form could not open the request", () => {
+  it("says nobody is emailed of a change while the project is below the plan, as the server reads it", () => {
     expect(sectionOf("Who can open a request")).toContain(
-      "While the form is not accepting submissions, or its project is below that plan, nobody following is emailed when its state changes.",
+      "While the project is below that plan, nobody following is emailed when its state changes.",
+    );
+
+    const source: string = fs.readFileSync(
+      path.join(PACKAGES_DIR, "Common/Server/Utils/Form/FormFollowUp.ts"),
+      "utf8",
+    );
+    const tell: string = source.slice(
+      source.indexOf("public static async tellOfStateChange("),
+    );
+
+    expect(tell).toContain("FormService.isProjectOnPlan(data.projectId)");
+    // A form that takes no new requests still tells how the ones it took end.
+    expect(tell.slice(0, tell.indexOf("let emailed"))).not.toContain(
+      "isEnabled",
     );
   });
 

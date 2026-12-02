@@ -29,7 +29,7 @@ Un registro creado por un envío muestra una tarjeta **Seguimientos**: el formul
 - **En un formulario que cualquiera puede abrir**, quien tenga el enlace de una persona. Trátalo como una contraseña.
 - **En un formulario que pide a sus visitantes iniciar sesión**, solo una persona con la sesión iniciada cuya dirección siga la solicitud: un enlace por sí solo no basta. También tiene **Mis solicitudes**, todas las solicitudes del formulario que sigue.
 
-Una solicitud está sujeta a las protecciones del propio formulario: el formulario debe aceptar envíos, estar en un plan que incluya formularios y abrirse desde dentro de su lista de IP permitidas. Mientras el formulario no acepte envíos, o su proyecto esté por debajo de ese plan, nadie que la siga recibe un correo cuando cambia su estado.
+Una solicitud está sujeta a las protecciones del propio formulario: el formulario debe aceptar envíos, estar en un plan que incluya formularios y abrirse desde dentro de su lista de IP permitidas. Mientras el proyecto esté por debajo de ese plan, nadie que la siga recibe un correo cuando cambia su estado.
 
 ## Próximos pasos
 

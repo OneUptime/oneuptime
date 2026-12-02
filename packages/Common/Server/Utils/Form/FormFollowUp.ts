@@ -145,9 +145,10 @@ import QueryHelper from "../../Types/Database/QueryHelper";
  * record is created in is no move, and neither is a row filled in back in
  * its timeline: the timeline services ask only for a move of the record's
  * current state, as they refresh its chat announcement. Nobody is emailed
- * while the form could not open the request: follow-ups off, the form off,
- * its project below the plan that includes forms, or Forms off on this
- * server.
+ * with follow-ups off, with the form's project below the plan that
+ * includes forms, or with Forms off on this server. A form that is not
+ * accepting submissions still tells: it takes no new requests, but the
+ * people following the ones it took hear how they end.
  *
  * Emails are best-effort: one that cannot be sent is logged and the request
  * stands, so nobody is invited to send the same message again.
@@ -896,10 +897,9 @@ export default class FormFollowUp {
   /**
    * Everybody following the request a record was created by is emailed the
    * state the record moved into, each with their own link. Nobody, for a
-   * record no submission created - most of them - and nobody while the form
-   * could not open the request: follow-ups off, the form off, its project
-   * below the plan that includes forms, or Forms off on this server. How
-   * many were emailed.
+   * record no submission created - most of them - and nobody with the
+   * form's follow-ups off, its project below the plan that includes forms,
+   * or Forms off on this server. How many were emailed.
    */
   @CaptureSpan()
   public static async tellOfStateChange(
@@ -918,20 +918,24 @@ export default class FormFollowUp {
       return 0;
     }
 
+    /*
+     * Its follow-ups switch, not its Accepting Submissions one: a form that
+     * takes no new requests still has the ones it took, and the people
+     * following them hear how they end, as they hear the team's replies.
+     */
     const form: Form | null = await FormService.findOneById({
       id: submission.formId,
       select: {
         _id: true,
         projectId: true,
         name: true,
-        isEnabled: true,
         requireSignIn: true,
         enableFollowUps: true,
       },
       props: { isRoot: true },
     });
 
-    if (!form || !form.enableFollowUps || form.isEnabled !== true) {
+    if (!form || !form.enableFollowUps) {
       return 0;
     }
 

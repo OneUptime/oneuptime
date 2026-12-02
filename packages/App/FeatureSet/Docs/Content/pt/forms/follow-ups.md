@@ -29,7 +29,7 @@ Um registro criado por um envio mostra um cartão **Acompanhamento**: o formulá
 - **Num formulário que qualquer pessoa pode abrir**, quem tiver o link de uma pessoa. Trate-o como uma senha.
 - **Num formulário que pede aos visitantes que entrem**, apenas uma pessoa conectada cujo endereço acompanha a solicitação: um link sozinho não basta. Ela também tem **Minhas solicitações**, todas as solicitações do formulário que acompanha.
 
-Uma solicitação está sujeita às proteções do próprio formulário: o formulário precisa aceitar envios, estar num plano que inclua formulários e ser aberto de dentro da sua lista de IPs permitidos. Enquanto o formulário não aceitar envios, ou o projeto estiver abaixo desse plano, ninguém que a acompanha recebe e-mail quando o estado dela muda.
+Uma solicitação está sujeita às proteções do próprio formulário: o formulário precisa aceitar envios, estar num plano que inclua formulários e ser aberto de dentro da sua lista de IPs permitidos. Enquanto o projeto estiver abaixo desse plano, ninguém que a acompanha recebe e-mail quando o estado dela muda.
 
 ## Próximos passos
 

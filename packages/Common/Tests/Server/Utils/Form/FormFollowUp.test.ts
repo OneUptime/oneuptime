@@ -1926,17 +1926,34 @@ describe("when the record moves into another state", () => {
     ["off", false],
     ["of no setting", undefined],
   ])(
-    "tells nobody while the form is not accepting submissions (%s): its requests cannot be opened",
+    "still tells them while the form is not accepting submissions (%s): it takes no new requests, but the ones it took end",
     async (_name: string, isEnabled: boolean | undefined) => {
       formForMove({ isEnabled: isEnabled });
 
       const submission: Row = addSubmission();
       addFollower({ submission, email: "jane@example.com" });
 
-      expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
-      expect(sentMail).toHaveLength(0);
+      expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(1);
+      expect(sentMail[0]!["templateType"]).toBe(
+        EmailTemplateType.FormFollowUpStateChanged,
+      );
     },
   );
+
+  test("reads the form's follow-ups switch, and not its Accepting Submissions one", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    const read: Row = (
+      FormService.findOneById as unknown as Mock<AnyFunction>
+    ).mock.calls[0]![0] as Row;
+
+    expect(read["select"]["enableFollowUps"]).toBe(true);
+    expect(read["select"]).not.toHaveProperty("isEnabled");
+    expect(read["props"]).toEqual({ isRoot: true });
+  });
 
   test("tells nobody of a form that is gone", async () => {
     (

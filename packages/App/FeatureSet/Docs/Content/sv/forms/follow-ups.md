@@ -29,7 +29,7 @@ En post som en inlämning skapade visar ett kort **Uppföljning**: formuläret d
 - **På ett formulär som alla kan öppna**, den som har en persons länk. Behandla den som ett lösenord.
 - **På ett formulär som ber sina besökare logga in**, bara en inloggad besökare vars adress följer förfrågan: en länk räcker inte. De får också **Mina förfrågningar**, alla förfrågningar i formuläret som de följer.
 
-En förfrågan omfattas av formulärets eget skydd: formuläret måste ta emot inlämningar, ingå i en plan som omfattar formulär och öppnas inifrån dess lista över tillåtna IP-adresser. Så länge formuläret inte tar emot inlämningar, eller projektet ligger under den planen, får ingen som följer förfrågan ett mejl när dess status ändras.
+En förfrågan omfattas av formulärets eget skydd: formuläret måste ta emot inlämningar, ingå i en plan som omfattar formulär och öppnas inifrån dess lista över tillåtna IP-adresser. Så länge projektet ligger under den planen får ingen som följer förfrågan ett mejl när dess status ändras.
 
 ## Nästa steg
 

@@ -29,7 +29,7 @@ Ein Datensatz, den eine Einreichung erstellt hat, zeigt eine Karte **Nachverfolg
 - **Bei einem Formular, das jeder öffnen kann**, wer den Link einer Person hat. Behandeln Sie ihn wie ein Passwort.
 - **Bei einem Formular, das zur Anmeldung auffordert**, nur eine angemeldete Person, deren Adresse der Anfrage folgt: Ein Link allein genügt nicht. Sie erhält auch **Meine Anfragen**, jede Anfrage des Formulars, der sie folgt.
 
-Für eine Anfrage gelten die Schutzmaßnahmen des Formulars: Das Formular muss Einreichungen annehmen, zu einem Tarif gehören, der Formulare umfasst, und innerhalb seiner IP-Zulassungsliste geöffnet werden. Solange das Formular keine Einreichungen annimmt oder sein Projekt unter diesem Tarif liegt, erhält niemand, der folgt, eine E-Mail, wenn sich ihr Status ändert.
+Für eine Anfrage gelten die Schutzmaßnahmen des Formulars: Das Formular muss Einreichungen annehmen, zu einem Tarif gehören, der Formulare umfasst, und innerhalb seiner IP-Zulassungsliste geöffnet werden. Solange das Projekt unter diesem Tarif liegt, erhält niemand, der folgt, eine E-Mail, wenn sich ihr Status ändert.
 
 ## Nächste Schritte
 

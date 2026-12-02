@@ -29,7 +29,7 @@ En post som en innsending opprettet, viser et kort **Oppfølging**: skjemaet den
 - **På et skjema alle kan åpne**, den som har en persons lenke. Behandle den som et passord.
 - **På et skjema som ber besøkende logge på**, bare en pålogget besøkende med en adresse som følger forespørselen: en lenke alene er ikke nok. De får også **Mine forespørsler**, alle forespørslene i skjemaet de følger.
 
-En forespørsel er underlagt skjemaets egen beskyttelse: skjemaet må ta imot innsendinger, være på en plan som omfatter skjemaer, og åpnes innenfra IP-tillatelseslisten. Så lenge skjemaet ikke tar imot innsendinger, eller prosjektet er under den planen, får ingen som følger forespørselen e-post når statusen endres.
+En forespørsel er underlagt skjemaets egen beskyttelse: skjemaet må ta imot innsendinger, være på en plan som omfatter skjemaer, og åpnes innenfra IP-tillatelseslisten. Så lenge prosjektet er under den planen, får ingen som følger forespørselen e-post når statusen endres.
 
 ## Neste steg
 
