@@ -152,7 +152,9 @@ export default class MonitorOverviewFamilyUtil {
     monitorType: MonitorType,
   ): MonitorOverviewSetupKind | null {
     switch (monitorType) {
+      // A Cron Job's job pings the same URL, with /start, /success or /fail.
       case MonitorType.IncomingRequest:
+      case MonitorType.CronJob:
         return MonitorOverviewSetupKind.HeartbeatUrl;
       case MonitorType.IncomingEmail:
         return MonitorOverviewSetupKind.InboundEmail;
