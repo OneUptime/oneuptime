@@ -4,6 +4,7 @@ import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import Markdown, { MarkdownContentType } from "../Types/Markdown";
 import EmailColorUtil from "../../Utils/Email/EmailColorUtil";
+import EmailPreheaderUtil from "../../Utils/Email/EmailPreheaderUtil";
 import CallService from "./CallService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import IncidentService from "./IncidentService";
@@ -7151,6 +7152,14 @@ export class Service extends ProjectReferencesService<Model> {
       delete vars["passOnLink"];
     }
 
+    vars["preheader"] = EmailPreheaderUtil.build([
+      vars["pageAgainInfo"] || vars["personPageInfo"] || "",
+      vars["alertSeverity"],
+      vars["currentState"],
+      vars["resourcesAffected"],
+      Markdown.convertToPlainText(alert.rootCause || ""),
+    ]);
+
     const emailMessage: EmailMessage = {
       toEmail: to!,
       templateType: EmailTemplateType.AcknowledgeAlert,
@@ -7311,6 +7320,14 @@ export class Service extends ProjectReferencesService<Model> {
       );
       delete vars["passOnLink"];
     }
+
+    vars["preheader"] = EmailPreheaderUtil.build([
+      vars["pageAgainInfo"] || vars["personPageInfo"] || "",
+      vars["incidentSeverity"],
+      vars["currentState"],
+      vars["resourcesAffected"],
+      Markdown.convertToPlainText(incident.rootCause || ""),
+    ]);
 
     const emailMessage: EmailMessage = {
       toEmail: to!,
@@ -7577,6 +7594,14 @@ export class Service extends ProjectReferencesService<Model> {
       delete vars["passOnLink"];
     }
 
+    vars["preheader"] = EmailPreheaderUtil.build([
+      vars["pageAgainInfo"] || vars["personPageInfo"] || "",
+      vars["alertEpisodeSeverity"],
+      vars["currentState"],
+      vars["resourcesAffected"],
+      Markdown.convertToPlainText(alertEpisode.rootCause || ""),
+    ]);
+
     const emailMessage: EmailMessage = {
       toEmail: to!,
       templateType: EmailTemplateType.AcknowledgeAlertEpisode,
@@ -7837,6 +7862,14 @@ export class Service extends ProjectReferencesService<Model> {
       );
       delete vars["passOnLink"];
     }
+
+    vars["preheader"] = EmailPreheaderUtil.build([
+      vars["pageAgainInfo"] || vars["personPageInfo"] || "",
+      vars["incidentEpisodeSeverity"],
+      vars["currentState"],
+      vars["resourcesAffected"],
+      Markdown.convertToPlainText(incidentEpisode.rootCause || ""),
+    ]);
 
     const emailMessage: EmailMessage = {
       toEmail: to!,

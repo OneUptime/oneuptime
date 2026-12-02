@@ -2,6 +2,9 @@
 
 
 {{> Logo this}}
+{{#if incidentSeverity}}{{#if incidentSeverityColor}}
+{{> SeverityBadge badgeText=incidentSeverity badgeColor=incidentSeverityColor badgeTextColor=incidentSeverityTextColor }}
+{{/if}}{{/if}}
 {{> EmailTitle title=(concat "Incident " incidentNumber ": " incidentTitle) }}
 
 {{> InfoBlock info=(concat "A new incident has been created in the project - " projectName)}}
@@ -21,9 +24,6 @@
 {{> DetailBoxField title="Remediation Notes: " blockText=remediationNotes  }}
 {{/ifNotCond}}
 {{> DetailBoxEnd this }}
-
-
-{{> InfoBlock info="You can view this incident by clicking on the button below - "}}
 
 {{> ButtonBlock buttonUrl=incidentViewLink buttonText="View on Dashboard"}}
 

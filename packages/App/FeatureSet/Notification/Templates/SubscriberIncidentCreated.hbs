@@ -2,6 +2,10 @@
 
 {{> CustomLogo this}}
 
+{{#if incidentSeverity}}{{#if incidentSeverityColor}}
+{{> SeverityBadge badgeText=incidentSeverity badgeColor=incidentSeverityColor badgeTextColor=incidentSeverityTextColor }}
+{{/if}}{{/if}}
+
 {{> EmailTitle title=(tt "New Incident: {{title}}" title=incidentTitle) }}
 
 {{> InfoBlock info=(tHtml "A new incident has been reported that may affect the services you're subscribed to.")}}

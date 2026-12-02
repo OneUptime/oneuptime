@@ -2,6 +2,9 @@
 
 
 {{> Logo this}}
+{{#if alertSeverity}}{{#if alertSeverityColor}}
+{{> SeverityBadge badgeText=alertSeverity badgeColor=alertSeverityColor badgeTextColor=alertSeverityTextColor }}
+{{/if}}{{/if}}
 {{> EmailTitle title=(tt "Alert {{number}}: {{title}}" number=alertNumber title=alertTitle) }}
 
 {{#if pageAgainInfo}}
@@ -18,6 +21,16 @@
 {{> InfoBlock plainInfo=observerPageInfo}}
 {{/if}}
 
+{{#if observerPageInfo}}
+{{> InfoBlock info=(tHtml "Seen it? Let the people responding know. This does not acknowledge the alert.")}}
+
+{{> ButtonBlock buttonUrl=acknowledgeAlertLink buttonText=(t "I've seen it")}}
+{{else}}
+{{> WarningBanner text=(t "ACTION REQUIRED: Please acknowledge this alert by clicking on the button below.")}}
+
+{{> ButtonBlock buttonUrl=acknowledgeAlertLink buttonText=(t "Acknowledge Alert")}}
+{{/if}}
+
 {{> InfoBlock info=(tHtml "Here are the details:")}}
 
 {{> DetailBoxStart this }}
@@ -29,26 +42,15 @@
 {{> DetailBoxField title=(t "Description") blockText=alertDescription  }}
 {{> DetailBoxEnd this }}
 
-
-{{#if observerPageInfo}}
-{{> InfoBlock info=(tHtml "Seen it? Let the people responding know. This does not acknowledge the alert.")}}
-
-{{> ButtonBlock buttonUrl=acknowledgeAlertLink buttonText=(t "I've seen it")}}
-
-{{> LinkBlock linkUrl=acknowledgeAlertLink linkLabel=(t "You can also copy and paste this link:")}}
-{{else}}
-{{> InfoBlock info=(tHtml "ACTION REQUIRED: Please acknowledge this alert by clicking on the button below.")}}
-
-{{> ButtonBlock buttonUrl=acknowledgeAlertLink buttonText=(t "Acknowledge Alert")}}
-
 {{> LinkBlock linkUrl=acknowledgeAlertLink linkLabel=(t "You can also copy and paste this link:")}}
 
+{{#unless observerPageInfo}}
 {{#if passOnLink}}
 {{> InfoBlock info=(tHtml "Can't take it? Escalate it, and you will not be paged again for this alert.")}}
 
 {{> ButtonBlock buttonUrl=passOnLink buttonText=(t "Escalate") secondary=true}}
 {{/if}}
-{{/if}}
+{{/unless}}
 
 {{> InfoBlock info=(tHtml "You will be notified when the status of this alert changes.")}}
 

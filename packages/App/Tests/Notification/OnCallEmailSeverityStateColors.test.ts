@@ -309,7 +309,9 @@ describe.each(CASES)("the $name on-call email", (entry: OnCallCase) => {
         `<span class="st-ColorText" style="color: ${paleText}; [^"]*">Low</span>`,
       ),
     );
-    expect(html.match(/class="st-ColorDot"/g)).toHaveLength(2);
+    const expectedDotCount: number =
+      entry.name === "alert" || entry.name === "incident" ? 3 : 2;
+    expect(html.match(/class="st-ColorDot"/g)).toHaveLength(expectedDotCount);
     expect(html).toMatch(/color: #64748b; font-weight: 600;">Severity</);
   });
 

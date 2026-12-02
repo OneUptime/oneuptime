@@ -34,6 +34,7 @@ import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import EmailPreheaderUtil from "../../Utils/Email/EmailPreheaderUtil";
 
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import Monitor from "../../Models/DatabaseModels/Monitor";
@@ -913,6 +914,19 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
                  * words (the template's), its subject and when the event
                  * starts.
                  */
+                const scheduledAtTextInLanguage: string = writeInLanguage(
+                  language,
+                  (): string => {
+                    return OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones(
+                      {
+                        date: event.startsAt!,
+                        timezones: statuspage.subscriberTimezones || [],
+                        use12HourFormat: true,
+                      },
+                    ).join(", ");
+                  },
+                );
+
                 deliveries.push(
                   MailService.sendMail(
                     {
@@ -921,6 +935,12 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
                         EmailTemplateType.SubscriberScheduledMaintenanceEventCreated,
                       vars: {
                         ...emailVars,
+                        preheader: EmailPreheaderUtil.build([
+                          event.title,
+                          scheduledAtTextInLanguage,
+                          eventDescriptionPlainText,
+                          statusPageName,
+                        ]),
                         scheduledAt: writeInLanguage(language, (): string => {
                           return OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones(
                             {

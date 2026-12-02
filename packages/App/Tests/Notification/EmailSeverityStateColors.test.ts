@@ -838,7 +838,9 @@ describe.each([
       expect(html).toContain("background-color: #ef4444;");
       expect(html).toContain(`background-color: ${PALE};`);
       expect(html).toContain(`color: ${PALE_TEXT};`);
-      expect(html.match(/class="st-ColorDot"/g)).toHaveLength(2);
+      const expectedDotCount: number =
+        template === "MonitorOwnerStatusChanged.hbs" ? 3 : 2;
+      expect(html.match(/class="st-ColorDot"/g)).toHaveLength(expectedDotCount);
     });
   },
 );
