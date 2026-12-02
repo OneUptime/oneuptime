@@ -64,11 +64,10 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
 
   return (
     /*
-     * w-64 below sm: the panel hangs off the bell, which sits a couple of
-     * button widths in from the right edge, so a fixed 20rem runs past the
-     * left edge of a phone screen.
+     * w-64 below sm: kept comfortably inside a phone screen, and placed on
+     * the shared tooltip layer by NotificationBell's LayeredPopover.
      */
-    <div className="absolute right-0 z-10 mt-2 w-64 rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-96 overflow-y-auto sm:w-80">
+    <div className="w-64 max-w-[calc(100vw-1rem)] rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-96 overflow-y-auto sm:w-80">
       <div className="py-2">
         <div className="px-4 py-2 border-b border-gray-100">
           <span className="text-sm font-semibold text-gray-900">

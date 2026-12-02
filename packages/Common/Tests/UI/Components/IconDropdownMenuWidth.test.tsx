@@ -3,11 +3,13 @@ import { afterEach, describe, expect, test } from "@jest/globals";
 import { cleanup, render, screen } from "@testing-library/react";
 import React from "react";
 import IconProp from "../../../Types/Icon/IconProp";
+import HeaderIconDropdownButton from "../../../UI/Components/Header/HeaderIconDropdownButton";
 import IconDropdownItem from "../../../UI/Components/Header/IconDropdown/IconDropdownItem";
 import IconDropdownMenu, {
   ICON_DROPDOWN_MENU_WIDTH_CLASS_NAME,
 } from "../../../UI/Components/Header/IconDropdown/IconDropdownMenu";
 import IconDropdownRow from "../../../UI/Components/Header/IconDropdown/IconDropdownRow";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 
 /*
  * The header's icon menus - Help and the profile menu, in the Dashboard and
@@ -73,12 +75,34 @@ describe("the header's icon menu width", () => {
     ).toEqual([]);
   });
 
-  test("still hangs from the button's end, over the page", () => {
-    const classes: Array<string> = renderMenu().className.split(" ");
+  test("opens on the shared tooltip layer from the button's end, without in-place absolute positioning", () => {
+    render(
+      <HeaderIconDropdownButton
+        icon={IconProp.Help}
+        name="Help"
+        showDropdown={true}
+      >
+        <IconDropdownMenu>
+          <IconDropdownRow dataTestId="learn">
+            <IconDropdownItem
+              title="Comment fonctionne OneUptime"
+              icon={IconProp.Map}
+              onClick={() => {}}
+            />
+          </IconDropdownRow>
+        </IconDropdownMenu>
+      </HeaderIconDropdownButton>,
+    );
 
-    for (const token of ["absolute", "right-0", "z-10", "mt-2"]) {
-      expect(classes).toContain(token);
-    }
+    const menu: HTMLElement = screen.getByRole("menu");
+    const layer: HTMLElement | null = menu.closest<HTMLElement>(
+      `.${LAYERED_POPOVER_CLASS_NAME}`,
+    );
+
+    expect(layer).not.toBeNull();
+    expect(layer?.parentElement).toBe(document.body);
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-end");
+    expect(menu).not.toHaveClass("absolute", "right-0", "mt-2");
   });
 
   test("an entry is cut, not pushed out of the menu, only where the screen is narrower than it", () => {

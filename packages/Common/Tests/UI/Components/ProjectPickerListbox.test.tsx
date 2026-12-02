@@ -528,21 +528,17 @@ describe("the list from the keyboard", () => {
     );
   });
 
-  test("Tab moves the focus on and puts the list away behind it, after the focus has moved", async () => {
+  test("Tab hands focus back to the picker button and puts the list away so the browser moves on from it", () => {
     render(picker());
     openWithEnter();
     expect(listbox()).toBeInTheDocument();
 
-    press("Tab");
-    // Not before the browser moves the focus: the box is still there.
-    expect(screen.queryByRole("listbox")).toBeInTheDocument();
-    expect(searchBox()).toBeInTheDocument();
-
-    await act(async () => {
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, 0);
-      });
+    const notPrevented: boolean = fireEvent.keyDown(searchBox(), {
+      key: "Tab",
     });
+
+    expect(notPrevented).toBe(true);
+    expect(pickerButton()).toHaveFocus();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(calls).toEqual([]);

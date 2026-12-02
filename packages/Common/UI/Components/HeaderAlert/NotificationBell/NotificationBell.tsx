@@ -1,7 +1,7 @@
-import React, { ReactElement, useRef } from "react";
+import React, { ReactElement, useRef, useState } from "react";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
-import useComponentOutsideClick from "../../../Types/UseComponentOutsideClick";
+import LayeredPopover from "../../Tooltip/LayeredPopover";
 import {
   NotificationBellBadge,
   NotificationItem,
@@ -35,8 +35,7 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const { ref, isComponentVisible, setIsComponentVisible } =
-    useComponentOutsideClick(false);
+  const [isComponentVisible, setIsComponentVisible] = useState<boolean>(false);
   const bellButtonRef: React.RefObject<HTMLButtonElement> =
     useRef<HTMLButtonElement>(null);
 
@@ -53,26 +52,8 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
     ? BADGE_COLOR_CLASS_NAMES[badge.alertType]
     : BADGE_COLOR_CLASS_NAMES[HeaderAlertType.INFO];
 
-  /*
-   * Escape closes the panel from anywhere in it and hands focus back to the
-   * bell, so a keyboard that opened it is never left inside a closed panel.
-   */
-  const handleKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void = (
-    event: React.KeyboardEvent<HTMLDivElement>,
-  ): void => {
-    if (event.key === "Escape" && isComponentVisible) {
-      event.stopPropagation();
-      setIsComponentVisible(false);
-      bellButtonRef.current?.focus();
-    }
-  };
-
   return (
-    <div
-      className="relative ml-4 flex-shrink-0"
-      ref={ref}
-      onKeyDown={handleKeyDown}
-    >
+    <div className="relative ml-4 flex-shrink-0">
       <button
         ref={bellButtonRef}
         type="button"
@@ -98,14 +79,23 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
       )}
 
       {isComponentVisible && (
-        <NotificationBellDropdown
-          items={props.items}
-          notice={props.notice}
-          onItemClick={(item: NotificationItem) => {
+        <LayeredPopover
+          anchorRef={bellButtonRef}
+          align="end"
+          gap={8}
+          onClose={() => {
             setIsComponentVisible(false);
-            props.onItemClick(item);
           }}
-        />
+        >
+          <NotificationBellDropdown
+            items={props.items}
+            notice={props.notice}
+            onItemClick={(item: NotificationItem) => {
+              setIsComponentVisible(false);
+              props.onItemClick(item);
+            }}
+          />
+        </LayeredPopover>
       )}
     </div>
   );

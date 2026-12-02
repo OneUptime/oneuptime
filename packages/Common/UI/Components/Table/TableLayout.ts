@@ -203,6 +203,18 @@ export const TABLE_ROW_CLASS_NAME: string =
 export const TABLE_SELECTED_ROW_CLASS_NAME: string =
   "bg-indigo-50 transition-colors duration-150";
 
+/*
+ * The row the keyboard is on (j/k navigation): a quiet tint and an inset
+ * indigo ring, replacing bg-white so the dark theme's !important bg-white rule
+ * never masks it. A row that is both bulk-selected and keyboard-active keeps
+ * its opaque indigo wash and adds only the ring.
+ */
+export const TABLE_ACTIVE_ROW_CLASS_NAME: string =
+  "bg-gray-50 ring-1 ring-inset ring-indigo-300 transition-colors duration-150";
+
+export const TABLE_ACTIVE_SELECTED_ROW_CLASS_NAME: string =
+  "ring-1 ring-inset ring-indigo-300";
+
 // A row that opens its record when it is clicked.
 export const TABLE_CLICKABLE_ROW_CLASS_NAME: string = "cursor-pointer";
 
@@ -718,6 +730,9 @@ export const TABLE_MOBILE_ROW_CLASS_NAME: string =
  */
 export const TABLE_MOBILE_SELECTED_ROW_CLASS_NAME: string =
   "bg-indigo-50 px-5 py-4 transition-colors duration-150";
+
+export const TABLE_MOBILE_ACTIVE_ROW_CLASS_NAME: string =
+  "bg-gray-50 px-5 py-4 ring-1 ring-inset ring-indigo-300 transition-colors duration-150";
 
 /*
  * The cards' list: ruled off one from the next, and the box its cards read
