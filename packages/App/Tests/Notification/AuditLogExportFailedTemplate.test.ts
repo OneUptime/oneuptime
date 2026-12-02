@@ -197,14 +197,18 @@ describe("AuditLogExportFailed.hbs", () => {
         isLosing: true,
         isLost: true,
       });
+      const bodyStart: number = html.indexOf("<body");
+      expect(bodyStart).toBeGreaterThanOrEqual(0);
+      const body: string = html.slice(bodyStart);
       const text: string = visibleText(html);
 
       expect(text).toContain(
         isInstanceExport ? BEING_LOST.instanceSubject : BEING_LOST.subject,
       );
       expect(text).toContain("Entries being lost");
-      expect(html).toContain("st-Badge--critical");
-      expect(html).not.toContain("st-Badge--warning");
+      // Check the rendered body rather than the <style> block, which defines dark-mode rules for every badge variant.
+      expect(body).toContain("st-Badge--critical");
+      expect(body).not.toContain("st-Badge--warning");
       expect(text).toContain(
         "Entries lost since: about Oct 20, 2026, 11:55 AM UTC",
       );
