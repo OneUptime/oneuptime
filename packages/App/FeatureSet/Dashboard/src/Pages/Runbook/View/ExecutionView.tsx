@@ -77,15 +77,13 @@ import {
 } from "../../../Components/Runbook/Triggers/RunbookExecutionTrigger";
 import RunbookRunInputs from "../../../Components/Runbook/Triggers/RunbookRunInputs";
 import RunbookRunElapsed from "../../../Components/Runbook/RunbookRunElapsed";
+import {
+  formatRunbookDuration,
+  getDurationBetweenMs,
+  getExecutionPollIntervalMs,
+} from "../../../Components/Runbook/RunbookDuration";
+import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
-
-/*
- * How often the page polls the server for the latest execution state while
- * the run is still in progress. Quiet enough to not hammer the API, frequent
- * enough that the timeline feels live.
- */
-const POLL_INTERVAL_MS: number = 30_000;
 
 interface StatusVisual {
   label: string;
@@ -342,8 +340,11 @@ const ExecutionView: FunctionComponent<
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
   const [stepUsers, setStepUsers] = useState<Map<string, User>>(new Map());
-  const pollRef: React.MutableRefObject<NodeJS.Timeout | null> =
-    useRef<NodeJS.Timeout | null>(null);
+  const pollRef: React.MutableRefObject<ReturnType<typeof setInterval> | null> =
+    useRef<ReturnType<typeof setInterval> | null>(null);
+  const isRefreshingRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+  const wasHiddenRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
 
   const loadStepUsers: (
     steps: RunbookStepExecutionState[],
@@ -402,6 +403,7 @@ const ExecutionView: FunctionComponent<
 
   const load: () => Promise<RunbookExecution | null> =
     async (): Promise<RunbookExecution | null> => {
+      isRefreshingRef.current = true;
       setIsRefreshing(true);
       try {
         const exec: RunbookExecution | null =
@@ -446,9 +448,15 @@ const ExecutionView: FunctionComponent<
         setError(API.getFriendlyMessage(err));
         return null;
       } finally {
+        isRefreshingRef.current = false;
         setIsRefreshing(false);
       }
     };
+
+  const loadRef: React.MutableRefObject<
+    () => Promise<RunbookExecution | null>
+  > = useRef(load);
+  loadRef.current = load;
 
   useAsyncEffect(async () => {
     await load();
@@ -456,27 +464,106 @@ const ExecutionView: FunctionComponent<
   }, []);
 
   /*
-   * Auto-refresh every POLL_INTERVAL_MS while the execution is still moving
-   * so the user can leave the page open and watch progress without manually
-   * reloading.
+   * Adaptive, visibility-aware polling while the execution is still active:
+   * 2s while Running or Scheduled, 15s while WaitingForManualStep, paused
+   * while the tab is hidden, with an immediate refresh on returning to focus.
    */
+  const activePollIntervalMs: number | null = execution
+    ? getExecutionPollIntervalMs(execution.status as RunbookExecutionStatus)
+    : null;
+
   useEffect(() => {
-    if (!execution) {
+    if (!execution || activePollIntervalMs === null) {
       return;
     }
-    if (isTerminal(execution.status as RunbookExecutionStatus)) {
-      return;
-    }
-    pollRef.current = setInterval(() => {
-      void load();
-    }, POLL_INTERVAL_MS);
-    return () => {
+
+    const stopPoll: () => void = (): void => {
       if (pollRef.current) {
         clearInterval(pollRef.current);
         pollRef.current = null;
       }
     };
-  }, [execution?.status]);
+
+    const startPoll: () => void = (): void => {
+      stopPoll();
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      pollRef.current = setInterval(() => {
+        if (
+          (typeof document === "undefined" ||
+            document.visibilityState !== "hidden") &&
+          !isRefreshingRef.current
+        ) {
+          void loadRef.current();
+        }
+      }, activePollIntervalMs);
+    };
+
+    const refreshOnReturnFromHidden: () => void = (): void => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      if (wasHiddenRef.current) {
+        wasHiddenRef.current = false;
+        if (!isRefreshingRef.current) {
+          void loadRef.current();
+        }
+      }
+      startPoll();
+    };
+
+    const handleVisibilityChange: () => void = (): void => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        wasHiddenRef.current = true;
+        stopPoll();
+        return;
+      }
+      refreshOnReturnFromHidden();
+    };
+
+    const handleWindowFocus: () => void = (): void => {
+      refreshOnReturnFromHidden();
+    };
+
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      wasHiddenRef.current = true;
+    } else {
+      startPoll();
+    }
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleWindowFocus);
+    }
+
+    return () => {
+      stopPoll();
+      if (typeof document !== "undefined") {
+        document.removeEventListener(
+          "visibilitychange",
+          handleVisibilityChange,
+        );
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleWindowFocus);
+      }
+    };
+  }, [Boolean(execution), activePollIntervalMs]);
 
   // What failed, as the button the person pressed names it (#7680).
   const failedAs: (actionTitle: string) => string = (
@@ -648,7 +735,18 @@ const ExecutionView: FunctionComponent<
   const canRerun: boolean =
     isTerminal(execStatus) && Boolean(execution.runbookId);
 
-  const pollSeconds: number = Math.round(POLL_INTERVAL_MS / 1000);
+  const pollIntervalMs: number | null = getExecutionPollIntervalMs(execStatus);
+  const pollSeconds: number = pollIntervalMs
+    ? Math.round(pollIntervalMs / 1000)
+    : 0;
+  const totalDurationMs: number | null =
+    execution.completedAt && execution.startedAt
+      ? getDurationBetweenMs(execution.startedAt, execution.completedAt)
+      : null;
+  const totalDurationText: string | null =
+    totalDurationMs !== null
+      ? formatRunbookDuration(translator, totalDurationMs)
+      : null;
 
   /*
    * The step the run waits on, and why: the card names it - the step a
@@ -675,7 +773,10 @@ const ExecutionView: FunctionComponent<
       : execStatus === RunbookExecutionStatus.WaitingForManualStep
         ? "Waiting on a manual step. Tick it off below to continue."
         : execStatus === RunbookExecutionStatus.Running
-          ? `Steps are running. This page refreshes every ${pollSeconds}${NO_BREAK_SPACE}seconds — or hit Refresh now.`
+          ? translator.translateTemplate(
+              "Steps are running. This page refreshes every {{seconds}} seconds — or hit Refresh now.",
+              { seconds: pollSeconds },
+            )
           : execStatus === RunbookExecutionStatus.Completed
             ? "All steps completed successfully."
             : execStatus === RunbookExecutionStatus.Failed
@@ -804,9 +905,30 @@ const ExecutionView: FunctionComponent<
                  * "Running..." was not even true.
                  */}
                 {execution.completedAt ? (
-                  OneUptimeDate.getDateAsLocalFormattedString(
-                    execution.completedAt,
-                  )
+                  <div>
+                    <div>
+                      {OneUptimeDate.getDateAsLocalFormattedString(
+                        execution.completedAt,
+                      )}
+                    </div>
+                    {totalDurationText && (
+                      <div
+                        className="mt-1.5"
+                        data-testid="runbook-execution-total-duration"
+                      >
+                        <Pill
+                          text={translator.translateTemplate(
+                            "Duration: {{duration}}",
+                            { duration: totalDurationText },
+                          )}
+                          isUserContent={true}
+                          tone={PillTone.Neutral}
+                          icon={IconProp.Clock}
+                          isDotHidden={true}
+                        />
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <RunbookRunElapsed
                     startedAt={execution.startedAt}
@@ -865,7 +987,10 @@ const ExecutionView: FunctionComponent<
           ) : null}
 
           {!isTerminal(execStatus) && (
-            <div className="text-xs text-gray-500 mb-4 flex items-center gap-2">
+            <div
+              className="text-xs text-gray-500 mb-4 flex items-center gap-2"
+              data-testid="runbook-execution-live-status"
+            >
               <span
                 className={`inline-block w-1.5 h-1.5 rounded-full ${
                   isRefreshing ? "bg-blue-500 animate-pulse" : "bg-gray-300"
@@ -951,6 +1076,14 @@ const ExecutionView: FunctionComponent<
                      */
                     const waitingStepButtonTitle: string =
                       getWaitingStepButtonTitle(wait || RunbookStepWait.Manual);
+                    const stepDurationMs: number | null = getDurationBetweenMs(
+                      stepExec.startedAt,
+                      stepExec.completedAt,
+                    );
+                    const stepDurationText: string | null =
+                      stepDurationMs !== null
+                        ? formatRunbookDuration(translator, stepDurationMs)
+                        : null;
                     return (
                       <li
                         key={stepExec.step.id}
@@ -1014,6 +1147,16 @@ const ExecutionView: FunctionComponent<
                                   icon={STEP_TYPE_ICON[stepExec.step.type]}
                                 />
                                 <StatusBadge visual={stepVisual} />
+                                {stepDurationText && (
+                                  <Pill
+                                    text={stepDurationText}
+                                    isUserContent={true}
+                                    tone={PillTone.Neutral}
+                                    icon={IconProp.Clock}
+                                    isDotHidden={true}
+                                    dataTestId={`runbook-execution-step-${idx}-duration`}
+                                  />
+                                )}
                               </div>
                               <h3 className="text-sm font-semibold text-gray-900">
                                 {stepExec.step.title}
@@ -1260,21 +1403,52 @@ const ExecutionView: FunctionComponent<
                                 </span>
                               </summary>
                               {stepExec.step.type === RunbookStepType.AI ? (
-                                <div className="mt-2 text-sm rounded-md border border-violet-100 bg-violet-50/50 px-4 py-3 overflow-auto max-h-96 prose prose-sm max-w-none">
-                                  {/*
-                                   * The model wrote this from incident text and
-                                   * earlier step output — untrusted input. safeMode
-                                   * defuses injected links and zero-click images.
-                                   */}
-                                  <MarkdownViewer
-                                    text={stepExec.output}
-                                    safeMode={true}
-                                  />
+                                <div className="mt-2 rounded-md border border-violet-100 bg-violet-50/50 overflow-hidden">
+                                  <div className="flex items-center justify-between gap-2 border-b border-violet-100 px-3 py-1.5">
+                                    <span className="text-xs font-medium text-violet-700">
+                                      {translator.translateText("AI response")}
+                                    </span>
+                                    <CopyTextButton
+                                      textToBeCopied={stepExec.output}
+                                      size="xs"
+                                      variant="soft"
+                                      label="Copy"
+                                      title="Copy AI response"
+                                      dataTestId={`runbook-execution-step-${idx}-copy-output`}
+                                    />
+                                  </div>
+                                  <div className="text-sm px-4 py-3 overflow-auto max-h-96 prose prose-sm max-w-none">
+                                    {/*
+                                     * The model wrote this from incident text and
+                                     * earlier step output — untrusted input. safeMode
+                                     * defuses injected links and zero-click images.
+                                     */}
+                                    <MarkdownViewer
+                                      text={stepExec.output}
+                                      safeMode={true}
+                                    />
+                                  </div>
                                 </div>
                               ) : (
-                                <pre className="mt-2 text-xs bg-gray-900 text-gray-100 rounded-md px-3 py-2 overflow-auto whitespace-pre-wrap max-h-72 font-mono">
-                                  {stepExec.output}
-                                </pre>
+                                <div className="mt-2 rounded-md bg-gray-900 overflow-hidden">
+                                  <div className="flex items-center justify-between gap-2 border-b border-gray-800 bg-gray-900 px-3 py-1.5">
+                                    <span className="text-xs font-medium text-gray-200">
+                                      {translator.translateText("Output")}
+                                    </span>
+                                    <CopyTextButton
+                                      textToBeCopied={stepExec.output}
+                                      size="xs"
+                                      variant="ghost"
+                                      className="border-gray-700 text-gray-200 hover:bg-gray-800 hover:text-white"
+                                      label="Copy"
+                                      title="Copy output"
+                                      dataTestId={`runbook-execution-step-${idx}-copy-output`}
+                                    />
+                                  </div>
+                                  <pre className="text-xs text-gray-100 px-3 py-2 overflow-auto whitespace-pre-wrap max-h-72 font-mono">
+                                    {stepExec.output}
+                                  </pre>
+                                </div>
                               )}
                             </details>
                           )}
