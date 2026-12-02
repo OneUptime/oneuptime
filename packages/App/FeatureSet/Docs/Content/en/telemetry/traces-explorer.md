@@ -101,7 +101,7 @@ For more, switch the list from **Spans** to **Analytics**. Pick a time series, a
 
 ## Follow, save and share
 
-- Click **Paused** above the list to turn on live updates. The button then reads **Live**, and the list checks for new spans every 10 seconds. Click it again to pause.
+- Click **Live** above the list to turn on live updates. The list checks for new spans every 10 seconds, pauses automatically (reading **Paused**) while you inspect a span or scroll down, and turns off when you click the button again.
 - **Saved Views** keeps a search, its filters and the time range under a name, for everyone in the project. Saved views work as they do in the [Logs Explorer](/docs/telemetry/logs-explorer#save-a-view).
 - The **Logs** and **Metrics** buttons open those explorers for the same time window, with as much of your filtering as they can use. Point at a button to see anything it cannot carry over.
 

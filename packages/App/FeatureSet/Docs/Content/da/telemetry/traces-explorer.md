@@ -101,7 +101,7 @@ For mere skal du skifte listen fra **Spans** til **Analyser**. Vælg en tidsseri
 
 ## Følg, gem og del
 
-- Klik på **Sat på pause** over listen for at slå live-opdateringer til. Knappen viser derefter **Live**, og listen kigger efter nye spans hvert 10. sekund. Klik igen for at sætte på pause.
+- Klik på **Live** over listen for at slå live-opdateringer til. Listen kigger efter nye spans hvert 10. sekund, sættes automatisk på pause (og viser **Sat på pause**), mens du undersøger en span eller ruller ned, og slås fra, når du klikker på knappen igen.
 - **Gemte visninger** gemmer en søgning, dens filtre og tidsintervallet under et navn til alle i projektet. Gemte visninger fungerer som i [Protokoludforsker](/docs/telemetry/logs-explorer#gem-en-visning).
 - Knapperne **Protokoller** og **Metrikker** åbner de udforskere for det samme tidsvindue, med så meget af din filtrering, som de kan bruge. Peg på en knap for at se, hvad den ikke kan tage med.
 
