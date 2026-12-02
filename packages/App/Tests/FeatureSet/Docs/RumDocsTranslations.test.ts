@@ -68,6 +68,7 @@ import {
   RUM_TROUBLESHOOTING,
   RumDocsPageEntry,
   SESSION_REPLAY,
+  SESSION_REPLAY_ICON_STEP_NAMES,
   SESSION_REPLAY_TROUBLESHOOTING,
   SESSION_SIGNAL_OPTIONS,
   SESSION_SORT_OPTIONS,
@@ -610,13 +611,15 @@ describe("the lists this test keeps", () => {
     for (const page of PAGE_NAMES) {
       for (const name of listed(KEPT_AS_WRITTEN, page)) {
         /*
-         * The Web Vitals card's rating chips and the web vital
-         * recommendations are drawn with no lookup, so they stay English
+         * The Web Vitals card's rating chips, the web vital recommendations,
+         * and Session Replay's icon-only step buttons ("Older" / "Newer") are
+         * not drawn from those Dashboard locale keys, so they stay English
          * whatever another screen translates (RumDocsPages says why).
          */
         const drawnInEnglish: boolean =
           WEB_VITAL_RATING_LABELS.includes(name) ||
-          WEB_VITAL_RECOMMENDATION_NAMES.includes(name);
+          WEB_VITAL_RECOMMENDATION_NAMES.includes(name) ||
+          SESSION_REPLAY_ICON_STEP_NAMES.includes(name);
 
         expect({
           page,
