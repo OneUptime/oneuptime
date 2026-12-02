@@ -9,7 +9,6 @@ import ResourceHeartbeat, {
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";
 import OneUptimeDate from "../../Types/Date";
-import LIMIT_MAX from "../../Types/Database/LimitMax";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import SessionReplayGateCacheStore from "../Utils/SessionReplay/SessionReplayGateCacheStore";
 import logger, { LogAttributes } from "../Utils/Logger";
@@ -809,34 +808,21 @@ export class Service extends ProjectReferencesService<Model> {
       silenceInMinutes: RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,
     });
 
-    const connectedApps: Array<Model> = await this.findBy({
-      query: {
-        otelCollectorStatus: "connected",
-        lastSeenAt: QueryHelper.lessThan(silenceCutoff),
-      },
-      select: {
-        _id: true,
-      },
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
-
-    for (const rumApplication of connectedApps) {
-      if (rumApplication._id) {
-        await this.updateOneById({
-          id: new ObjectID(rumApplication._id.toString()),
-          data: {
-            otelCollectorStatus: "disconnected",
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-      }
-    }
+    /*
+     * Single conditional bulk UPDATE: removes the 1,000-row LIMIT_MAX ceiling
+     * and N-query loop, and prevents a heartbeat arriving mid-sweep from being
+     * overwritten to disconnected (#12047). Deliberately skips bumping updatedAt
+     * because SessionReplayGateCache derives configEpoch from updatedAt — a
+     * passive silence transition must not force live recorders to re-fetch config.
+     */
+    await this.getRepository().manager.query(
+      `UPDATE "RumApplication"
+        SET "otelCollectorStatus" = 'disconnected'
+        WHERE "otelCollectorStatus" = 'connected'
+          AND "lastSeenAt" < $1
+          AND "deletedAt" IS NULL`,
+      [silenceCutoff],
+    );
   }
 }
 

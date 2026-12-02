@@ -5,23 +5,26 @@ import CloudResourceService, {
 import DockerHostService from "../../../Server/Services/DockerHostService";
 import DockerSwarmClusterService from "../../../Server/Services/DockerSwarmClusterService";
 import HostService from "../../../Server/Services/HostService";
+import IoTFleetService from "../../../Server/Services/IoTFleetService";
 import KubernetesClusterService from "../../../Server/Services/KubernetesClusterService";
 import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
 import PodmanHostService from "../../../Server/Services/PodmanHostService";
 import ProxmoxClusterService from "../../../Server/Services/ProxmoxClusterService";
+import RumApplicationService from "../../../Server/Services/RumApplicationService";
 import ServerlessFunctionService from "../../../Server/Services/ServerlessFunctionService";
 import StorageArrayService from "../../../Server/Services/StorageArrayService";
 import VMwareVCenterService from "../../../Server/Services/VMwareVCenterService";
 import XcpNgPoolService from "../../../Server/Services/XcpNgPoolService";
 import ReceivingCoverage from "../../../Server/Utils/Telemetry/ReceivingCoverage";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
+import { RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES } from "../../../Types/Rum/RumApplicationStatus";
 import { SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES } from "../../../Types/Serverless/ServerlessFunctionStatus";
 import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
- * Regression suite for issue #12030: all 13 collector disconnect sweepers
- * must use a single atomic conditional bulk UPDATE instead of an unpaginated
- * `findBy({ limit: LIMIT_MAX })` + sequential `updateOneById` loop.
+ * Regression suite for issues #12030 and #12047: all 15 collector disconnect
+ * sweepers must use a single atomic conditional bulk UPDATE instead of an
+ * unpaginated `findBy({ limit: LIMIT_MAX })` + sequential `updateOneById` loop.
  *
  * This guarantees:
  *   1. No 1,000-row ceiling (no LIMIT clause in the SQL UPDATE).
@@ -39,6 +42,7 @@ interface CollectorSweeperCase {
   expectedSilenceMinutes: number;
   expectedParams: Array<unknown>;
   extraWhereFragment?: string | undefined;
+  skipUpdatedAt?: boolean | undefined;
   service: {
     getRepository: () => unknown;
     findBy: (...args: Array<unknown>) => Promise<unknown>;
@@ -185,15 +189,37 @@ const COLLECTOR_SWEEPERS: Array<CollectorSweeperCase> = [
       return DockerSwarmClusterService.markDisconnectedClusters();
     },
   },
+  {
+    name: "IoTFleetService.markDisconnectedFleets",
+    tableName: "IoTFleet",
+    expectedSilenceMinutes: 15,
+    expectedParams: [CUTOFF],
+    service: IoTFleetService as unknown as CollectorSweeperCase["service"],
+    run: (): Promise<void> => {
+      return IoTFleetService.markDisconnectedFleets();
+    },
+  },
+  {
+    name: "RumApplicationService.markDisconnectedApplications",
+    tableName: "RumApplication",
+    expectedSilenceMinutes: RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,
+    expectedParams: [CUTOFF],
+    skipUpdatedAt: true,
+    service:
+      RumApplicationService as unknown as CollectorSweeperCase["service"],
+    run: (): Promise<void> => {
+      return RumApplicationService.markDisconnectedApplications();
+    },
+  },
 ];
 
 afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("Collector disconnect sweepers execute single unbounded bulk UPDATEs (#12030)", () => {
-  test("covers all 13 collector disconnect sweepers", () => {
-    expect(COLLECTOR_SWEEPERS).toHaveLength(13);
+describe("Collector disconnect sweepers execute single unbounded bulk UPDATEs (#12030, #12047)", () => {
+  test("covers all 15 collector disconnect sweepers", () => {
+    expect(COLLECTOR_SWEEPERS).toHaveLength(15);
   });
 
   test.each(
@@ -242,7 +268,11 @@ describe("Collector disconnect sweepers execute single unbounded bulk UPDATEs (#
 
       expect(sql).toContain(`UPDATE "${sweeper.tableName}"`);
       expect(sql).toContain(`SET "otelCollectorStatus" = 'disconnected'`);
-      expect(sql).toContain(`"updatedAt" = CURRENT_TIMESTAMP`);
+      if (sweeper.skipUpdatedAt) {
+        expect(sql).not.toContain(`"updatedAt"`);
+      } else {
+        expect(sql).toContain(`"updatedAt" = CURRENT_TIMESTAMP`);
+      }
       expect(sql).toContain(`"otelCollectorStatus" = 'connected'`);
       expect(sql).toContain(`"deletedAt" IS NULL`);
       expect(sql).not.toMatch(/\bLIMIT\b/i);
