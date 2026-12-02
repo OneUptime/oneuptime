@@ -64,6 +64,7 @@ import usePublicNoteApproval, {
 import {
   PublicNoteApprovalCopy,
   getApproverNames,
+  hasNoActiveApprovers,
 } from "./PublicNoteApproval/PublicNoteApprovalUtil";
 import {
   getCreateNotifyDescriptions,
@@ -298,23 +299,36 @@ function EventNoteComposer<TNote extends BaseModel>(
   const firstStepApprovers: Array<string> = getApproverNames(
     approval.policy?.steps[0],
   );
+  const firstStepHasNoActiveApprovers: boolean = hasNoActiveApprovers(
+    approval.policy?.steps[0],
+  );
   const submitLabel: string = isApprovalRequired
     ? PublicNoteApprovalCopy.composerSubmit
     : copy.submitLabel;
   const approvalNotice: ReactElement | undefined = isApprovalRequired ? (
-    <p data-testid="note-composer-approval-notice">
-      {tx(PublicNoteApprovalCopy.composerNotice)}
-      {firstStepApprovers.length > 0
-        ? ` ${translator.translateTemplate(
-            PublicNoteApprovalCopy.composerNoticeApprovers,
-            {
-              approvers: composedValue((sentence: Translator): string => {
-                return formatList(firstStepApprovers, sentence);
-              }),
-            },
-          )}`
-        : ""}
-    </p>
+    <div data-testid="note-composer-approval-notice">
+      <p>
+        {tx(PublicNoteApprovalCopy.composerNotice)}
+        {firstStepApprovers.length > 0
+          ? ` ${translator.translateTemplate(
+              PublicNoteApprovalCopy.composerNoticeApprovers,
+              {
+                approvers: composedValue((sentence: Translator): string => {
+                  return formatList(firstStepApprovers, sentence);
+                }),
+              },
+            )}`
+          : ""}
+      </p>
+      {firstStepHasNoActiveApprovers && (
+        <p
+          className="mt-1 font-medium"
+          data-testid="note-composer-no-active-approvers"
+        >
+          {tx(PublicNoteApprovalCopy.composerNoActiveApprovers)}
+        </p>
+      )}
+    </div>
   ) : undefined;
 
   const heldPermissions: HeldPermissions =
