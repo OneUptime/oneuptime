@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "有誤或已過時",
     "feedbackReasonNotFound": "不是我要找的",
     "feedbackTellUs": "謝謝。告訴我們需要修正什麼，我們會改進這個頁面。",
-    "feedbackTellUsOnGithub": "在 GitHub 上告訴我們"
+    "feedbackTellUsOnGithub": "在 GitHub 上告訴我們",
+    "breadcrumbAria": "導覽路徑",
+    "clearSearch": "清除搜尋",
+    "closeSearch": "關閉搜尋"
   },
   "navSections": {
     "Get Started": "快速入門",

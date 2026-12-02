@@ -121,42 +121,20 @@
       ]
     },
     "/docs/en/introduction/getting-started": {
-      "mobile": [
-        "color-contrast",
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "color-contrast",
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/docs/en/terraform/quick-start": {
-      "mobile": [
-        "color-contrast",
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "color-contrast",
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/docs/fa/introduction/getting-started": {
-      "mobile": [
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/docs/zh-CN/introduction/getting-started": {
-      "mobile": [
-        "color-contrast",
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "color-contrast",
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/reference/en/introduction": {
       "mobile": [],

@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "Fel eller inaktuell",
     "feedbackReasonNotFound": "Inte det jag letade efter",
     "feedbackTellUs": "Tack. Berätta vad vi ska rätta, så förbättrar vi sidan.",
-    "feedbackTellUsOnGithub": "Berätta på GitHub"
+    "feedbackTellUsOnGithub": "Berätta på GitHub",
+    "breadcrumbAria": "Länkstig",
+    "clearSearch": "Rensa sökning",
+    "closeSearch": "Stäng sökning"
   },
   "navSections": {
     "Get Started": "Kom igång",

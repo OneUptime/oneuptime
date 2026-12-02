@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "Onjuist of verouderd",
     "feedbackReasonNotFound": "Niet wat ik zocht",
     "feedbackTellUs": "Bedankt. Laat ons weten wat er beter moet, dan verbeteren we de pagina.",
-    "feedbackTellUsOnGithub": "Laat het ons weten op GitHub"
+    "feedbackTellUsOnGithub": "Laat het ons weten op GitHub",
+    "breadcrumbAria": "Kruimelpad",
+    "clearSearch": "Zoekopdracht wissen",
+    "closeSearch": "Zoeken sluiten"
   },
   "navSections": {
     "Get Started": "Aan de slag",

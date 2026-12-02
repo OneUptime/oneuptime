@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "有误或已过时",
     "feedbackReasonNotFound": "不是我要找的",
     "feedbackTellUs": "谢谢。告诉我们需要修正什么，我们会改进此页面。",
-    "feedbackTellUsOnGithub": "在 GitHub 上告诉我们"
+    "feedbackTellUsOnGithub": "在 GitHub 上告诉我们",
+    "breadcrumbAria": "面包屑导航",
+    "clearSearch": "清除搜索",
+    "closeSearch": "关闭搜索"
   },
   "navSections": {
     "Get Started": "快速入门",

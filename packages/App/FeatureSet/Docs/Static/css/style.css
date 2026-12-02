@@ -3601,9 +3601,9 @@ video {
 
   --docs-text: #0f172a;
   --docs-text-body: #384456;
-  --docs-text-muted: #55637a;
-  --docs-text-subtle: #64748b;
-  --docs-text-faint: #94a3b8;
+  --docs-text-muted: #475569;
+  --docs-text-subtle: #55637a;
+  --docs-text-faint: #64748b;
 
   --docs-accent: #4f46e5;
   --docs-accent-hover: #4338ca;
@@ -3615,7 +3615,7 @@ video {
   --docs-code-bar-bg: rgba(255, 255, 255, 0.04);
   --docs-code-border: rgba(15, 23, 42, 0.12);
   --docs-code-text: #e2e8f0;
-  --docs-code-fg-muted: rgba(226, 232, 240, 0.55);
+  --docs-code-fg-muted: rgba(226, 232, 240, 0.74);
   --docs-code-inline-bg: #f1f5f9;
   --docs-code-inline-text: #334155;
   --docs-code-inline-border: #e2e8f0;
@@ -3624,15 +3624,15 @@ video {
   --docs-shadow-md: 0 4px 16px -4px rgba(15, 23, 42, 0.1);
   --docs-shadow-lg: 0 24px 48px -12px rgba(15, 23, 42, 0.22);
 
-  --docs-note: #2563eb;
+  --docs-note: #1d4ed8;
   --docs-note-bg: #eff6ff;
-  --docs-tip: #059669;
+  --docs-tip: #047857;
   --docs-tip-bg: #ecfdf5;
-  --docs-warn: #d97706;
+  --docs-warn: #b45309;
   --docs-warn-bg: #fffbeb;
-  --docs-danger: #dc2626;
+  --docs-danger: #b91c1c;
   --docs-danger-bg: #fef2f2;
-  --docs-important: #7c3aed;
+  --docs-important: #6d28d9;
   --docs-important-bg: #f5f3ff;
 
   --docs-header-h: 3.5rem;
@@ -3653,9 +3653,9 @@ html.dark {
 
   --docs-text: #f1f5f9;
   --docs-text-body: #c3cbd9;
-  --docs-text-muted: #9aa5b8;
-  --docs-text-subtle: #8b93a6;
-  --docs-text-faint: #6b7488;
+  --docs-text-muted: #a3afc4;
+  --docs-text-subtle: #94a3b8;
+  --docs-text-faint: #8d99ae;
 
   --docs-accent: #a5b4fc;
   --docs-accent-hover: #c7d2fe;
@@ -3824,9 +3824,10 @@ html.dark .docs-logo--light {
 .docs-kbd {
   border: 1px solid var(--docs-border-strong);
   background-color: var(--docs-bg-raised);
-  color: var(--docs-text-faint);
+  color: var(--docs-text-subtle);
   border-radius: 0.3rem;
   font-family: inherit;
+  font-size: 0.6875rem;
   line-height: 1;
   direction: ltr;
   unicode-bidi: isolate;
@@ -4130,6 +4131,22 @@ html.dark .docs-theme-toggle .docs-icon-light {
 }
 .docs-search__input::placeholder {
   color: var(--docs-text-faint);
+}
+.docs-search__clear {
+  color: var(--docs-text-subtle);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    background-color 0.12s ease;
+}
+.docs-search__clear[hidden] {
+  display: none;
+}
+.docs-search__clear:hover {
+  color: var(--docs-text);
+  background-color: var(--docs-bg-hover);
 }
 .docs-search__results {
   max-height: min(24rem, 55vh);

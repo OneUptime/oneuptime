@@ -7,7 +7,7 @@
 var isOtherLanguage = typeof contentLang !== 'undefined' && contentLang && contentLang !== lang;
 %>
 <article class="docs-article">
-    <nav aria-label="Breadcrumb" class="mb-5">
+    <nav aria-label="<%= t('ui.breadcrumbAria') %>" class="mb-5">
         <ol class="docs-breadcrumb flex flex-wrap items-center gap-x-1.5 gap-y-1">
             <li>
                 <a href="/docs/<%= lang %>/introduction/getting-started"><%- t('ui.docs') %></a>
@@ -17,13 +17,19 @@ var isOtherLanguage = typeof contentLang !== 'undefined' && contentLang && conte
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                 </svg>
             </li>
-            <li><span><%- category.title %></span></li>
+            <li>
+                <% if (category && category.links && category.links.length > 0 && category.links[0].url) { %>
+                <a href="<%= category.links[0].url %>"><%- category.title %></a>
+                <% } else { %>
+                <span><%- category.title %></span>
+                <% } %>
+            </li>
             <li aria-hidden="true" class="flex items-center">
                 <svg class="docs-breadcrumb__sep docs-rtl-mirror" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                 </svg>
             </li>
-            <li><span class="docs-breadcrumb__current"><%- link.title %></span></li>
+            <li aria-current="page"><span class="docs-breadcrumb__current"><%- link.title %></span></li>
         </ol>
     </nav>
 

@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "틀렸거나 오래됨",
     "feedbackReasonNotFound": "찾던 내용이 아님",
     "feedbackTellUs": "감사합니다. 고칠 점을 알려 주시면 페이지를 개선하겠습니다.",
-    "feedbackTellUsOnGithub": "GitHub에서 알리기"
+    "feedbackTellUsOnGithub": "GitHub에서 알리기",
+    "breadcrumbAria": "탐색 경로",
+    "clearSearch": "검색 지우기",
+    "closeSearch": "검색 닫기"
   },
   "navSections": {
     "Get Started": "시작하기",

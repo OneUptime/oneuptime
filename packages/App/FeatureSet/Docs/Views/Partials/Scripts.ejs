@@ -106,6 +106,21 @@
         var overlay = document.querySelector('[data-mobile-menu-overlay]');
         var drawer = document.querySelector('[data-mobile-menu-drawer]');
 
+        function isDrawerOpen() {
+            return Boolean(drawer) && !drawer.classList.contains('hidden');
+        }
+
+        function focusableIn(container) {
+            if (!container) {
+                return [];
+            }
+            return Array.prototype.slice.call(
+                container.querySelectorAll('a[href], button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+            ).filter(function (el) {
+                return !el.hasAttribute('hidden') && el.offsetParent !== null;
+            });
+        }
+
         function closeDrawer() {
             if (!drawer || drawer.classList.contains('hidden')) {
                 return;
@@ -142,6 +157,15 @@
                 closeButton.addEventListener('click', closeDrawer);
             }
         }
+
+        /* ========================== Back to top ======================== */
+        document.querySelectorAll('[data-back-to-top]').forEach(function (link) {
+            link.addEventListener('click', function (event) {
+                event.preventDefault();
+                var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+            });
+        });
 
         /* ==================== Table of contents ======================== */
         var tocList = document.getElementById('toc-list');
@@ -530,10 +554,19 @@
         var searchModal = document.getElementById('search-modal');
         var searchInput = document.getElementById('search-input');
         var searchResults = document.getElementById('search-results');
+        var searchClear = document.getElementById('search-clear');
+        var searchClose = searchModal ? searchModal.querySelector('[data-search-close]') : null;
         var searchIndex = window.__docsSearchIndex || [];
         var matches = [];
         var highlightedIndex = -1;
         var lastFocused = null;
+
+        function updateSearchClearButton() {
+            if (!searchClear || !searchInput) {
+                return;
+            }
+            searchClear.hidden = searchInput.value.length === 0;
+        }
 
         function isSearchOpen() {
             return Boolean(searchModal) && searchModal.classList.contains('is-open');
@@ -777,12 +810,14 @@
             searchOverlay.classList.add('is-open');
             searchModal.classList.add('is-open');
             searchInput.value = '';
+            updateSearchClearButton();
             renderResults('');
             document.body.classList.add('overflow-hidden');
             searchInput.focus();
         }
 
-        function closeSearch() {
+        function closeSearch(options) {
+            var shouldRestoreFocus = !options || options.restoreFocus !== false;
             if (foundNothingFor) {
                 reportFoundNothing(false);
             }
@@ -790,7 +825,7 @@
             searchModal.classList.remove('is-open');
             document.body.classList.remove('overflow-hidden');
             highlightedIndex = -1;
-            if (lastFocused && lastFocused.focus) {
+            if (shouldRestoreFocus && lastFocused && lastFocused.focus) {
                 lastFocused.focus();
             }
         }
@@ -858,8 +893,32 @@
                 trigger.addEventListener('click', openSearch);
             });
             searchOverlay.addEventListener('click', closeSearch);
+            if (searchClose) {
+                searchClose.addEventListener('click', closeSearch);
+            }
+            if (searchClear) {
+                searchClear.addEventListener('click', function () {
+                    searchInput.value = '';
+                    updateSearchClearButton();
+                    searchSequence++;
+                    window.clearTimeout(searchTimer);
+                    renderResults('');
+                    searchInput.focus();
+                });
+            }
+            searchResults.addEventListener('click', function (event) {
+                var item = event.target && event.target.closest ? event.target.closest('.docs-search__item') : null;
+                if (item) {
+                    /*
+                     * Close before navigation so same-page #anchor links do not
+                     * leave the dialog open with body scroll locked.
+                     */
+                    closeSearch({ restoreFocus: false });
+                }
+            });
             searchInput.addEventListener('input', function () {
                 var rawQuery = searchInput.value;
+                updateSearchClearButton();
                 renderResults(rawQuery);
                 if (rawQuery.trim()) {
                     askServer(rawQuery);
@@ -889,6 +948,25 @@
                 return;
             }
 
+            if (isDrawerOpen() && event.key === 'Tab') {
+                var drawerStops = focusableIn(drawer);
+                if (drawerStops.length > 0) {
+                    var firstStop = drawerStops[0];
+                    var lastStop = drawerStops[drawerStops.length - 1];
+                    if (event.shiftKey && document.activeElement === firstStop) {
+                        event.preventDefault();
+                        lastStop.focus();
+                    } else if (!event.shiftKey && document.activeElement === lastStop) {
+                        event.preventDefault();
+                        firstStop.focus();
+                    } else if (!drawer.contains(document.activeElement)) {
+                        event.preventDefault();
+                        firstStop.focus();
+                    }
+                }
+                return;
+            }
+
             if (!isSearchOpen()) {
                 /* `/` is the conventional docs shortcut for jumping to search. */
                 var active = document.activeElement;
@@ -909,11 +987,24 @@
                 setHighlighted(highlightedIndex - 1);
             } else if (event.key === 'Enter' && highlightedIndex >= 0 && matches[highlightedIndex]) {
                 event.preventDefault();
-                window.location.href = matches[highlightedIndex].url;
+                var targetUrl = matches[highlightedIndex].url;
+                closeSearch({ restoreFocus: false });
+                window.location.href = targetUrl;
             } else if (event.key === 'Tab') {
-                /* Keep focus inside the dialog: the field is its only stop. */
-                event.preventDefault();
-                searchInput.focus();
+                var modalStops = [searchInput, searchClear, searchClose].filter(function (el) {
+                    return Boolean(el) && !el.hidden;
+                });
+                if (modalStops.length > 1) {
+                    var currentIdx = modalStops.indexOf(document.activeElement);
+                    var nextIdx = event.shiftKey
+                        ? (currentIdx <= 0 ? modalStops.length - 1 : currentIdx - 1)
+                        : (currentIdx === -1 || currentIdx >= modalStops.length - 1 ? 0 : currentIdx + 1);
+                    event.preventDefault();
+                    modalStops[nextIdx].focus();
+                } else {
+                    event.preventDefault();
+                    searchInput.focus();
+                }
             }
         });
 
