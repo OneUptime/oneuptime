@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Ouvrir le post-mortem
 
-Ouvrez l'incident, puis cliquez sur **Post-mortem** sous **Investigation** dans son menu latéral. La carte **Post-mortem** montre le **Statut** et les **Propriétaires** du post-mortem, puis les faits à partir desquels il est rédigé, relevés sur l'incident : sa **Gravité**, son début (**Démarrée**), son **Délai de prise en compte** et son **Délai de résolution**, et sa durée (**A duré**). **Ajouter des propriétaires**, à côté des propriétaires, fait d'une personne ou d'une équipe de votre projet un propriétaire de l'incident, sur place.
+Ouvrez l'incident, puis cliquez sur **Post-mortem** sous **Investigation** dans son menu latéral. La carte **Post-mortem** montre le **Statut** et les **Propriétaires** du post-mortem, puis, en dessous, les faits à partir desquels il est rédigé, relevés sur l'incident : sa **Gravité**, son début (**Démarrée**), ainsi que son **Délai de prise en compte** et son **Délai de résolution**. Tant que l'incident est encore ouvert, ces faits indiquent aussi depuis combien de temps il dure (**A duré**). Une fois l'incident résolu, ils n'affichent **A duré** que s'il a été rouvert puis de nouveau résolu, car sinon cette durée est égale au délai de résolution. **Ajouter des propriétaires**, à côté des propriétaires, fait d'une personne ou d'une équipe de votre projet un propriétaire de l'incident, sur place.
 
 ### Commencer à rédiger
 
-Cliquez dans le post-mortem, sous les faits, et tapez. La barre d'outils au-dessus met vos mots en forme : titres, gras et italique, listes et listes de tâches, liens, code, tableaux et citations. Tapez `/` pour ajouter un bloc : **Chronologie de l'incident** insère les changements d'état et les notes de l'incident sous forme de tableau, du plus ancien au plus récent, et **Sections du post-mortem** les sections auxquelles répond un post-mortem, du résumé aux enseignements tirés, chacune avec une ligne qui dit ce qu'on y met. Tant que le post-mortem est vide, **Commencer par**, en dessous, propose la même chose, ainsi qu'un modèle ou un brouillon de OneUptime AI : voir [Partir d'un modèle ou d'un brouillon de l'IA](#partir-dun-modèle-ou-dun-brouillon-de-lia).
+Cliquez dans le post-mortem, sous les faits, et tapez. Sélectionnez des mots pour les mettre en forme : un menu au-dessus d'eux, ou en dessous sur un écran tactile, propose **Gras**, **Italique**, **Barré**, **Code** et **Lien**. Les titres, les listes, les listes de tâches, les tableaux et les citations sont des blocs. Tapez `/` pour ajouter un bloc : **Chronologie de l'incident** insère les changements d'état et les notes de l'incident sous forme de tableau, du plus ancien au plus récent, et **Sections du post-mortem** les sections auxquelles répond un post-mortem, du résumé aux enseignements tirés, chacune avec une ligne qui dit ce qu'on y met. Tant que le post-mortem est vide, **Commencer par**, en dessous, propose la même chose, ainsi qu'un modèle ou un brouillon de OneUptime AI : voir [Partir d'un modèle ou d'un brouillon de l'IA](#partir-dun-modèle-ou-dun-brouillon-de-lia).
 
 ### Le rédiger ensemble
 
@@ -58,11 +58,11 @@ Rédiger un post-mortem demande le rôle Propriétaire du projet, Administrateur
 
 ## Commenter et mentionner des personnes
 
-Discutez du post-mortem là où il est rédigé. **Commentaires**, à côté du post-mortem sur un écran large et en dessous sinon, liste les discussions ouvertes : celles sur les mots du post-mortem, dans l'ordre où ces mots apparaissent, puis celles sur l'ensemble du post-mortem.
+Discutez du post-mortem là où il est rédigé. **Commentaires**, à côté du post-mortem sur un écran large et en dessous sinon, liste les discussions ouvertes : celles sur les mots du post-mortem, dans l'ordre où ces mots apparaissent, puis celles sur l'ensemble du post-mortem. Ce panneau s'affiche tant que des discussions sont ouvertes, et le bouton de l'en-tête de la carte qui les compte, **Afficher les commentaires** ou **Masquer les commentaires**, l'affiche ou le masque.
 
-- Pour commenter quelques mots, sélectionnez-les et cliquez sur **Commentaire** dans la barre d'outils. Les mots restent surlignés tant que la discussion est ouverte : cliquez dessus pour ouvrir la discussion, ou cliquez sur leur citation dans la discussion pour les retrouver.
-- Pour commenter l'ensemble du post-mortem, cliquez sur **Commenter le post-mortem**.
-- **Réponse** permet de répondre à une discussion, et **Résoudre** la clôt. **Afficher les discussions résolues** liste celles qui sont closes, chacune avec la personne qui l'a résolue, et **Rouvrir** en rouvre une.
+- Pour commenter quelques mots, sélectionnez-les et cliquez sur **Commentaire** dans le menu au-dessus d'eux. Les mots restent surlignés tant que la discussion est ouverte : cliquez dessus pour ouvrir la discussion, ou cliquez sur leur citation dans la discussion pour les retrouver.
+- Pour commenter l'ensemble du post-mortem, cliquez sur **Commenter le post-mortem**, le bouton + en haut de **Commentaires**. Sur un post-mortem que personne n'a encore commenté, **Afficher les commentaires** ouvre **Commentaires** avec la zone de saisie du premier commentaire.
+- **Réponse**, sous une discussion, permet d'y répondre, et **Résoudre**, la coche de son premier commentaire, la clôt. **Afficher les discussions résolues** liste celles qui sont closes, chacune avec la personne qui l'a résolue, et **Rouvrir**, là où se trouvait **Résoudre**, en rouvre une.
 - Dans le menu **⋯** d'un commentaire, son auteur peut le **Modifier**, et son auteur, un Propriétaire du projet ou un Administrateur du projet peut le **Supprimer**. Supprimer le commentaire qui ouvre une discussion supprime aussi ses réponses.
 
 Pour mentionner quelqu'un, tapez `@` et une partie de son nom, dans le post-mortem ou dans un commentaire, puis choisissez cette personne parmi celles du projet. Elle est prévenue par e-mail et par notification push, avec les mots qui entourent la mention et un lien vers le post-mortem, sauf si elle modifie son réglage **Mentionné dans un post-mortem** sous **Paramètres utilisateur → Paramètres de notification**, dans l'onglet **Incidents**.
@@ -75,7 +75,7 @@ Commenter demande le rôle Propriétaire du projet, Administrateur du projet, Me
 
 ## Historique des versions
 
-**Historique des versions**, dans l'en-tête de la carte **Post-mortem**, liste les versions précédentes du post-mortem, de la plus récente à la plus ancienne :
+**Historique des versions**, dans le menu **⋯** de la carte **Post-mortem**, liste les versions précédentes du post-mortem, de la plus récente à la plus ancienne :
 
 - une chaque fois que se termine une session de modification qui l'a changé, avec l'heure de sa fin et la dernière personne à l'avoir modifié ;
 - une marquée **Avant son remplacement** chaque fois qu'un modèle, un brouillon de l'IA ou une restauration a remplacé son contenu ;
@@ -83,7 +83,7 @@ Commenter demande le rôle Propriétaire du projet, Administrateur du projet, Me
 
 Cliquez sur une version pour la lire : **Modifications depuis** montre les lignes ajoutées et supprimées depuis, et **Tel qu'il était** montre la version telle qu'elle était. **Restaurer cette version** rétablit le post-mortem tel qu'il était alors, pour toutes les personnes qui le rédigent. Ce qu'il disait juste avant est d'abord conservé comme version, si bien qu'une restauration peut elle aussi être annulée.
 
-Pour emporter le post-mortem ailleurs, ouvrez le menu **⋯** à côté de **Historique des versions** : **Copier au format Markdown** le copie tel qu'il se lit maintenant, et **Télécharger au format Markdown** l'enregistre dans un fichier nommé d'après l'incident, comme `incident-42-postmortem.md`. Toute personne qui peut lire le post-mortem peut faire les deux.
+Pour emporter le post-mortem ailleurs, ouvrez ce même menu **⋯** : **Copier au format Markdown** le copie tel qu'il se lit maintenant, et **Télécharger au format Markdown** l'enregistre dans un fichier nommé d'après l'incident, comme `incident-42-postmortem.md`. Toute personne qui peut lire le post-mortem peut faire les deux.
 
 Enregistrer une version demande le rôle Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des incidents ou Membre des incidents, ou un rôle personnalisé avec l'autorisation Create Postmortem Version, et en restaurer une demande aussi de pouvoir rédiger le post-mortem. Lire les versions demande ce que demande la lecture de l'incident. Une version ne change jamais, et seuls les Propriétaires du projet et les Administrateurs du projet peuvent en supprimer une, via l'API.
 

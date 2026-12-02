@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Aprire il post-mortem
 
-Aprite l'incidente, poi fate clic su **Post-mortem** sotto **Indagine** nel suo menu laterale. La scheda **Post-mortem** mostra lo **Stato** e i **Proprietari** del post-mortem, poi i fatti da cui viene scritto, ricavati dall'incidente: la sua **Gravità**, quando è iniziato (**Iniziata**), il suo **Tempo di riconoscimento** e **Tempo di risoluzione**, e quanto è durato (**Durata**). **Aggiungi proprietari**, accanto ai proprietari, rende una persona o un team del vostro progetto proprietario dell'incidente direttamente lì.
+Aprite l'incidente, poi fate clic su **Post-mortem** sotto **Indagine** nel suo menu laterale. La scheda **Post-mortem** mostra lo **Stato** e i **Proprietari** del post-mortem, poi, sotto di essi, i fatti da cui viene scritto, ricavati dall'incidente: la sua **Gravità**, quando è iniziato (**Iniziata**), il suo **Tempo di riconoscimento** e **Tempo di risoluzione**. Finché l'incidente è ancora aperto, i fatti mostrano anche quanto è durato finora (**Durata**). Una volta risolto l'incidente, mostrano **Durata** solo se è stato riaperto e poi risolto di nuovo, perché altrimenti coincide con il tempo di risoluzione. **Aggiungi proprietari**, accanto ai proprietari, rende una persona o un team del vostro progetto proprietario dell'incidente direttamente lì.
 
 ### Iniziare a scrivere
 
-Fate clic nel post-mortem, sotto i fatti, e scrivete. La barra degli strumenti sopra di esso formatta le vostre parole: titoli, grassetto e corsivo, elenchi ed elenchi di attività, link, codice, tabelle e citazioni. Digitate `/` per aggiungere un blocco: **Cronologia dell'incidente** inserisce i cambi di stato e le note dell'incidente come tabella, dal più vecchio, e **Sezioni del post-mortem** le sezioni a cui risponde un post-mortem, dal riepilogo alle lezioni apprese, ciascuna con una riga che dice cosa ci va. Finché il post-mortem è vuoto, **Inizia con**, sotto di esso, offre le stesse cose, più un modello o una bozza di OneUptime AI: vedere [Partire da un modello o da una bozza dell'IA](#partire-da-un-modello-o-da-una-bozza-dellia).
+Fate clic nel post-mortem, sotto i fatti, e scrivete. Selezionate delle parole per formattarle: un menu sopra di esse, o sotto su uno schermo touch, offre **Grassetto**, **Corsivo**, **Barrato**, **Codice** e **Collegamento**. Titoli, elenchi, elenchi di attività, tabelle e citazioni sono blocchi. Digitate `/` per aggiungere un blocco: **Cronologia dell'incidente** inserisce i cambi di stato e le note dell'incidente come tabella, dal più vecchio, e **Sezioni del post-mortem** le sezioni a cui risponde un post-mortem, dal riepilogo alle lezioni apprese, ciascuna con una riga che dice cosa ci va. Finché il post-mortem è vuoto, **Inizia con**, sotto di esso, offre le stesse cose, più un modello o una bozza di OneUptime AI: vedere [Partire da un modello o da una bozza dell'IA](#partire-da-un-modello-o-da-una-bozza-dellia).
 
 ### Scriverlo insieme
 
@@ -58,11 +58,11 @@ Scrivere un post-mortem richiede il ruolo Proprietario del progetto, Amministrat
 
 ## Commentare e menzionare le persone
 
-Discutete il post-mortem dove viene scritto. **Commenti**, accanto al post-mortem su uno schermo ampio e sotto di esso altrimenti, elenca i thread aperti: quelli sulle parole del post-mortem, nell'ordine in cui compaiono le parole, poi quelli sull'intero post-mortem.
+Discutete il post-mortem dove viene scritto. **Commenti**, accanto al post-mortem su uno schermo ampio e sotto di esso altrimenti, elenca i thread aperti: quelli sulle parole del post-mortem, nell'ordine in cui compaiono le parole, poi quelli sull'intero post-mortem. Il pannello compare finché ci sono thread aperti, e il pulsante nell'intestazione della scheda che li conta, **Mostra commenti** o **Nascondi commenti**, lo mostra e lo nasconde.
 
-- Per commentare alcune parole, selezionatele e fate clic su **Commento** nella barra degli strumenti. Le parole restano evidenziate finché il thread è aperto: fate clic su di esse per aprire il thread, oppure fate clic sulla loro citazione nel thread per trovarle.
-- Per commentare l'intero post-mortem, fate clic su **Commenta il post-mortem**.
-- Con **Risposta** si risponde a un thread, e **Risolvi** lo chiude. **Mostra thread risolti** elenca quelli chiusi, ciascuno con chi lo ha risolto, e **Riapri** ne riapre uno.
+- Per commentare alcune parole, selezionatele e fate clic su **Commento** nel menu sopra di esse. Le parole restano evidenziate finché il thread è aperto: fate clic su di esse per aprire il thread, oppure fate clic sulla loro citazione nel thread per trovarle.
+- Per commentare l'intero post-mortem, fate clic su **Commenta il post-mortem**, il pulsante + in cima a **Commenti**. Su un post-mortem che nessuno ha ancora commentato, **Mostra commenti** apre **Commenti** con la casella di testo per il primo commento.
+- **Risposta**, sotto un thread, permette di rispondervi, e **Risolvi**, il segno di spunta sul suo primo commento, lo chiude. **Mostra thread risolti** elenca quelli chiusi, ciascuno con chi lo ha risolto, e **Riapri**, dove c'era **Risolvi**, ne riapre uno.
 - Nel menu **⋯** di un commento, il suo autore può cambiarlo con **Modifica**, e il suo autore, un Proprietario del progetto o un Amministratore del progetto possono eliminarlo con **Elimina**. Eliminare il commento che apre un thread elimina anche le sue risposte.
 
 Per menzionare qualcuno, digitate `@` e parte del suo nome, nel post-mortem o in un commento, e sceglietelo tra le persone del progetto. Viene avvisato via email e notifica push, con le parole intorno alla menzione e un link al post-mortem, a meno che non cambi la sua impostazione **Menzionato in un post-mortem** in **Impostazioni utente → Impostazioni notifiche**, nella scheda **Incidenti**.
@@ -75,7 +75,7 @@ Commentare richiede il ruolo Proprietario del progetto, Amministratore del proge
 
 ## Cronologia delle versioni
 
-**Cronologia versioni**, nell'intestazione della scheda **Post-mortem**, elenca le versioni precedenti del post-mortem, dalla più recente:
+**Cronologia versioni**, nel menu **⋯** della scheda **Post-mortem**, elenca le versioni precedenti del post-mortem, dalla più recente:
 
 - una ogni volta che termina una sessione di modifica che lo ha cambiato, con l'ora in cui è terminata e chi lo ha modificato per ultimo;
 - una contrassegnata con **Prima della sostituzione** ogni volta che un modello, una bozza dell'IA o un ripristino ha sostituito ciò che diceva;
@@ -83,7 +83,7 @@ Commentare richiede il ruolo Proprietario del progetto, Amministratore del proge
 
 Fate clic su una versione per leggerla: **Modifiche da allora** mostra le righe aggiunte e rimosse da allora, e **Com'era** mostra la versione così com'era. **Ripristina questa versione** riporta il post-mortem a com'era, per tutti quelli che lo scrivono. Ciò che diceva subito prima viene prima conservato come versione, così anche un ripristino si può annullare.
 
-Per portare il post-mortem altrove, aprite il menu **⋯** accanto a **Cronologia versioni**: **Copia come Markdown** lo copia com'è adesso, e **Scarica Markdown** lo salva in un file con il nome dell'incidente, come `incident-42-postmortem.md`. Chiunque possa leggere il post-mortem può fare entrambe le cose.
+Per portare il post-mortem altrove, aprite lo stesso menu **⋯**: **Copia come Markdown** lo copia com'è adesso, e **Scarica Markdown** lo salva in un file con il nome dell'incidente, come `incident-42-postmortem.md`. Chiunque possa leggere il post-mortem può fare entrambe le cose.
 
 Salvare una versione richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso Create Postmortem Version, e ripristinarne una richiede anche di poter scrivere il post-mortem. Per leggere le versioni serve ciò che serve per leggere l'incidente. Una versione non cambia mai, e solo i Proprietari del progetto e gli Amministratori del progetto possono eliminarne una, tramite l'API.
 

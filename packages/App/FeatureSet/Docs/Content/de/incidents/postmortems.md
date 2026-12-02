@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Das Postmortem öffnen
 
-Öffnen Sie den Vorfall und klicken Sie in seinem Seitenmenü unter **Untersuchung** auf **Postmortem**. Die Karte **Postmortem** zeigt **Status** und **Eigentümer** des Postmortems, danach die Fakten, aus denen es geschrieben wird, direkt vom Vorfall abgelesen: seinen **Schweregrad**, seinen Beginn (**Begonnen**), seine **Zeit bis zur Bestätigung** und **Zeit bis zur Behebung** und seine Dauer (**Dauerte**). **Eigentümer hinzufügen** neben den Eigentümern macht eine Person oder ein Team Ihres Projekts direkt dort zum Eigentümer des Vorfalls.
+Öffnen Sie den Vorfall und klicken Sie in seinem Seitenmenü unter **Untersuchung** auf **Postmortem**. Die Karte **Postmortem** zeigt oben **Status** und **Eigentümer** des Postmortems und darunter die Fakten, aus denen es geschrieben wird, direkt vom Vorfall abgelesen: seinen **Schweregrad**, seinen Beginn (**Begonnen**) sowie seine **Zeit bis zur Bestätigung** und **Zeit bis zur Behebung**. Solange der Vorfall noch offen ist, gehört dazu auch, wie lange er bisher gedauert hat (**Dauerte**). Ist er behoben, erscheint **Dauerte** nur, wenn er wieder geöffnet und erneut behoben wurde, denn sonst entspricht die Dauer der Zeit bis zur Behebung. **Eigentümer hinzufügen** neben den Eigentümern macht eine Person oder ein Team Ihres Projekts direkt dort zum Eigentümer des Vorfalls.
 
 ### Mit dem Schreiben beginnen
 
-Klicken Sie unter den Fakten in das Postmortem und tippen Sie los. Die Werkzeugleiste darüber formatiert Ihren Text: Überschriften, Fett- und Kursivschrift, Listen und Aufgabenlisten, Links, Code, Tabellen und Zitate. Geben Sie `/` ein, um einen Block hinzuzufügen: **Zeitachse des Vorfalls** fügt die Statusänderungen und Notizen des Vorfalls als Tabelle ein, die ältesten zuerst, und **Postmortem-Abschnitte** die Abschnitte, die ein Postmortem beantwortet, von der Zusammenfassung bis zu den gewonnenen Erkenntnissen, jeweils mit einer Zeile, die sagt, was dorthin gehört. Solange das Postmortem leer ist, bietet **Beginnen mit** darunter dasselbe an, dazu eine Vorlage oder einen Entwurf von OneUptime AI: siehe [Mit einer Vorlage oder einem KI-Entwurf beginnen](#mit-einer-vorlage-oder-einem-ki-entwurf-beginnen).
+Klicken Sie unter den Fakten in das Postmortem und tippen Sie los. Wählen Sie Wörter aus, um sie zu formatieren: Ein Menü darüber, auf einem Touchscreen darunter, bietet **Fett**, **Kursiv**, **Durchgestrichen**, **Code** und **Link** an. Überschriften, Listen, Aufgabenlisten, Tabellen und Zitate sind Blöcke. Geben Sie `/` ein, um einen Block hinzuzufügen: **Zeitachse des Vorfalls** fügt die Statusänderungen und Notizen des Vorfalls als Tabelle ein, die ältesten zuerst, und **Postmortem-Abschnitte** die Abschnitte, die ein Postmortem beantwortet, von der Zusammenfassung bis zu den gewonnenen Erkenntnissen, jeweils mit einer Zeile, die sagt, was dorthin gehört. Solange das Postmortem leer ist, bietet **Beginnen mit** darunter dasselbe an, dazu eine Vorlage oder einen Entwurf von OneUptime AI: siehe [Mit einer Vorlage oder einem KI-Entwurf beginnen](#mit-einer-vorlage-oder-einem-ki-entwurf-beginnen).
 
 ### Gemeinsam schreiben
 
@@ -58,11 +58,11 @@ Ein Postmortem schreiben können die Rollen Projektinhaber, Projektadministrator
 
 ## Kommentieren und Personen erwähnen
 
-Diskutieren Sie das Postmortem dort, wo es geschrieben wird. **Kommentare**, auf einem breiten Bildschirm neben dem Postmortem und sonst darunter, listet die offenen Threads auf: zuerst die zu Wörtern des Postmortems, in der Reihenfolge der Wörter, dann die zum ganzen Postmortem.
+Diskutieren Sie das Postmortem dort, wo es geschrieben wird. **Kommentare**, auf einem breiten Bildschirm neben dem Postmortem und sonst darunter, listet die offenen Threads auf: zuerst die zu Wörtern des Postmortems, in der Reihenfolge der Wörter, dann die zum ganzen Postmortem. Der Bereich wird angezeigt, solange Threads offen sind, und die Schaltfläche in der Kopfzeile der Karte, die ihre Anzahl zeigt, blendet ihn ein und aus: **Kommentare anzeigen** oder **Kommentare ausblenden**.
 
-- Um einige Wörter zu kommentieren, wählen Sie sie aus und klicken Sie in der Werkzeugleiste auf **Kommentar**. Die Wörter bleiben hervorgehoben, solange der Thread offen ist: Klicken Sie darauf, um den Thread zu öffnen, oder klicken Sie auf ihr Zitat im Thread, um sie zu finden.
-- Um das ganze Postmortem zu kommentieren, klicken Sie auf **Postmortem kommentieren**.
-- Mit **Antwort** antworten Sie in einem Thread, und **Beheben** schließt ihn. **Behobene Threads anzeigen** listet die geschlossenen auf, jeweils mit der Person, die ihn behoben hat, und **Wieder öffnen** öffnet einen erneut.
+- Um einige Wörter zu kommentieren, wählen Sie sie aus und klicken Sie im Menü darüber auf **Kommentar**. Die Wörter bleiben hervorgehoben, solange der Thread offen ist: Klicken Sie darauf, um den Thread zu öffnen, oder klicken Sie auf ihr Zitat im Thread, um sie zu finden.
+- Um das ganze Postmortem zu kommentieren, klicken Sie auf **Postmortem kommentieren**, das + oben im Bereich **Kommentare**. Bei einem Postmortem, das noch niemand kommentiert hat, öffnet **Kommentare anzeigen** den Bereich **Kommentare** mit dem Feld für den ersten Kommentar.
+- Mit **Antwort** unter einem Thread antworten Sie darauf, und **Beheben**, das Häkchen an seinem ersten Kommentar, schließt ihn. **Behobene Threads anzeigen** listet die geschlossenen auf, jeweils mit der Person, die ihn behoben hat, und **Wieder öffnen**, an der Stelle von **Beheben**, öffnet einen erneut.
 - Im Menü **⋯** eines Kommentars kann sein Verfasser ihn mit **Bearbeiten** ändern, und sein Verfasser, ein Projektinhaber oder ein Projektadministrator kann ihn mit **Löschen** entfernen. Wird der Kommentar gelöscht, der einen Thread beginnt, werden auch seine Antworten gelöscht.
 
 Um jemanden zu erwähnen, geben Sie `@` und einen Teil des Namens ein, im Postmortem oder in einem Kommentar, und wählen Sie die Person unter den Personen des Projekts aus. Sie wird per E-Mail und Push benachrichtigt, mit den Wörtern rund um die Erwähnung und einem Link zum Postmortem, sofern sie nicht ihre Einstellung **In einem Postmortem erwähnt** unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Vorfälle** ändert.
@@ -75,7 +75,7 @@ Kommentieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmi
 
 ## Versionsverlauf
 
-**Versionsverlauf** in der Kopfzeile der Karte **Postmortem** listet die früheren Versionen des Postmortems auf, die neueste zuerst:
+**Versionsverlauf** im Menü **⋯** der Karte **Postmortem** listet die früheren Versionen des Postmortems auf, die neueste zuerst:
 
 - eine jedes Mal, wenn eine Bearbeitungssitzung endet, die es geändert hat, mit dem Zeitpunkt ihres Endes und der Person, die zuletzt bearbeitet hat;
 - eine mit der Markierung **Bevor es ersetzt wurde** jedes Mal, wenn eine Vorlage, ein KI-Entwurf oder eine Wiederherstellung seinen Inhalt ersetzt hat;
@@ -83,7 +83,7 @@ Kommentieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmi
 
 Klicken Sie auf eine Version, um sie zu lesen: **Änderungen seitdem** zeigt die seitdem hinzugefügten und entfernten Zeilen, und **Damaliger Stand** zeigt die Version so, wie sie war. **Diese Version wiederherstellen** setzt das Postmortem für alle, die daran schreiben, auf diesen Stand zurück. Der Inhalt unmittelbar davor wird zuerst als Version aufbewahrt, sodass sich auch eine Wiederherstellung rückgängig machen lässt.
 
-Um das Postmortem anderswo zu verwenden, öffnen Sie das Menü **⋯** neben **Versionsverlauf**: **Als Markdown kopieren** kopiert es in seinem jetzigen Stand, und **Markdown herunterladen** speichert es als Datei, die nach dem Vorfall benannt ist, etwa `incident-42-postmortem.md`. Beides kann jeder, der das Postmortem lesen kann.
+Um das Postmortem anderswo zu verwenden, öffnen Sie dasselbe Menü **⋯**: **Als Markdown kopieren** kopiert es in seinem jetzigen Stand, und **Markdown herunterladen** speichert es als Datei, die nach dem Vorfall benannt ist, etwa `incident-42-postmortem.md`. Beides kann jeder, der das Postmortem lesen kann.
 
 Eine Version zu speichern erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Postmortem Version, und eine wiederherzustellen erfordert zusätzlich, das Postmortem schreiben zu dürfen. Versionen zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Eine Version ändert sich nie, und nur Projektinhaber und Projektadministratoren können eine löschen, über die API.
 
