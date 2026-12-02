@@ -78,10 +78,13 @@ RUN if [ -z "$APP_VERSION" ]; then export APP_VERSION=1.0.0; fi
 #   - Kerberos client: required for SQL Server Integrated Authentication on
 #     Linux; users provide their realm configuration and ticket cache
 #   - Playwright/Chromium system libraries
+#   - zlib1g, upgraded explicitly because node:26-bookworm-slim can lag
+#     Debian's security fix for CVE-2026-85091
 # apt lists are removed in the same RUN so package metadata doesn't persist
 # in the layer.
 RUN apt-get update \
     && apt-get upgrade -y \
+    && apt-get install --only-upgrade -y zlib1g \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         bash curl iputils-ping net-tools dnsutils traceroute tcpdump tini ca-certificates \
         python3 make g++ unixodbc-dev krb5-user \
