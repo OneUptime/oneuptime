@@ -76,6 +76,7 @@ jest.mock("Common/Server/Utils/Monitor/SnmpTrapReceiverUsers", () => {
   return {
     __esModule: true,
     default: {
+      getSharedUsersForProbe: jest.fn(),
       getUsersForProbe: jest.fn(),
     },
   };
@@ -97,13 +98,18 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
  * AUTHENTICATED probe counts - one named in the body never does - so a probe
  * hears no other probe's users and writes no other probe's report. The
  * users are read first: a global probe's refusals are split by project
- * against the user names each project handed it.
+ * against the user names each project handed it. They come from the read
+ * every request for the probe in the process shares (getSharedUsersForProbe:
+ * ProbeIngestSnmpTrapReceiverSharedUsers holds the route to it), never from
+ * a read of the route's own.
  */
 
 import { INVALID_REPORT_MESSAGE } from "../../FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver";
 
 const recordReport: Mock = SnmpTrapReceiverReports.record as unknown as Mock;
 const getUsers: Mock =
+  SnmpTrapReceiverUsers.getSharedUsersForProbe as unknown as Mock;
+const readUsersAfresh: Mock =
   SnmpTrapReceiverUsers.getUsersForProbe as unknown as Mock;
 const responseUtil: {
   sendErrorResponse: Mock;
@@ -218,6 +224,13 @@ describe("a report", () => {
     });
     expect(getUsers).toHaveBeenCalledWith(PROBE_ID);
     expect(sentBody()).toEqual({ users: USERS, isReportKept: true });
+  });
+
+  test("the users come from the shared read, never from a read of the route's own", async () => {
+    await call(request({ body: { snmpTrapReceiver: REPORT } }));
+
+    expect(getUsers).toHaveBeenCalledTimes(1);
+    expect(readUsersAfresh).not.toHaveBeenCalled();
   });
 
   test("the users are read before the report is kept, which splits by them", async () => {
