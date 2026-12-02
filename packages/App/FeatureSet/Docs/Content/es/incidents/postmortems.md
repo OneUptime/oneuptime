@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Abrir el post mortem
 
-Abra el incidente y haga clic en **Post mortem**, en **Investigación** dentro de su menú lateral. La tarjeta **Post mortem** muestra el **Estado** y los **Propietarios** del post mortem y, después, los datos a partir de los que se escribe, tomados del incidente: su **Gravedad**, cuándo empezó (**Iniciado**), su **Tiempo hasta el reconocimiento** y su **Tiempo hasta la resolución**, y cuánto duró (**Duró**). **Añadir propietarios**, junto a los propietarios, convierte allí mismo a una persona o un equipo de su proyecto en propietario del incidente.
+Abra el incidente y haga clic en **Post mortem**, en **Investigación** dentro de su menú lateral. La tarjeta **Post mortem** muestra el **Estado** y los **Propietarios** del post mortem y, debajo de ellos, los datos a partir de los que se escribe, tomados del incidente: su **Gravedad**, cuándo empezó (**Iniciado**), su **Tiempo hasta el reconocimiento** y su **Tiempo hasta la resolución**. Mientras el incidente sigue abierto, esos datos también muestran cuánto ha durado hasta ahora (**Duró**). Una vez resuelto el incidente, solo muestran **Duró** si se reabrió y se volvió a resolver, porque, si no, esa duración coincide con el tiempo hasta la resolución. **Añadir propietarios**, junto a los propietarios, convierte allí mismo a una persona o un equipo de su proyecto en propietario del incidente.
 
 ### Empezar a escribir
 
-Haga clic dentro del post mortem, debajo de los datos, y escriba. La barra de herramientas que hay encima da formato a sus palabras: encabezados, negrita y cursiva, listas y listas de tareas, enlaces, código, tablas y citas. Escriba `/` para añadir un bloque: **Cronología del incidente** inserta los cambios de estado y las notas del incidente como una tabla, del más antiguo al más reciente, y **Secciones del post mortem**, las secciones que responde un post mortem, desde el resumen hasta las lecciones aprendidas, cada una con una línea que dice qué va en ella. Mientras el post mortem está vacío, **Empezar con**, debajo de él, ofrece lo mismo, además de una plantilla o un borrador de OneUptime AI: consulte [Partir de una plantilla o de un borrador de IA](#partir-de-una-plantilla-o-de-un-borrador-de-ia).
+Haga clic dentro del post mortem, debajo de los datos, y escriba. Seleccione palabras para darles formato: un menú encima de ellas, o debajo en una pantalla táctil, ofrece **Negrita**, **Cursiva**, **Tachado**, **Código** y **Enlace**. Los encabezados, las listas, las listas de tareas, las tablas y las citas son bloques. Escriba `/` para añadir un bloque: **Cronología del incidente** inserta los cambios de estado y las notas del incidente como una tabla, del más antiguo al más reciente, y **Secciones del post mortem**, las secciones que responde un post mortem, desde el resumen hasta las lecciones aprendidas, cada una con una línea que dice qué va en ella. Mientras el post mortem está vacío, **Empezar con**, debajo de él, ofrece lo mismo, además de una plantilla o un borrador de OneUptime AI: consulte [Partir de una plantilla o de un borrador de IA](#partir-de-una-plantilla-o-de-un-borrador-de-ia).
 
 ### Escribirlo en equipo
 
@@ -58,11 +58,11 @@ Escribir un post mortem requiere el rol Propietario del proyecto, Administrador 
 
 ## Comentar y mencionar a personas
 
-Debata el post mortem donde se escribe. **Comentarios**, junto al post mortem en una pantalla ancha y debajo de él en las demás, muestra los hilos abiertos: primero los que tratan palabras del post mortem, en el orden en que aparecen esas palabras, y después los del post mortem completo.
+Debata el post mortem donde se escribe. **Comentarios**, junto al post mortem en una pantalla ancha y debajo de él en las demás, muestra los hilos abiertos: primero los que tratan palabras del post mortem, en el orden en que aparecen esas palabras, y después los del post mortem completo. Este panel aparece mientras haya hilos abiertos, y el botón de la cabecera de la tarjeta que los cuenta, **Mostrar comentarios** u **Ocultar comentarios**, lo muestra y lo oculta.
 
-- Para comentar unas palabras, selecciónelas y haga clic en **Comentario** en la barra de herramientas. Las palabras siguen resaltadas mientras el hilo está abierto: haga clic en ellas para abrir el hilo, o haga clic en la cita que el hilo hace de ellas para encontrarlas.
-- Para comentar el post mortem completo, haga clic en **Comentar el post mortem**.
-- Con **Respuesta** se responde a un hilo, y **Resolver** lo cierra. **Mostrar hilos resueltos** muestra los cerrados, cada uno con quién lo resolvió, y **Reabrir** vuelve a abrir uno.
+- Para comentar unas palabras, selecciónelas y haga clic en **Comentario** en el menú que aparece encima de ellas. Las palabras siguen resaltadas mientras el hilo está abierto: haga clic en ellas para abrir el hilo, o haga clic en la cita que el hilo hace de ellas para encontrarlas.
+- Para comentar el post mortem completo, haga clic en **Comentar el post mortem**, el botón + de la parte superior de **Comentarios**. En un post mortem que todavía nadie ha comentado, **Mostrar comentarios** abre **Comentarios** con el cuadro de texto para el primer comentario.
+- **Respuesta**, debajo de un hilo, sirve para responderlo, y **Resolver**, la marca de verificación de su primer comentario, lo cierra. **Mostrar hilos resueltos** muestra los cerrados, cada uno con quién lo resolvió, y **Reabrir**, donde estaba **Resolver**, vuelve a abrir uno.
 - En el menú **⋯** de un comentario, su autor puede cambiarlo con **Editar**, y su autor, un Propietario del proyecto o un Administrador del proyecto pueden borrarlo con **Eliminar**. Eliminar el comentario que inicia un hilo elimina también sus respuestas.
 
 Para mencionar a alguien, escriba `@` y parte de su nombre, en el post mortem o en un comentario, y elija a la persona entre las del proyecto. Se le avisa por correo electrónico y notificación push, con las palabras que rodean la mención y un enlace al post mortem, salvo que cambie su ajuste **Mencionado en un post mortem** en **Ajustes de usuario → Ajustes de notificaciones**, en la pestaña **Incidentes**.
@@ -75,7 +75,7 @@ Comentar requiere el rol Propietario del proyecto, Administrador del proyecto, M
 
 ## Historial de versiones
 
-**Historial de versiones**, en la cabecera de la tarjeta **Post mortem**, muestra las versiones anteriores del post mortem, de la más reciente a la más antigua:
+**Historial de versiones**, en el menú **⋯** de la tarjeta **Post mortem**, muestra las versiones anteriores del post mortem, de la más reciente a la más antigua:
 
 - una cada vez que termina una sesión de edición que lo cambió, con la hora en que terminó y quién lo editó por última vez;
 - una marcada como **Antes de ser reemplazado** cada vez que una plantilla, un borrador de IA o una restauración reemplazó lo que decía;
@@ -83,7 +83,7 @@ Comentar requiere el rol Propietario del proyecto, Administrador del proyecto, M
 
 Haga clic en una versión para leerla: **Cambios desde entonces** muestra las líneas añadidas y eliminadas desde entonces, y **Tal como estaba** muestra la versión tal como era. **Restaurar esta versión** deja el post mortem como estaba, para todos los que lo escriben. Lo que decía justo antes se conserva primero como versión, así que una restauración también se puede deshacer.
 
-Para llevar el post mortem a otro sitio, abra el menú **⋯** junto a **Historial de versiones**: **Copiar como Markdown** lo copia tal como está ahora, y **Descargar Markdown** lo guarda como un archivo con el nombre del incidente, por ejemplo `incident-42-postmortem.md`. Quien puede leer el post mortem puede hacer ambas cosas.
+Para llevar el post mortem a otro sitio, abra ese mismo menú **⋯**: **Copiar como Markdown** lo copia tal como está ahora, y **Descargar Markdown** lo guarda como un archivo con el nombre del incidente, por ejemplo `incident-42-postmortem.md`. Quien puede leer el post mortem puede hacer ambas cosas.
 
 Guardar una versión requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Create Postmortem Version, y restaurar una requiere además poder escribir el post mortem. Leer las versiones requiere lo mismo que leer el incidente. Una versión nunca cambia, y solo los Propietarios del proyecto y los Administradores del proyecto pueden eliminar una, a través de la API.
 

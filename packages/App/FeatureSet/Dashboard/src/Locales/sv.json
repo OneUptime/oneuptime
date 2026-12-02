@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Nämnd i en efteranalys",
   "Moved to {{state}}": "Övergick till {{state}}",
   "No block matches that.": "Inget block matchar det.",
-  "No comments yet": "Inga kommentarer ännu",
   "No versions yet": "Inga versioner ännu",
   "Nobody matches that.": "Ingen matchar det.",
   "Notified User IDs": "ID:n för aviserade användare",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Rader och kolumner.",
   "Run step": "Kör steg",
   "Save Version": "Spara version",
-  "Select some words to comment on them.": "Markera några ord för att kommentera dem.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Markera ord i efteranalysen och tryck på Kommentar, eller kommentera hela efteranalysen.",
   "Sent to the customer": "Skickad till kunden",
   "Show resolved threads": "Visa lösta trådar",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Varför det hände: orsaken bakom symtomen.",
   "Words someone said, set apart.": "Ord som någon har sagt, avskilda från texten.",
   "Write a comment. Type @ to mention someone.": "Skriv en kommentar. Skriv @ för att nämna någon.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Skriv den tillsammans: alla ser varje ändring medan den skrivs. Markera ord för att kommentera dem, skriv @ för att nämna någon och / för att lägga till ett block.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Skriv vad som hände, varför, och vad som ändras nu. Skriv / för block, @ för att nämna någon.",
   "Written Markdown": "Markdown som skrevs till incidenten",
   "You can read this postmortem, but not change it.": "Du kan läsa den här efteranalysen, men inte ändra den.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Gick ut {{time}}",
   "Please enter at least one email address.": "Ange minst en e-postadress.",
-  "Please enter a valid email address: {{email}}.": "Ange en giltig e-postadress: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Ange en giltig e-postadress: {{email}}.",
+  "Hide comments": "Dölj kommentarer",
+  "Show comments": "Visa kommentarer",
+  "Bold (text formatting)": "Fet"
 }

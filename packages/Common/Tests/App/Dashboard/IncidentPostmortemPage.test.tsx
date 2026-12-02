@@ -854,6 +854,12 @@ async function renderPage(options: DocumentOptions = {}): Promise<void> {
   });
 }
 
+// The postmortem's ⋯, then Version History in it.
+async function openVersionHistory(): Promise<void> {
+  await openMoreMenu();
+  fireEvent.click(menuItem("Version History")!);
+}
+
 function editorContent(): HTMLElement {
   return screen.getByTestId("collaborative-editor-content");
 }
@@ -946,10 +952,10 @@ describe("the postmortem, written together", () => {
     expect(opened.tenantId.toString()).toBe(PROJECT_ID);
     expect(opened.incidentId.toString()).toBe(INCIDENT_ID);
     expect(documentServer.getOpenChannelCount()).toBe(1);
-    // Its toolbar, for someone who may write it.
-    expect(
-      screen.getByRole("button", { name: "Heading 2" }),
-    ).toBeInTheDocument();
+    // Ready to write, with no toolbar over it: the formatting comes with selected words.
+    expect(editorContent()).toHaveAttribute("contenteditable", "true");
+    expect(screen.queryByTestId("collaborative-editor-toolbar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Heading 2" })).toBeNull();
   });
 
   test("what someone else writes shows as they write it", async () => {
@@ -1024,10 +1030,39 @@ describe("the postmortem, written together", () => {
     expect(
       within(facts).getByTestId("postmortem-fact-time-to-resolve"),
     ).toHaveTextContent("1 hour, 30 minutes");
-    // Resolved: it lasted until then, not until now.
+    // Resolved once, it lasted its time to resolve: said once, not twice.
+    expect(within(facts).queryByTestId("postmortem-fact-duration")).toBeNull();
+  });
+
+  test("an incident still open says how long it has lasted so far", async () => {
+    timelines = RESOLVED_TIMELINE.slice(0, 2);
+
+    await renderPage();
+
+    const facts: HTMLElement = await screen.findByTestId(
+      "postmortem-key-facts",
+      {},
+      WAIT,
+    );
+
+    await waitFor(() => {
+      expect(
+        within(facts).getByTestId("postmortem-fact-duration"),
+      ).toHaveTextContent("so far");
+    }, WAIT);
     expect(
-      within(facts).getByTestId("postmortem-fact-duration"),
-    ).toHaveTextContent("1 hour, 30 minutes");
+      within(facts).getByTestId("postmortem-fact-time-to-resolve"),
+    ).toHaveTextContent("Not yet");
+  });
+
+  test("the card says nothing over the postmortem but its name: no instructions to read first", async () => {
+    await renderPage();
+
+    const card: HTMLElement = screen
+      .getByTestId("postmortem-workspace")
+      .closest("[id='incident-postmortem']") as HTMLElement;
+
+    expect(card).not.toHaveTextContent("Write it together");
   });
 
   test("someone who may only read it reads it: View only, no toolbar, nothing to start from", async () => {
@@ -1474,7 +1509,7 @@ describe("its versions", () => {
 
     await renderPage();
 
-    fireEvent.click(screen.getByRole("button", { name: "Version History" }));
+    await openVersionHistory();
 
     const history: HTMLElement = await screen.findByTestId(
       "postmortem-history",
@@ -1535,7 +1570,7 @@ describe("its versions", () => {
 
     await renderPage();
 
-    fireEvent.click(screen.getByRole("button", { name: "Version History" }));
+    await openVersionHistory();
 
     const listed: Array<HTMLElement> = await screen.findAllByTestId(
       "postmortem-version",
@@ -1562,7 +1597,7 @@ describe("its versions", () => {
   test("Save Version keeps the postmortem by a name", async () => {
     await renderPage();
 
-    fireEvent.click(screen.getByRole("button", { name: "Version History" }));
+    await openVersionHistory();
 
     expect(await screen.findByText("No versions yet", {}, WAIT)).toBeVisible();
 
@@ -1592,7 +1627,7 @@ describe("its versions", () => {
 
     await renderPage({ canEdit: false });
 
-    fireEvent.click(screen.getByRole("button", { name: "Version History" }));
+    await openVersionHistory();
 
     await screen.findAllByTestId("postmortem-version", {}, WAIT);
 
@@ -1699,16 +1734,39 @@ describe("its comments", () => {
     );
   });
 
+  test("with no discussion yet it stays out of the way: Comments shows it, with the box for the first comment, and hides it again", async () => {
+    await renderPage();
+
+    const toggle: HTMLElement = screen.getByTestId(
+      "postmortem-comments-toggle",
+    );
+
+    expect(screen.queryByTestId("postmortem-comments")).toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+
+    expect(
+      await screen.findByTestId("postmortem-comments", {}, WAIT),
+    ).toBeVisible();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByPlaceholderText(
+        "Write a comment. Type @ to mention someone.",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("postmortem-comments-close"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("postmortem-comments")).toBeNull();
+    }, WAIT);
+  });
+
   test("a comment on the whole postmortem is saved with the incident and the project", async () => {
     await renderPage();
 
-    fireEvent.click(
-      await screen.findByRole(
-        "button",
-        { name: "Comment on the Postmortem" },
-        WAIT,
-      ),
-    );
+    fireEvent.click(screen.getByTestId("postmortem-comments-toggle"));
 
     fireEvent.change(
       await screen.findByPlaceholderText(

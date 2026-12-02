@@ -315,6 +315,10 @@ export const LABELS_DRAWN_BY_OWN_KEY: Readonly<
   "telemetry/threat-intelligence": {
     Expired: "Expired (threat indicator)",
   },
+  // The menu over words selected in a postmortem: bold text (#12072).
+  "incidents/postmortems": {
+    Bold: "Bold (text formatting)",
+  },
   "telemetry/security-events": {
     Expired: "Expired (rule exception)",
     Upcoming: "Upcoming (rule exception)",

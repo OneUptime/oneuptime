@@ -2810,7 +2810,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   const isVisualMode: boolean = mode === "wysiwyg";
   const toolbarActions: Array<ToolbarAction> = [
     {
-      label: "Bold",
+      // Bold text, not the status page's Bold theme (MeaningKeys).
+      label: "Bold (text formatting)",
       shortcut: KeyboardKeyUtil.getDisplayLabel([KeyboardKey.Mod, "B"]),
       group: "text",
       icon: IconProp.Bold,

@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Nevnt i en etteranalyse",
   "Moved to {{state}}": "Gikk over til {{state}}",
   "No block matches that.": "Ingen blokk samsvarer med det.",
-  "No comments yet": "Ingen kommentarer ennå",
   "No versions yet": "Ingen versjoner ennå",
   "Nobody matches that.": "Ingen samsvarer med det.",
   "Notified User IDs": "ID-er for varslede brukere",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Rader og kolonner.",
   "Run step": "Kjør trinn",
   "Save Version": "Lagre versjon",
-  "Select some words to comment on them.": "Merk noen ord for å kommentere dem.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Merk ord i etteranalysen og trykk på Kommentar, eller kommenter hele etteranalysen.",
   "Sent to the customer": "Sendt til kunden",
   "Show resolved threads": "Vis løste tråder",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Hvorfor det skjedde: årsaken bak symptomene.",
   "Words someone said, set apart.": "Ord noen har sagt, satt for seg selv.",
   "Write a comment. Type @ to mention someone.": "Skriv en kommentar. Skriv @ for å nevne noen.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Skriv den sammen: alle ser hver endring mens den skrives. Merk ord for å kommentere dem, skriv @ for å nevne noen og / for å legge til en blokk.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Skriv hva som skjedde, hvorfor, og hva som endres nå. Skriv / for blokker, @ for å nevne noen.",
   "Written Markdown": "Markdown skrevet til hendelsen",
   "You can read this postmortem, but not change it.": "Du kan lese denne etteranalysen, men ikke endre den.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Utløp {{time}}",
   "Please enter at least one email address.": "Skriv inn minst én e-postadresse.",
-  "Please enter a valid email address: {{email}}.": "Skriv inn en gyldig e-postadresse: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Skriv inn en gyldig e-postadresse: {{email}}.",
+  "Hide comments": "Skjul kommentarer",
+  "Show comments": "Vis kommentarer",
+  "Bold (text formatting)": "Fet"
 }

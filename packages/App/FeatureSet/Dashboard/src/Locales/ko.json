@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "포스트모템에서 멘션됨",
   "Moved to {{state}}": "{{state}}(으)로 전환됨",
   "No block matches that.": "일치하는 블록이 없습니다.",
-  "No comments yet": "아직 댓글이 없습니다",
   "No versions yet": "아직 버전이 없습니다",
   "Nobody matches that.": "일치하는 사람이 없습니다.",
   "Notified User IDs": "알림을 받은 사용자 ID",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "행과 열.",
   "Run step": "단계 실행",
   "Save Version": "버전 저장",
-  "Select some words to comment on them.": "댓글을 달 단어를 선택하세요.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "포스트모템에서 단어를 선택하고 “댓글”을 누르거나, 포스트모템 전체에 댓글을 다세요.",
   "Sent to the customer": "고객에게 보냄",
   "Show resolved threads": "해결된 스레드 표시",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "왜 일어났는지: 증상 아래에 있는 원인.",
   "Words someone said, set apart.": "누군가 한 말을 본문과 구분해 표시.",
   "Write a comment. Type @ to mention someone.": "댓글을 작성하세요. @를 입력해 다른 사람을 멘션할 수 있습니다.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "함께 작성하세요. 모든 편집이 입력하는 즉시 모두에게 보입니다. 단어를 선택해 댓글을 달고, @를 입력해 다른 사람을 멘션하고, /를 입력해 블록을 추가하세요.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "무슨 일이 있었는지, 왜 일어났는지, 이제 무엇을 바꿀지 작성하세요. /를 입력하면 블록을, @를 입력하면 멘션할 사람을 고를 수 있습니다.",
   "Written Markdown": "기록된 Markdown",
   "You can read this postmortem, but not change it.": "이 포스트모템은 읽을 수 있지만 변경할 수는 없습니다.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "{{time}} 만료됨",
   "Please enter at least one email address.": "이메일 주소를 하나 이상 입력하세요.",
-  "Please enter a valid email address: {{email}}.": "유효한 이메일 주소를 입력하세요: {{email}}."
+  "Please enter a valid email address: {{email}}.": "유효한 이메일 주소를 입력하세요: {{email}}.",
+  "Hide comments": "댓글 숨기기",
+  "Show comments": "댓글 보기",
+  "Bold (text formatting)": "굵게"
 }

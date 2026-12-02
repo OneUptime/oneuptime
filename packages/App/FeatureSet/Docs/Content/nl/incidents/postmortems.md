@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Het postmortem openen
 
-Open het incident en klik in het zijmenu onder **Onderzoek** op **Postmortem**. De kaart **Postmortem** toont de **Status** en de **Eigenaren** van het postmortem, en daarna de feiten waarop het gebaseerd is, gelezen uit het incident: de **Ernst**, wanneer het is **Gestart**, de **Tijd tot bevestiging** en de **Tijd tot oplossing**, en hoe lang het **Duurde**. **Eigenaren toevoegen**, naast de eigenaren, maakt een persoon of team uit uw project daar meteen eigenaar van het incident.
+Open het incident en klik in het zijmenu onder **Onderzoek** op **Postmortem**. De kaart **Postmortem** toont de **Status** en de **Eigenaren** van het postmortem, en daaronder de feiten waarop het gebaseerd is, gelezen uit het incident: de **Ernst**, wanneer het is **Gestart**, en de **Tijd tot bevestiging** en de **Tijd tot oplossing**. Zolang het incident nog open is, staat er ook bij hoe lang het tot nu toe heeft geduurd (**Duurde**). Is het opgelost, dan staat **Duurde** er alleen bij als het heropend en opnieuw opgelost is, want anders is de duur gelijk aan de tijd tot oplossing. **Eigenaren toevoegen**, naast de eigenaren, maakt een persoon of team uit uw project daar meteen eigenaar van het incident.
 
 ### Beginnen met schrijven
 
-Klik in het postmortem, onder de feiten, en typ. De werkbalk erboven maakt uw tekst op: koppen, vet en cursief, lijsten en takenlijsten, links, code, tabellen en citaten. Typ `/` om een blok toe te voegen: **Incidenttijdlijn** voegt de statuswijzigingen en notities van het incident in als tabel, de oudste eerst, en **Postmortem-secties** de secties die een postmortem beantwoordt, van de samenvatting tot de geleerde lessen, elk met een regel die zegt wat erin hoort. Zolang het postmortem leeg is, biedt **Beginnen met**, eronder, hetzelfde aan, plus een sjabloon of een concept van OneUptime AI: zie [Beginnen met een sjabloon of een AI-concept](#beginnen-met-een-sjabloon-of-een-ai-concept).
+Klik in het postmortem, onder de feiten, en typ. Selecteer woorden om ze op te maken: een menu erboven, of eronder op een aanraakscherm, biedt **Vet**, **Cursief**, **Doorhalen**, **Code** en **Koppeling**. Koppen, lijsten, takenlijsten, tabellen en citaten zijn blokken. Typ `/` om een blok toe te voegen: **Incidenttijdlijn** voegt de statuswijzigingen en notities van het incident in als tabel, de oudste eerst, en **Postmortem-secties** de secties die een postmortem beantwoordt, van de samenvatting tot de geleerde lessen, elk met een regel die zegt wat erin hoort. Zolang het postmortem leeg is, biedt **Beginnen met**, eronder, hetzelfde aan, plus een sjabloon of een concept van OneUptime AI: zie [Beginnen met een sjabloon of een AI-concept](#beginnen-met-een-sjabloon-of-een-ai-concept).
 
 ### Samen schrijven
 
@@ -58,11 +58,11 @@ Een postmortem schrijven vereist de rol Projecteigenaar, Projectbeheerder, Proje
 
 ## Opmerkingen plaatsen en mensen vermelden
 
-Bespreek het postmortem waar het geschreven wordt. **Opmerkingen**, naast het postmortem op een breed scherm en er anders onder, toont de open discussies: eerst die bij woorden van het postmortem, in de volgorde waarin die woorden staan, daarna die bij het hele postmortem.
+Bespreek het postmortem waar het geschreven wordt. **Opmerkingen**, naast het postmortem op een breed scherm en er anders onder, toont de open discussies: eerst die bij woorden van het postmortem, in de volgorde waarin die woorden staan, daarna die bij het hele postmortem. Het paneel is te zien zolang er discussies openstaan, en de knop met hun aantal in de kop van de kaart, **Opmerkingen tonen** of **Opmerkingen verbergen**, toont en verbergt het.
 
-- Om een opmerking bij enkele woorden te plaatsen, selecteert u ze en klikt u op **Opmerking** in de werkbalk. De woorden blijven gemarkeerd zolang de discussie open is: klik erop om de discussie te openen, of klik op het citaat ervan in de discussie om ze terug te vinden.
-- Om een opmerking bij het hele postmortem te plaatsen, klikt u op **Opmerking toevoegen aan postmortem**.
-- Met **Antwoord** reageert u op een discussie, en **Oplossen** sluit haar. **Opgeloste discussies tonen** geeft de gesloten discussies weer, elk met wie haar heeft opgelost, en **Heropenen** opent er weer een.
+- Om een opmerking bij enkele woorden te plaatsen, selecteert u ze en klikt u op **Opmerking** in het menu erboven. De woorden blijven gemarkeerd zolang de discussie open is: klik erop om de discussie te openen, of klik op het citaat ervan in de discussie om ze terug te vinden.
+- Om een opmerking bij het hele postmortem te plaatsen, klikt u op **Opmerking toevoegen aan postmortem**, de plusknop bovenaan het paneel **Opmerkingen**. Bij een postmortem dat nog geen opmerkingen heeft, opent **Opmerkingen tonen** het paneel **Opmerkingen** met het vak voor de eerste opmerking.
+- Met **Antwoord** onder een discussie reageert u erop, en **Oplossen**, het vinkje bij haar eerste opmerking, sluit haar. **Opgeloste discussies tonen** geeft de gesloten discussies weer, elk met wie haar heeft opgelost, en **Heropenen**, waar **Oplossen** stond, opent er weer een.
 - In het menu **⋯** van een opmerking kan de schrijver haar **Bewerken**, en kunnen de schrijver, een Projecteigenaar of een Projectbeheerder haar **Verwijderen**. Wie de opmerking verwijdert waarmee een discussie begint, verwijdert ook de antwoorden erop.
 
 Om iemand te vermelden, typt u `@` en een deel van de naam, in het postmortem of in een opmerking, en kiest u de persoon uit de mensen van het project. Die krijgt per e-mail en push bericht, met de woorden rond de vermelding en een link naar het postmortem, tenzij die de instelling **Vermeld in een postmortem** wijzigt onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Incidenten**.
@@ -75,7 +75,7 @@ Opmerkingen plaatsen vereist de rol Projecteigenaar, Projectbeheerder, Projectli
 
 ## Versiegeschiedenis
 
-**Versiegeschiedenis**, in de kop van de kaart **Postmortem**, toont de eerdere versies van het postmortem, de nieuwste eerst:
+**Versiegeschiedenis**, in het menu **⋯** van de kaart **Postmortem**, toont de eerdere versies van het postmortem, de nieuwste eerst:
 
 - één telkens wanneer een bewerkingssessie eindigt die het heeft gewijzigd, aangeduid met wanneer die eindigde en wie het als laatste bewerkte;
 - één gemarkeerd als **Vóór de vervanging** telkens wanneer een sjabloon, een AI-concept of een herstel verving wat erin stond;
@@ -83,7 +83,7 @@ Opmerkingen plaatsen vereist de rol Projecteigenaar, Projectbeheerder, Projectli
 
 Klik op een versie om haar te lezen: **Wijzigingen sindsdien** toont de regels die sindsdien zijn toegevoegd en verwijderd, en **Zoals het was** toont de versie zoals ze was. **Deze versie herstellen** zet het postmortem terug zoals het toen was, voor iedereen die eraan schrijft. Wat er vlak daarvoor in stond, wordt eerst als versie bewaard, zodat ook een herstel ongedaan kan worden gemaakt.
 
-Om het postmortem elders te gebruiken, opent u het menu **⋯** naast **Versiegeschiedenis**: **Kopiëren als Markdown** kopieert het zoals het er nu uitziet, en **Markdown downloaden** slaat het op als een bestand met de naam van het incident, zoals `incident-42-postmortem.md`. Iedereen die het postmortem kan lezen, kan beide doen.
+Om het postmortem elders te gebruiken, opent u hetzelfde menu **⋯**: **Kopiëren als Markdown** kopieert het zoals het er nu uitziet, en **Markdown downloaden** slaat het op als een bestand met de naam van het incident, zoals `incident-42-postmortem.md`. Iedereen die het postmortem kan lezen, kan beide doen.
 
 Een versie opslaan vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Create Postmortem Version, en een versie herstellen vereist ook dat u het postmortem kunt schrijven. Versies lezen vereist hetzelfde als het incident lezen. Een versie verandert nooit, en alleen Projecteigenaren en Projectbeheerders kunnen er een verwijderen, via de API.
 

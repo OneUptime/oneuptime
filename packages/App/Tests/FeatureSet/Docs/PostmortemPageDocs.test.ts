@@ -427,9 +427,10 @@ describe("the Postmortem page's docs", () => {
     );
     expect(POSTMORTEM_WORKSPACE).toContain("<PostmortemCommentsPanel");
 
-    // ...no Save button, and Version History in the card's header.
+    // ...no Save button, and Version History in the card's ⋯.
     expect(POSTMORTEM_WORKSPACE).not.toContain("Save Changes");
-    expect(POSTMORTEM_WORKSPACE).toContain("title: VERSION_HISTORY,");
+    expect(POSTMORTEM_MORE_MENU).toContain("text={VERSION_HISTORY}");
+    expect(POSTMORTEM_WORKSPACE).toContain("onOpenHistory={");
     expectLabelDeclared(
       POSTMORTEM_HISTORY,
       "VERSION_HISTORY",

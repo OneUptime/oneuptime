@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Åbn postmortem
 
-Åbn hændelsen, og klik på **Postmortem** under **Undersøgelse** i dens sidemenu. Kortet **Postmortem** viser postmortemmens **Status** og **Ejere** og derefter de fakta, den skrives ud fra, aflæst på hændelsen: dens **Alvorlighed**, hvornår den er **Startet**, dens **Tid til bekræftelse** og **Tid til løsning**, og hvor længe den **Varede**. **Tilføj ejere** ved siden af ejerne gør en af projektets personer eller teams til ejer af hændelsen lige der.
+Åbn hændelsen, og klik på **Postmortem** under **Undersøgelse** i dens sidemenu. Kortet **Postmortem** viser postmortemmens **Status** og **Ejere** og under dem de fakta, den skrives ud fra, aflæst på hændelsen: dens **Alvorlighed**, hvornår den er **Startet**, og dens **Tid til bekræftelse** og **Tid til løsning**. Mens hændelsen stadig er åben, vises det også, hvor længe den har varet indtil nu (**Varede**). Når den er løst, vises **Varede** kun, hvis den er blevet genåbnet og løst igen, for ellers er varigheden lig med tiden til løsning. **Tilføj ejere** ved siden af ejerne gør en af projektets personer eller teams til ejer af hændelsen lige der.
 
 ### Begynd at skrive
 
-Klik i postmortem under fakta, og skriv. Værktøjslinjen over den formaterer din tekst: overskrifter, fed og kursiv, lister og opgavelister, links, kode, tabeller og citater. Skriv `/` for at tilføje en blok: **Hændelsestidslinje** indsætter hændelsens statusændringer og noter som en tabel, ældste først, og **Postmortem-afsnit** de afsnit, en postmortem besvarer, fra resuméet til erfaringerne, hver med en linje, der siger, hvad der hører til der. Så længe postmortem er tom, tilbyder **Start med** under den det samme og desuden en skabelon eller et udkast fra OneUptime AI: se [Start fra en skabelon eller et AI-udkast](#start-fra-en-skabelon-eller-et-ai-udkast).
+Klik i postmortem under fakta, og skriv. Markér ord for at formatere dem: en menu over dem, eller under dem på en touchskærm, tilbyder **Fed**, **Kursiv**, **Gennemstreget**, **Kode** og **Link**. Overskrifter, lister, opgavelister, tabeller og citater er blokke. Skriv `/` for at tilføje en blok: **Hændelsestidslinje** indsætter hændelsens statusændringer og noter som en tabel, ældste først, og **Postmortem-afsnit** de afsnit, en postmortem besvarer, fra resuméet til erfaringerne, hver med en linje, der siger, hvad der hører til der. Så længe postmortem er tom, tilbyder **Start med** under den det samme og desuden en skabelon eller et udkast fra OneUptime AI: se [Start fra en skabelon eller et AI-udkast](#start-fra-en-skabelon-eller-et-ai-udkast).
 
 ### Skriv den sammen
 
@@ -58,11 +58,11 @@ At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projek
 
 ## Kommentér og nævn personer
 
-Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem.
+Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem. Panelet vises, mens der er åbne tråde, og knappen med deres antal i kortets hoved, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
 
-- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i værktøjslinjen. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på trådens citat af dem for at finde dem.
-- For at kommentere hele postmortem skal du klikke på **Kommentér postmortem**.
-- **Svar** besvarer en tråd, og **Løs** lukker den. **Vis løste tråde** viser de lukkede, hver med, hvem der løste den, og **Genåbn** åbner en igen.
+- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i menuen over dem. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på trådens citat af dem for at finde dem.
+- For at kommentere hele postmortem skal du klikke på **Kommentér postmortem**, plusknappen øverst i **Kommentarer**. På en postmortem, som ingen har kommenteret endnu, åbner **Vis kommentarer** panelet **Kommentarer** med feltet til den første kommentar.
+- **Svar** under en tråd besvarer den, og **Løs**, fluebenet på dens første kommentar, lukker den. **Vis løste tråde** viser de lukkede, hver med, hvem der løste den, og **Genåbn**, som står i stedet for **Løs**, åbner en igen.
 - I en kommentars menu **⋯** kan dens forfatter redigere den med **Rediger**, og dens forfatter, en Projektejer eller en Projektadministrator kan slette den med **Slet**. Slettes den kommentar, der starter en tråd, slettes dens svar også.
 
 For at nævne nogen skal du skrive `@` og en del af personens navn, i postmortem eller i en kommentar, og vælge personen blandt projektets personer. Personen får besked på e-mail og push med ordene omkring omtalen og et link til postmortem, medmindre vedkommende ændrer sin indstilling **Nævnt i en postmortem** under **Brugerindstillinger → Notifikationsindstillinger** på fanen **Hændelser**.
@@ -75,7 +75,7 @@ At kommentere kræver rollen Projektejer, Projektadministrator, Projektmedlem, H
 
 ## Versionshistorik
 
-**Versionshistorik** i hovedet på kortet **Postmortem** viser postmortemmens tidligere versioner, nyeste først:
+**Versionshistorik** i menuen **⋯** på kortet **Postmortem** viser postmortemmens tidligere versioner, nyeste først:
 
 - én, hver gang en redigeringssession, der ændrede den, slutter, mærket med, hvornår den sluttede, og hvem der redigerede den sidst;
 - én markeret **Før den blev erstattet**, hver gang en skabelon, et AI-udkast eller en gendannelse erstattede det, den sagde;
@@ -83,7 +83,7 @@ At kommentere kræver rollen Projektejer, Projektadministrator, Projektmedlem, H
 
 Klik på en version for at læse den: **Ændringer siden da** viser de linjer, der er tilføjet og fjernet siden, og **Som den lød** viser versionen, som den var. **Gendan denne version** får postmortem til at lyde, som den gjorde dengang, for alle, der skriver den. Det, den sagde lige før, gemmes først som en version, så en gendannelse også kan fortrydes.
 
-For at bruge postmortem et andet sted skal du åbne menuen **⋯** ved siden af **Versionshistorik**: **Kopiér som Markdown** kopierer den, som den lyder nu, og **Download som Markdown** gemmer den som en fil opkaldt efter hændelsen, for eksempel `incident-42-postmortem.md`. Alle, der kan læse postmortem, kan gøre begge dele.
+For at bruge postmortem et andet sted skal du åbne den samme menu **⋯**: **Kopiér som Markdown** kopierer den, som den lyder nu, og **Download som Markdown** gemmer den som en fil opkaldt efter hændelsen, for eksempel `incident-42-postmortem.md`. Alle, der kan læse postmortem, kan gøre begge dele.
 
 At gemme en version kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Create Postmortem Version, og at gendanne en kræver desuden, at man kan skrive postmortem. At læse versioner kræver det samme som at læse hændelsen. En version ændres aldrig, og kun Projektejere og Projektadministratorer kan slette en, via API'et.
 

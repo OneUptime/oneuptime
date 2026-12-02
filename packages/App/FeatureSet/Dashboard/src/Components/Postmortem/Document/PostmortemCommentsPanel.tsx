@@ -16,13 +16,7 @@ import IncidentPostmortemComment from "Common/Models/DatabaseModels/IncidentPost
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import Button, {
-  ButtonSize,
-  ButtonStyleType,
-} from "Common/UI/Components/Button/Button";
-import EmptyState, {
-  EmptyStateSize,
-} from "Common/UI/Components/EmptyState/EmptyState";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import LazyMarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -60,11 +54,12 @@ export const COMMENTS_TITLE: string = translationKey("Comments");
 export const COMMENT_ON_POSTMORTEM: string = translationKey(
   "Comment on the Postmortem",
 );
-export const NO_COMMENTS_YET: string = translationKey("No comments yet");
 export const NO_COMMENTS_HELP: string = translationKey(
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.",
 );
 export const SHOW_RESOLVED: string = translationKey("Show resolved threads");
+export const SHOW_COMMENTS: string = translationKey("Show comments");
+export const HIDE_COMMENTS: string = translationKey("Hide comments");
 export const HIDE_RESOLVED: string = translationKey("Hide resolved threads");
 export const EDITED: string = translationKey("edited");
 export const DELETE_COMMENT_TITLE: string = translationKey("Delete Comment");
@@ -102,6 +97,8 @@ export interface ComponentProps {
   isModerator: boolean;
   currentUserId: string | null;
   getMentionCandidates: (query: string) => Promise<Array<MentionCandidate>>;
+  // Hides the discussion; left out where it cannot be hidden.
+  onClose?: (() => void) | undefined;
 }
 
 const idOf: (comment: IncidentPostmortemComment) => string = (
@@ -278,7 +275,7 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
     return (
       <div
         key={commentId}
-        className={isRoot ? "" : "mt-3 border-l-2 border-gray-100 pl-3"}
+        className={isRoot ? "" : "mt-3"}
         data-testid="postmortem-comment"
       >
         <div className="flex items-start gap-2">
@@ -291,66 +288,97 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
             size="xs"
           />
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="text-sm font-medium text-gray-900">{name}</span>
-              {comment.createdAt ? (
-                <span
-                  className="text-xs text-gray-500"
-                  title={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                    comment.createdAt,
-                  )}
-                >
-                  {OneUptimeDate.fromNow(comment.createdAt)}
+            <div className="flex min-h-8 items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                <span className="text-sm font-medium text-gray-900">
+                  {name}
                 </span>
+                {comment.createdAt ? (
+                  <span
+                    className="text-xs text-gray-500"
+                    title={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                      comment.createdAt,
+                    )}
+                  >
+                    {OneUptimeDate.fromNow(comment.createdAt)}
+                  </span>
+                ) : (
+                  <></>
+                )}
+                {comment.editedAt ? (
+                  <span className="text-xs text-gray-500">
+                    {translator.translateText(EDITED)}
+                  </span>
+                ) : (
+                  <></>
+                )}
+              </div>
+              {isRoot && props.canResolve ? (
+                <Button
+                  icon={thread.isResolved ? IconProp.Refresh : IconProp.Check}
+                  buttonStyle={ButtonStyleType.ICON}
+                  ariaLabel={thread.isResolved ? "Reopen" : "Resolve"}
+                  tooltip={thread.isResolved ? "Reopen" : "Resolve"}
+                  onClick={(): void => {
+                    void updateComment(thread.root, {
+                      isResolved: !thread.isResolved,
+                    });
+
+                    if (
+                      !thread.isResolved &&
+                      props.activeThreadId === commentId
+                    ) {
+                      props.onSelectThread(null);
+                    }
+                  }}
+                  dataTestId={
+                    thread.isResolved
+                      ? "postmortem-comment-reopen"
+                      : "postmortem-comment-resolve"
+                  }
+                />
               ) : (
                 <></>
               )}
-              {comment.editedAt ? (
-                <span className="text-xs text-gray-500">
-                  {translator.translateText(EDITED)}
-                </span>
+              {isOwn || props.isModerator ? (
+                <MoreMenu
+                  ariaLabel={translator.translateText("More actions")}
+                  isAriaLabelTranslated={true}
+                >
+                  {[
+                    ...(isOwn
+                      ? [
+                          <MoreMenuItem
+                            key="edit"
+                            icon={IconProp.Edit}
+                            text="Edit"
+                            onClick={(): void => {
+                              setEditing(commentId);
+                            }}
+                          />,
+                        ]
+                      : []),
+                    <MoreMenuItem
+                      key="delete"
+                      icon={IconProp.Trash}
+                      text="Delete"
+                      onClick={(): void => {
+                        setToDelete(comment);
+                      }}
+                    />,
+                  ]}
+                </MoreMenu>
               ) : (
                 <></>
               )}
             </div>
-            <div className="mt-0.5 text-sm text-gray-700 [&>div>*:first-child]:mt-0 [&>div>*:last-child]:mb-0">
+            <div className="text-sm text-gray-700 [&>div>*:first-child]:mt-0 [&>div>*:last-child]:mb-0">
               <LazyMarkdownViewer text={comment.note || ""} />
             </div>
           </div>
-          {isOwn || props.isModerator ? (
-            <MoreMenu
-              ariaLabel={translator.translateText("More actions")}
-              isAriaLabelTranslated={true}
-            >
-              {[
-                ...(isOwn
-                  ? [
-                      <MoreMenuItem
-                        key="edit"
-                        icon={IconProp.Edit}
-                        text="Edit"
-                        onClick={(): void => {
-                          setEditing(commentId);
-                        }}
-                      />,
-                    ]
-                  : []),
-                <MoreMenuItem
-                  key="delete"
-                  icon={IconProp.Trash}
-                  text="Delete"
-                  onClick={(): void => {
-                    setToDelete(comment);
-                  }}
-                />,
-              ]}
-            </MoreMenu>
-          ) : (
-            <></>
-          )}
         </div>
         {isRoot ? (
-          <div className="ml-9">
+          <div>
             {thread.replies.map(
               (reply: IncidentPostmortemComment): ReactElement => {
                 return renderComment(reply, thread, false);
@@ -424,51 +452,26 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
               dataTestId="postmortem-comment-reply"
             />
           </div>
-        ) : (
-          <div className="ml-9 mt-2 flex flex-wrap gap-1">
-            {props.canComment && !thread.isResolved ? (
-              <Button
-                title="Reply"
-                icon={IconProp.ArrowUturnLeft}
-                buttonStyle={ButtonStyleType.SECONDARY_LINK}
-                onClick={(): void => {
-                  setReplyingTo(threadId);
-                }}
-                dataTestId="postmortem-comment-reply-button"
-              />
-            ) : (
-              <></>
-            )}
-            {props.canResolve ? (
-              <Button
-                title={thread.isResolved ? "Reopen" : "Resolve"}
-                icon={thread.isResolved ? IconProp.Refresh : IconProp.Check}
-                buttonStyle={ButtonStyleType.SECONDARY_LINK}
-                onClick={(): void => {
-                  void updateComment(thread.root, {
-                    isResolved: !thread.isResolved,
-                  });
-
-                  if (!thread.isResolved && isActive) {
-                    props.onSelectThread(null);
-                  }
-                }}
-                dataTestId={
-                  thread.isResolved
-                    ? "postmortem-comment-reopen"
-                    : "postmortem-comment-resolve"
-                }
-              />
-            ) : (
-              <></>
-            )}
+        ) : props.canComment && !thread.isResolved ? (
+          <div className="ml-6 mt-1">
+            <Button
+              title="Reply"
+              buttonStyle={ButtonStyleType.SECONDARY_LINK}
+              onClick={(): void => {
+                setReplyingTo(threadId);
+              }}
+              dataTestId="postmortem-comment-reply-button"
+            />
           </div>
+        ) : (
+          <></>
         )}
       </li>
     );
   };
 
   const openCount: number = threads.open.length;
+  const hasThreads: boolean = openCount + threads.resolved.length > 0;
 
   return (
     <section
@@ -478,37 +481,48 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
       data-testid="postmortem-comments"
     >
       {/*
-       * Its title and how many threads are open on one line, the way to
-       * comment on all of the postmortem under them: a narrow rail beside
-       * the postmortem has no room for the three side by side.
+       * Its title, how many threads are open, and two quiet buttons: a
+       * comment on the whole postmortem, and hiding the discussion.
        */}
-      <div className="mb-4 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h3 className="text-sm font-semibold text-gray-900">
-            {translator.translateText(COMMENTS_TITLE)}
-          </h3>
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <h3 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold text-gray-900">
+          {translator.translateText(COMMENTS_TITLE)}
           {openCount > 0 ? (
-            <p className="text-xs text-gray-500">
+            <span className="whitespace-nowrap text-xs font-normal text-gray-500">
               {translator.translatePlural(OPEN_THREADS_COUNT, openCount)}
-            </p>
+            </span>
+          ) : (
+            <></>
+          )}
+        </h3>
+        <div className="flex shrink-0 items-center gap-1">
+          {props.canComment && !isWritingPageComment && hasThreads ? (
+            <Button
+              icon={IconProp.Add}
+              buttonStyle={ButtonStyleType.ICON}
+              ariaLabel={COMMENT_ON_POSTMORTEM}
+              tooltip={COMMENT_ON_POSTMORTEM}
+              onClick={(): void => {
+                setIsWritingPageComment(true);
+              }}
+              dataTestId="postmortem-comment-on-postmortem"
+            />
+          ) : (
+            <></>
+          )}
+          {props.onClose ? (
+            <Button
+              icon={IconProp.Close}
+              buttonStyle={ButtonStyleType.ICON}
+              ariaLabel={HIDE_COMMENTS}
+              tooltip={HIDE_COMMENTS}
+              onClick={props.onClose}
+              dataTestId="postmortem-comments-close"
+            />
           ) : (
             <></>
           )}
         </div>
-        {props.canComment && !isWritingPageComment ? (
-          <Button
-            title={COMMENT_ON_POSTMORTEM}
-            icon={IconProp.ChatBubbleLeft}
-            buttonStyle={ButtonStyleType.NORMAL}
-            buttonSize={ButtonSize.Small}
-            onClick={(): void => {
-              setIsWritingPageComment(true);
-            }}
-            dataTestId="postmortem-comment-on-postmortem"
-          />
-        ) : (
-          <></>
-        )}
       </div>
 
       {props.comments.error ? (
@@ -582,17 +596,34 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
+      {/*
+       * Nothing open: how to start a thread, and - with nothing at all to
+       * read - the box for a comment on the whole postmortem, right there.
+       */}
       {props.comments.hasLoaded &&
       openCount === 0 &&
       !props.pendingQuote &&
       !isWritingPageComment ? (
-        <EmptyState
-          id="postmortem-comments-empty"
-          icon={IconProp.ChatBubbleLeftRight}
-          title={NO_COMMENTS_YET}
-          description={NO_COMMENTS_HELP}
-          size={EmptyStateSize.Inline}
-        />
+        <div className="mb-4 space-y-3" data-testid="postmortem-comments-empty">
+          <p className="text-sm text-gray-500">
+            {translator.translateText(NO_COMMENTS_HELP)}
+          </p>
+          {props.canComment && !hasThreads ? (
+            <PostmortemCommentComposer
+              submitTitle={POST_COMMENT}
+              placeholder={WRITE_A_COMMENT}
+              getMentionCandidates={props.getMentionCandidates}
+              onSubmit={async (
+                draft: PostmortemCommentDraft,
+              ): Promise<void> => {
+                await createComment({ draft: draft });
+              }}
+              dataTestId="postmortem-comment-page"
+            />
+          ) : (
+            <></>
+          )}
+        </div>
       ) : (
         <></>
       )}

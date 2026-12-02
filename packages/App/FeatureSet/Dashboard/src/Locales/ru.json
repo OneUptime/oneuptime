@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Упоминание в постмортеме",
   "Moved to {{state}}": "Переход в состояние «{{state}}»",
   "No block matches that.": "Нет подходящего блока.",
-  "No comments yet": "Комментариев пока нет",
   "No versions yet": "Версий пока нет",
   "Nobody matches that.": "Никого не найдено.",
   "Notified User IDs": "ID уведомлённых пользователей",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Строки и столбцы.",
   "Run step": "Запустить шаг",
   "Save Version": "Сохранить версию",
-  "Select some words to comment on them.": "Выделите слова, чтобы их прокомментировать.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Выделите слова в постмортеме и нажмите «Комментарий» или прокомментируйте постмортем целиком.",
   "Sent to the customer": "Отправлено клиенту",
   "Show resolved threads": "Показать решённые обсуждения",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Почему это произошло: причина, скрытая за симптомами.",
   "Words someone said, set apart.": "Чьи-то слова, выделенные из текста.",
   "Write a comment. Type @ to mention someone.": "Напишите комментарий. Введите @, чтобы упомянуть кого-нибудь.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Пишите вместе: каждый видит правки по мере ввода. Выделите слова, чтобы прокомментировать их, введите @, чтобы упомянуть кого-нибудь, и /, чтобы добавить блок.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Опишите, что произошло, почему и что теперь изменится. Введите / для блоков, @ — чтобы упомянуть кого-нибудь.",
   "Written Markdown": "Записанный Markdown",
   "You can read this postmortem, but not change it.": "Вы можете читать этот постмортем, но не изменять его.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Истёк {{time}}",
   "Please enter at least one email address.": "Введите хотя бы один адрес электронной почты.",
-  "Please enter a valid email address: {{email}}.": "Введите корректный адрес электронной почты: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Введите корректный адрес электронной почты: {{email}}.",
+  "Hide comments": "Скрыть комментарии",
+  "Show comments": "Показать комментарии",
+  "Bold (text formatting)": "Полужирный"
 }

@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Åpne etteranalysen
 
-Åpne hendelsen, og klikk på **Etteranalyse** under **Undersøkelse** i sidemenyen. Kortet **Etteranalyse** viser etteranalysens **Status** og **Eiere**, og deretter faktaene den skrives ut fra, hentet fra hendelsen: **Alvorlighetsgrad**, når den **Startet**, **Tid til bekreftelse** og **Tid til løsning**, og hvor lenge den **Varte**. **Legg til eiere** ved siden av eierne gjør en person eller et team i prosjektet til eier av hendelsen der og da.
+Åpne hendelsen, og klikk på **Etteranalyse** under **Undersøkelse** i sidemenyen. Kortet **Etteranalyse** viser etteranalysens **Status** og **Eiere**, og under dem faktaene den skrives ut fra, hentet fra hendelsen: **Alvorlighetsgrad**, når den **Startet**, og **Tid til bekreftelse** og **Tid til løsning**. Mens hendelsen fortsatt er åpen, vises det også hvor lenge den har vart så langt (**Varte**). Når den er løst, vises **Varte** bare hvis den ble gjenåpnet og løst på nytt, for ellers er varigheten den samme som tiden til løsning. **Legg til eiere** ved siden av eierne gjør en person eller et team i prosjektet til eier av hendelsen der og da.
 
 ### Begynn å skrive
 
-Klikk i etteranalysen, under faktaene, og skriv. Verktøylinjen over den formaterer teksten din: overskrifter, fet og kursiv, lister og oppgavelister, lenker, kode, tabeller og sitater. Skriv `/` for å legge til en blokk: **Hendelsestidslinje** setter inn hendelsens tilstandsendringer og notater som en tabell, eldste først, og **Seksjoner for etteranalyse** seksjonene en etteranalyse svarer på, fra sammendraget til lærdommene, hver med en linje som sier hva som hører hjemme der. Så lenge etteranalysen er tom, tilbyr **Begynn med**, under den, det samme, og i tillegg en mal eller et utkast fra OneUptime AI: se [Start fra en mal eller et KI-utkast](#start-fra-en-mal-eller-et-ki-utkast).
+Klikk i etteranalysen, under faktaene, og skriv. Merk ord for å formatere dem: en meny over dem, eller under dem på en berøringsskjerm, tilbyr **Fet**, **Kursiv**, **Gjennomstreket**, **Kode** og **Lenke**. Overskrifter, lister, oppgavelister, tabeller og sitater er blokker. Skriv `/` for å legge til en blokk: **Hendelsestidslinje** setter inn hendelsens tilstandsendringer og notater som en tabell, eldste først, og **Seksjoner for etteranalyse** seksjonene en etteranalyse svarer på, fra sammendraget til lærdommene, hver med en linje som sier hva som hører hjemme der. Så lenge etteranalysen er tom, tilbyr **Begynn med**, under den, det samme, og i tillegg en mal eller et utkast fra OneUptime AI: se [Start fra en mal eller et KI-utkast](#start-fra-en-mal-eller-et-ki-utkast).
 
 ### Skriv den sammen
 
@@ -58,11 +58,11 @@ En redigeringsøkt avsluttes når ingen har redigert etteranalysen på to minutt
 
 ## Kommenter og nevn personer
 
-Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranalysen på en bred skjerm og ellers under den, viser de åpne trådene: først de som gjelder ord i etteranalysen, i den rekkefølgen ordene kommer, deretter de som gjelder hele etteranalysen.
+Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranalysen på en bred skjerm og ellers under den, viser de åpne trådene: først de som gjelder ord i etteranalysen, i den rekkefølgen ordene kommer, deretter de som gjelder hele etteranalysen. Panelet vises mens det finnes åpne tråder, og knappen med antallet deres i kortets overskrift, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
 
-- For å kommentere noen ord merker du dem og klikker på **Kommentar** i verktøylinjen. Ordene forblir uthevet mens tråden er åpen: klikk på dem for å åpne tråden, eller klikk på trådens sitat av dem for å finne dem.
-- For å kommentere hele etteranalysen klikker du på **Kommenter etteranalysen**.
-- **Svar** svarer på en tråd, og **Løs** lukker den. **Vis løste tråder** viser de lukkede, hver med hvem som løste den, og **Gjenåpne** åpner en igjen.
+- For å kommentere noen ord merker du dem og klikker på **Kommentar** i menyen over dem. Ordene forblir uthevet mens tråden er åpen: klikk på dem for å åpne tråden, eller klikk på trådens sitat av dem for å finne dem.
+- For å kommentere hele etteranalysen klikker du på **Kommenter etteranalysen**, plussknappen øverst i **Kommentarer**. På en etteranalyse som ingen har kommentert ennå, åpner **Vis kommentarer** panelet **Kommentarer** med feltet for den første kommentaren.
+- **Svar** under en tråd svarer på den, og **Løs**, haken på trådens første kommentar, lukker den. **Vis løste tråder** viser de lukkede, hver med hvem som løste den, og **Gjenåpne**, der **Løs** var, åpner en igjen.
 - I menyen **⋯** for en kommentar kan forfatteren redigere den med **Rediger**, og forfatteren, en Prosjekteier eller en Prosjektadministrator kan slette den med **Slett**. Sletter du kommentaren som starter en tråd, slettes også svarene på den.
 
 For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en kommentar, og velger personen blant personene i prosjektet. Personen får beskjed på e-post og push, med ordene rundt omtalen og en lenke til etteranalysen, med mindre vedkommende endrer innstillingen **Nevnt i en etteranalyse** under **Brukerinnstillinger → Varslingsinnstillinger**, på fanen **Hendelser**.
@@ -75,7 +75,7 @@ For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en
 
 ## Versjonshistorikk
 
-**Versjonshistorikk**, i overskriften på kortet **Etteranalyse**, viser etteranalysens tidligere versjoner, den nyeste først:
+**Versjonshistorikk**, i menyen **⋯** på kortet **Etteranalyse**, viser etteranalysens tidligere versjoner, den nyeste først:
 
 - én hver gang en redigeringsøkt som endret den, avsluttes, merket med når den ble avsluttet og hvem som redigerte den sist;
 - én merket **Før den ble erstattet** hver gang en mal, et KI-utkast eller en gjenoppretting erstattet det den sa;
@@ -83,7 +83,7 @@ For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en
 
 Klikk på en versjon for å lese den: **Endringer siden da** viser linjene som er lagt til og fjernet siden, og **Slik den lød** viser versjonen slik den var. **Gjenopprett denne versjonen** får etteranalysen til å lyde slik den gjorde, for alle som skriver den. Det den sa rett før, tas først vare på som en versjon, så en gjenoppretting kan også angres.
 
-For å bruke etteranalysen et annet sted åpner du menyen **⋯** ved siden av **Versjonshistorikk**: **Kopier som Markdown** kopierer den slik den lyder nå, og **Last ned Markdown** lagrer den som en fil oppkalt etter hendelsen, for eksempel `incident-42-postmortem.md`. Alle som kan lese etteranalysen, kan gjøre begge deler.
+For å bruke etteranalysen et annet sted åpner du den samme menyen **⋯**: **Kopier som Markdown** kopierer den slik den lyder nå, og **Last ned Markdown** lagrer den som en fil oppkalt etter hendelsen, for eksempel `incident-42-postmortem.md`. Alle som kan lese etteranalysen, kan gjøre begge deler.
 
 Å lagre en versjon krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Create Postmortem Version, og å gjenopprette en krever i tillegg at man kan skrive etteranalysen. Å lese versjoner krever det samme som å lese hendelsen. En versjon endres aldri, og bare Prosjekteiere og Prosjektadministratorer kan slette en, via API-et.
 

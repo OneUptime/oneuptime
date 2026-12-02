@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "أُشير إليك في تقرير ما بعد الحادثة",
   "Moved to {{state}}": "انتقلت إلى الحالة {{state}}",
   "No block matches that.": "لا توجد كتلة تطابق ذلك.",
-  "No comments yet": "لا توجد تعليقات بعد",
   "No versions yet": "لا توجد إصدارات بعد",
   "Nobody matches that.": "لا يوجد أحد يطابق ذلك.",
   "Notified User IDs": "معرّفات المستخدمين المُبلَّغين",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "صفوف وأعمدة.",
   "Run step": "تشغيل الخطوة",
   "Save Version": "حفظ الإصدار",
-  "Select some words to comment on them.": "حدّد بعض الكلمات للتعليق عليها.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "حدّد كلمات في تقرير ما بعد الحادثة واضغط «تعليق»، أو علّق على التقرير كله.",
   "Sent to the customer": "أُرسل إلى العميل",
   "Show resolved threads": "إظهار سلاسل التعليقات المحلولة",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "لماذا حدث ذلك: السبب الكامن وراء الأعراض.",
   "Words someone said, set apart.": "كلمات قالها أحدهم، مميَّزة عن بقية النص.",
   "Write a comment. Type @ to mention someone.": "اكتب تعليقًا. اكتب @ للإشارة إلى شخص ما.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "اكتبه مع فريقك: يرى الجميع كل تعديل لحظة كتابته. حدّد كلمات للتعليق عليها، واكتب @ للإشارة إلى شخص ما، أو / لإضافة كتلة.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "صِف ما حدث ولماذا وما الذي سيتغير الآن. اكتب / لإدراج كتلة، أو @ للإشارة إلى شخص ما.",
   "Written Markdown": "نص Markdown المكتوب",
   "You can read this postmortem, but not change it.": "يمكنك قراءة تقرير ما بعد الحادثة هذا، لكن لا يمكنك تغييره.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "انتهت الصلاحية {{time}}",
   "Please enter at least one email address.": "يرجى إدخال عنوان بريد إلكتروني واحد على الأقل.",
-  "Please enter a valid email address: {{email}}.": "يرجى إدخال عنوان بريد إلكتروني صالح: {{email}}."
+  "Please enter a valid email address: {{email}}.": "يرجى إدخال عنوان بريد إلكتروني صالح: {{email}}.",
+  "Hide comments": "إخفاء التعليقات",
+  "Show comments": "إظهار التعليقات",
+  "Bold (text formatting)": "غامق"
 }

@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Öppna efteranalysen
 
-Öppna incidenten och klicka på **Efteranalys** under **Utredning** i dess sidomeny. Kortet **Efteranalys** visar efteranalysens **Status** och **Ägare**, och sedan de fakta från incidenten som den skrivs utifrån: **Allvarlighetsgrad**, **Startade** (när incidenten startade), **Tid till bekräftelse**, **Tid till lösning** och **Varade** (hur länge den varade). **Lägg till ägare** bredvid ägarna gör en person eller ett team i projektet till ägare av incidenten direkt där.
+Öppna incidenten och klicka på **Efteranalys** under **Utredning** i dess sidomeny. Kortet **Efteranalys** visar efteranalysens **Status** och **Ägare**, och sedan, under dem, de fakta från incidenten som den skrivs utifrån: **Allvarlighetsgrad**, **Startade** (när incidenten startade), **Tid till bekräftelse** och **Tid till lösning**. Medan incidenten fortfarande är öppen visas också **Varade** (hur länge den har pågått hittills). När den är löst visas **Varade** bara om den öppnades igen och löstes på nytt, eftersom värdet annars är detsamma som tiden till lösning. **Lägg till ägare** bredvid ägarna gör en person eller ett team i projektet till ägare av incidenten direkt där.
 
 ### Börja skriva
 
-Klicka i efteranalysen, under fakta, och skriv. Verktygsfältet ovanför den formaterar din text: rubriker, fetstil och kursiv, listor och uppgiftslistor, länkar, kod, tabeller och citat. Skriv `/` för att lägga till ett block: **Incidentens tidslinje** infogar incidentens tillståndsändringar och anteckningar som en tabell, den äldsta först, och **Avsnitt för efteranalys** de avsnitt som en efteranalys besvarar, från sammanfattningen till lärdomarna, vart och ett med en rad som säger vad som hör hemma där. Så länge efteranalysen är tom erbjuder **Börja med**, under den, samma sak, och dessutom en mall eller ett utkast av OneUptime AI: se [Börja från en mall eller ett AI-utkast](#börja-från-en-mall-eller-ett-ai-utkast).
+Klicka i efteranalysen, under fakta, och skriv. Markera ord för att formatera dem: en meny ovanför dem, eller under dem på en pekskärm, erbjuder **Fet**, **Kursiv**, **Genomstruken**, **Kod** och **Länk**. Rubriker, listor, uppgiftslistor, tabeller och citat är block. Skriv `/` för att lägga till ett block: **Incidentens tidslinje** infogar incidentens tillståndsändringar och anteckningar som en tabell, den äldsta först, och **Avsnitt för efteranalys** de avsnitt som en efteranalys besvarar, från sammanfattningen till lärdomarna, vart och ett med en rad som säger vad som hör hemma där. Så länge efteranalysen är tom erbjuder **Börja med**, under den, samma sak, och dessutom en mall eller ett utkast av OneUptime AI: se [Börja från en mall eller ett AI-utkast](#börja-från-en-mall-eller-ett-ai-utkast).
 
 ### Skriv den tillsammans
 
@@ -58,11 +58,11 @@ Att skriva en efteranalys kräver rollen Projektägare, Projektadministratör, P
 
 ## Kommentera och nämn personer
 
-Diskutera efteranalysen där den skrivs. **Kommentarer**, bredvid efteranalysen på en bred skärm och annars under den, visar de öppna trådarna: först de som gäller efteranalysens ord, i den ordning orden kommer, och sedan de som gäller hela efteranalysen.
+Diskutera efteranalysen där den skrivs. **Kommentarer**, bredvid efteranalysen på en bred skärm och annars under den, visar de öppna trådarna: först de som gäller efteranalysens ord, i den ordning orden kommer, och sedan de som gäller hela efteranalysen. Panelen visas så länge det finns öppna trådar, och knappen i kortets rubrikrad som räknar dem, **Visa kommentarer** eller **Dölj kommentarer**, visar och döljer den.
 
-- För att kommentera några ord markerar du dem och klickar på **Kommentar** i verktygsfältet. Orden förblir markerade så länge tråden är öppen: klicka på dem för att öppna tråden, eller klicka på trådens citat av dem för att hitta dem.
-- För att kommentera hela efteranalysen klickar du på **Kommentera efteranalysen**.
-- **Svar** besvarar en tråd, och **Lös** stänger den. **Visa lösta trådar** visar de stängda, var och en med vem som löste den, och **Öppna igen** öppnar en av dem på nytt.
+- För att kommentera några ord markerar du dem och klickar på **Kommentar** i menyn ovanför dem. Orden förblir markerade så länge tråden är öppen: klicka på dem för att öppna tråden, eller klicka på trådens citat av dem för att hitta dem.
+- För att kommentera hela efteranalysen klickar du på **Kommentera efteranalysen**, plusknappen högst upp i **Kommentarer**. På en efteranalys som ingen har kommenterat ännu öppnar **Visa kommentarer** panelen **Kommentarer** med rutan för den första kommentaren.
+- **Svar**, under en tråd, besvarar den, och **Lös**, bocken på dess första kommentar, stänger den. **Visa lösta trådar** visar de stängda, var och en med vem som löste den, och **Öppna igen**, där **Lös** fanns, öppnar en av dem på nytt.
 - I en kommentars meny **⋯** kan dess skribent välja **Redigera**, och dess skribent, en Projektägare eller en Projektadministratör kan välja **Ta bort**. Att ta bort kommentaren som inleder en tråd tar också bort dess svar.
 
 För att nämna någon skriver du `@` och en del av namnet, i efteranalysen eller i en kommentar, och väljer personen bland projektets personer. De som nämns får besked via e-post och push, med orden runt omnämnandet och en länk till efteranalysen, om de inte ändrar sin inställning **Nämnd i en efteranalys** under **Användarinställningar → Aviseringsinställningar**, på fliken **Incidenter**.
@@ -75,7 +75,7 @@ Att kommentera kräver rollen Projektägare, Projektadministratör, Projektmedle
 
 ## Versionshistorik
 
-**Versionshistorik**, i rubrikraden på kortet **Efteranalys**, visar efteranalysens tidigare versioner, den nyaste först:
+**Versionshistorik**, i menyn **⋯** på kortet **Efteranalys**, visar efteranalysens tidigare versioner, den nyaste först:
 
 - en varje gång en redigeringssession som ändrade den slutar, med när den slutade och vem som redigerade sist;
 - en märkt **Innan den ersattes** varje gång en mall, ett AI-utkast eller en återställning ersatte det den sa;
@@ -83,7 +83,7 @@ Att kommentera kräver rollen Projektägare, Projektadministratör, Projektmedle
 
 Klicka på en version för att läsa den: **Ändringar sedan dess** visar de rader som har lagts till och tagits bort sedan dess, och **Som den löd** visar versionen som den var. **Återställ den här versionen** får efteranalysen att lyda som den gjorde då, för alla som skriver i den. Det den sa precis innan sparas först som en version, så att även en återställning kan ångras.
 
-För att ta med efteranalysen någon annanstans öppnar du menyn **⋯** bredvid **Versionshistorik**: **Kopiera som Markdown** kopierar den som den lyder nu, och **Ladda ner Markdown** sparar den som en fil som är uppkallad efter incidenten, till exempel `incident-42-postmortem.md`. Alla som kan läsa efteranalysen kan göra båda.
+För att ta med efteranalysen någon annanstans öppnar du samma meny **⋯**: **Kopiera som Markdown** kopierar den som den lyder nu, och **Ladda ner Markdown** sparar den som en fil som är uppkallad efter incidenten, till exempel `incident-42-postmortem.md`. Alla som kan läsa efteranalysen kan göra båda.
 
 Att spara en version kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med behörigheten Create Postmortem Version, och att återställa en kräver dessutom att man kan skriva efteranalysen. Att läsa versioner kräver samma sak som att läsa incidenten. En version ändras aldrig, och bara Projektägare och Projektadministratörer kan ta bort en, via API:et.
 

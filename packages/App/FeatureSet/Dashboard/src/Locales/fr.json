@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Mentionné dans un post-mortem",
   "Moved to {{state}}": "Passage à l'état {{state}}",
   "No block matches that.": "Aucun bloc ne correspond.",
-  "No comments yet": "Aucun commentaire pour l'instant",
   "No versions yet": "Aucune version pour l'instant",
   "Nobody matches that.": "Personne ne correspond.",
   "Notified User IDs": "ID des utilisateurs notifiés",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Des lignes et des colonnes.",
   "Run step": "Exécuter l’étape",
   "Save Version": "Enregistrer la version",
-  "Select some words to comment on them.": "Sélectionnez quelques mots pour les commenter.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Sélectionnez des mots dans le post-mortem et appuyez sur Commentaire, ou commentez l'ensemble du post-mortem.",
   "Sent to the customer": "Envoyé au client",
   "Show resolved threads": "Afficher les discussions résolues",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Pourquoi c'est arrivé : la cause derrière les symptômes.",
   "Words someone said, set apart.": "Les paroles de quelqu'un, mises en retrait.",
   "Write a comment. Type @ to mention someone.": "Écrivez un commentaire. Tapez @ pour mentionner quelqu'un.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Rédigez-le ensemble : chacun voit chaque modification au fil de la saisie. Sélectionnez des mots pour les commenter, tapez @ pour mentionner quelqu'un et / pour ajouter un bloc.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Écrivez ce qui s'est passé, pourquoi, et ce qui change maintenant. Tapez / pour les blocs, @ pour mentionner quelqu'un.",
   "Written Markdown": "Markdown écrit",
   "You can read this postmortem, but not change it.": "Vous pouvez lire ce post-mortem, mais pas le modifier.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Expiré {{time}}",
   "Please enter at least one email address.": "Veuillez saisir au moins une adresse e-mail.",
-  "Please enter a valid email address: {{email}}.": "Veuillez saisir une adresse e-mail valide : {{email}}."
+  "Please enter a valid email address: {{email}}.": "Veuillez saisir une adresse e-mail valide : {{email}}.",
+  "Hide comments": "Masquer les commentaires",
+  "Show comments": "Afficher les commentaires",
+  "Bold (text formatting)": "Gras"
 }

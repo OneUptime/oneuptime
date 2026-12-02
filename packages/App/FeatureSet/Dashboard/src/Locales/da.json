@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Nævnt i en postmortem",
   "Moved to {{state}}": "Skiftet til {{state}}",
   "No block matches that.": "Ingen blok matcher det.",
-  "No comments yet": "Ingen kommentarer endnu",
   "No versions yet": "Ingen versioner endnu",
   "Nobody matches that.": "Ingen matcher det.",
   "Notified User IDs": "Id'er for underrettede brugere",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Rækker og kolonner.",
   "Run step": "Kør trin",
   "Save Version": "Gem version",
-  "Select some words to comment on them.": "Markér nogle ord for at kommentere dem.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Markér ord i postmortem, og tryk på Kommentar, eller kommentér hele postmortem.",
   "Sent to the customer": "Sendt til kunden",
   "Show resolved threads": "Vis løste tråde",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Hvorfor det skete: årsagen bag symptomerne.",
   "Words someone said, set apart.": "Ord, som nogen har sagt, sat for sig.",
   "Write a comment. Type @ to mention someone.": "Skriv en kommentar. Skriv @ for at nævne nogen.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Skriv den sammen: alle ser hver ændring, mens den skrives. Markér ord for at kommentere dem, skriv @ for at nævne nogen og / for at tilføje en blok.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Skriv, hvad der skete, hvorfor, og hvad der ændres nu. Skriv / for blokke, @ for at nævne nogen.",
   "Written Markdown": "Markdown skrevet til hændelsen",
   "You can read this postmortem, but not change it.": "Du kan læse denne postmortem, men ikke ændre den.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Udløb {{time}}",
   "Please enter at least one email address.": "Indtast mindst én e-mailadresse.",
-  "Please enter a valid email address: {{email}}.": "Indtast en gyldig e-mailadresse: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Indtast en gyldig e-mailadresse: {{email}}.",
+  "Hide comments": "Skjul kommentarer",
+  "Show comments": "Vis kommentarer",
+  "Bold (text formatting)": "Fed"
 }

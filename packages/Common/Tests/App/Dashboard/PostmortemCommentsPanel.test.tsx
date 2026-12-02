@@ -298,7 +298,7 @@ describe("the threads", () => {
     expect(onSelectThreadMock).toHaveBeenLastCalledWith(null);
   });
 
-  test("with none open, it says how to start one", () => {
+  test("with none at all, it says how to start one, with the box for the first comment right there", () => {
     renderPanel({
       comments: {
         comments: [],
@@ -308,12 +308,14 @@ describe("the threads", () => {
       },
     });
 
-    expect(screen.getByText("No comments yet")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Select words in the postmortem and press Comment, or comment on the whole postmortem.",
       ),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("postmortem-comment-page-text")).toBeVisible();
+    // Nothing to add to with a button of its own: the box is the way.
+    expect(screen.queryByTestId("postmortem-comment-on-postmortem")).toBeNull();
   });
 
   test("comments that did not load say so, with a way to try again", () => {

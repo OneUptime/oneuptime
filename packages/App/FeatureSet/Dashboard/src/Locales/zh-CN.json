@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "在事后分析中被提及",
   "Moved to {{state}}": "状态变为 {{state}}",
   "No block matches that.": "没有匹配的块。",
-  "No comments yet": "还没有评论",
   "No versions yet": "还没有版本",
   "Nobody matches that.": "没有匹配的人。",
   "Notified User IDs": "已通知的用户 ID",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "行和列。",
   "Run step": "运行步骤",
   "Save Version": "保存版本",
-  "Select some words to comment on them.": "选中一些文字即可发表评论。",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "在事后分析中选中文字并点击“评论”，或对整篇事后分析发表评论。",
   "Sent to the customer": "已发送给客户",
   "Show resolved threads": "显示已解决的讨论",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "为什么会发生：症状背后的原因。",
   "Words someone said, set apart.": "将某人说的话单独突出显示。",
   "Write a comment. Type @ to mention someone.": "写评论。输入 @ 提及某人。",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "一起撰写：每次编辑都会在输入时实时呈现给所有人。选中文字即可评论，输入 @ 提及某人，输入 / 添加块。",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "写下发生了什么、原因以及接下来要改变什么。输入 / 插入块，输入 @ 提及某人。",
   "Written Markdown": "已写入的 Markdown",
   "You can read this postmortem, but not change it.": "您可以查看此事后分析，但不能更改它。",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "已于 {{time}} 过期",
   "Please enter at least one email address.": "请至少输入一个电子邮箱地址。",
-  "Please enter a valid email address: {{email}}.": "请输入有效的电子邮箱地址：{{email}}。"
+  "Please enter a valid email address: {{email}}.": "请输入有效的电子邮箱地址：{{email}}。",
+  "Hide comments": "隐藏评论",
+  "Show comments": "显示评论",
+  "Bold (text formatting)": "粗体"
 }

@@ -636,8 +636,11 @@ test.describe("an incident's Postmortem page", () => {
       facts.getByTestId("postmortem-fact-time-to-resolve"),
     ).toContainText("23 minutes");
 
-    // The editor's toolbar, for someone who may write it.
-    await expect(page.getByRole("button", { name: "Heading 2" })).toBeVisible();
+    // Ready to write, and nothing over it: no toolbar until words are selected.
+    await expect(editor(page)).toHaveAttribute("contenteditable", "true");
+    await expect(page.getByTestId("collaborative-editor-toolbar")).toHaveCount(
+      0,
+    );
 
     // The discussion beside it: the thread on words quotes them.
     const comments: Locator = page.getByTestId("postmortem-comments");
@@ -728,6 +731,13 @@ test.describe("an incident's Postmortem page", () => {
       }
     }, "Writes failed");
 
+    // Selected words bring the menu over them: their marks, a link, and Comment.
+    const menu: Locator = page.getByTestId("collaborative-editor-toolbar");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Bold" })).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Link" })).toBeVisible();
+    await screenshot(page, "tab-selection-menu", false);
+
     await page.getByTestId("collaborative-editor-comment").click();
 
     const box: Locator = page.getByTestId("postmortem-comment-new-thread");
@@ -807,7 +817,8 @@ test.describe("an incident's Postmortem page", () => {
   }) => {
     await openWritten(page);
 
-    await page.getByRole("button", { name: "Version History" }).click();
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+    await page.getByRole("menuitem", { name: "Version History" }).click();
 
     const history: Locator = page.getByTestId("postmortem-history");
     await expect(history.getByTestId("postmortem-version")).toHaveCount(3);
@@ -847,6 +858,9 @@ test.describe("an incident's Postmortem page", () => {
     const start: Locator = page.getByTestId("postmortem-quick-start");
     await expect(start).toBeVisible();
 
+    // No discussion yet: none beside the postmortem until Comments asks for it.
+    await expect(page.getByTestId("postmortem-comments")).toHaveCount(0);
+
     for (const name of [
       "Postmortem Sections",
       "Apply Template",
@@ -870,6 +884,14 @@ test.describe("an incident's Postmortem page", () => {
     }
 
     await screenshot(page, "tab-empty");
+
+    await page.getByTestId("postmortem-comments-toggle").click();
+    await expect(page.getByTestId("postmortem-comments")).toBeVisible();
+    await expect(
+      page.getByTestId("postmortem-comment-page-text"),
+    ).toBeVisible();
+    await page.getByTestId("postmortem-comments-close").click();
+    await expect(page.getByTestId("postmortem-comments")).toHaveCount(0);
 
     await start.getByRole("button", { name: "Postmortem Sections" }).click();
     await expect(editor(page).locator("h2").first()).toHaveText("Summary");

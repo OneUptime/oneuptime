@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "पोस्टमॉर्टम में मेंशन किया गया",
   "Moved to {{state}}": "{{state}} स्थिति में ले जाया गया",
   "No block matches that.": "इससे कोई ब्लॉक मेल नहीं खाता।",
-  "No comments yet": "अभी कोई टिप्पणी नहीं",
   "No versions yet": "अभी कोई संस्करण नहीं",
   "Nobody matches that.": "इससे कोई मेल नहीं खाता।",
   "Notified User IDs": "सूचित किए गए उपयोगकर्ताओं की ID",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "पंक्तियाँ और कॉलम।",
   "Run step": "चरण चलाएँ",
   "Save Version": "संस्करण सहेजें",
-  "Select some words to comment on them.": "टिप्पणी करने के लिए कुछ शब्द चुनें।",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "पोस्टमॉर्टम में शब्द चुनें और “टिप्पणी” दबाएँ, या पूरे पोस्टमॉर्टम पर टिप्पणी करें।",
   "Sent to the customer": "ग्राहक को भेजा गया",
   "Show resolved threads": "सुलझाए गए थ्रेड दिखाएँ",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "यह क्यों हुआ: लक्षणों के पीछे का कारण।",
   "Words someone said, set apart.": "किसी के कहे गए शब्द, अलग से दिखाए गए।",
   "Write a comment. Type @ to mention someone.": "टिप्पणी लिखें। किसी को मेंशन करने के लिए @ टाइप करें।",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "इसे मिलकर लिखें: हर कोई हर बदलाव को टाइप होते ही देखता है। टिप्पणी करने के लिए शब्द चुनें, किसी को मेंशन करने के लिए @ और ब्लॉक जोड़ने के लिए / टाइप करें।",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "लिखें कि क्या हुआ, क्यों हुआ, और अब क्या बदलेगा। ब्लॉक के लिए / टाइप करें, किसी को मेंशन करने के लिए @।",
   "Written Markdown": "लिखा गया Markdown",
   "You can read this postmortem, but not change it.": "आप यह पोस्टमॉर्टम पढ़ सकते हैं, पर इसे बदल नहीं सकते।",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "{{time}} समाप्त हुआ",
   "Please enter at least one email address.": "कृपया कम से कम एक ईमेल पता दर्ज करें।",
-  "Please enter a valid email address: {{email}}.": "कृपया एक मान्य ईमेल पता दर्ज करें: {{email}}।"
+  "Please enter a valid email address: {{email}}.": "कृपया एक मान्य ईमेल पता दर्ज करें: {{email}}।",
+  "Hide comments": "टिप्पणियाँ छिपाएँ",
+  "Show comments": "टिप्पणियाँ दिखाएँ",
+  "Bold (text formatting)": "बोल्ड"
 }

@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Vermeld in een postmortem",
   "Moved to {{state}}": "Overgegaan naar {{state}}",
   "No block matches that.": "Geen blok komt daarmee overeen.",
-  "No comments yet": "Nog geen opmerkingen",
   "No versions yet": "Nog geen versies",
   "Nobody matches that.": "Niemand komt daarmee overeen.",
   "Notified User IDs": "ID's van op de hoogte gebrachte gebruikers",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Rijen en kolommen.",
   "Run step": "Stap uitvoeren",
   "Save Version": "Versie opslaan",
-  "Select some words to comment on them.": "Selecteer een paar woorden om er een opmerking bij te plaatsen.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Selecteer woorden in de postmortem en druk op Opmerking, of plaats een opmerking bij de hele postmortem.",
   "Sent to the customer": "Naar de klant gestuurd",
   "Show resolved threads": "Opgeloste discussies tonen",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Waarom het gebeurde: de oorzaak achter de symptomen.",
   "Words someone said, set apart.": "Woorden van iemand, apart gezet.",
   "Write a comment. Type @ to mention someone.": "Schrijf een opmerking. Typ @ om iemand te vermelden.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Schrijf hem samen: iedereen ziet elke bewerking terwijl die wordt getypt. Selecteer woorden om er een opmerking bij te plaatsen, typ @ om iemand te vermelden en / om een blok toe te voegen.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Schrijf op wat er gebeurde, waarom, en wat er nu verandert. Typ / voor blokken, @ om iemand te vermelden.",
   "Written Markdown": "Naar incident geschreven Markdown",
   "You can read this postmortem, but not change it.": "U kunt deze postmortem lezen, maar niet wijzigen.",
@@ -71305,5 +71302,8 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Verlopen {{time}}",
   "Please enter at least one email address.": "Voer ten minste één e-mailadres in.",
-  "Please enter a valid email address: {{email}}.": "Voer een geldig e-mailadres in: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Voer een geldig e-mailadres in: {{email}}.",
+  "Hide comments": "Opmerkingen verbergen",
+  "Show comments": "Opmerkingen tonen",
+  "Bold (text formatting)": "Vet"
 }
