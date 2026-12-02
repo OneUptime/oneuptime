@@ -1706,7 +1706,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                                 onClick={() => {
                                   setCurrentFormStepId(step.id);
                                 }}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors duration-150 ease-out hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors duration-150 ease-out hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
                               >
                                 {state === FormStepState.COMPLETED ? (
                                   <svg
@@ -1741,7 +1741,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                               <span
                                 aria-current="step"
                                 data-testid={`compact-form-step-${step.id}`}
-                                className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
                               >
                                 <span
                                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-600"
@@ -1759,7 +1759,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                           <li key={step.id} className="shrink-0">
                             <span
                               data-testid={`compact-form-step-${step.id}`}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-gray-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-gray-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
                             >
                               <span
                                 className="h-1.5 w-1.5 shrink-0 rounded-full bg-gray-300"
