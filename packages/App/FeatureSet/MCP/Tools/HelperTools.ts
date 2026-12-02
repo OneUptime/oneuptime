@@ -198,8 +198,7 @@ COMMON WORKFLOWS:
 function createResourceInfoTool(): McpToolInfo {
   return {
     name: "oneuptime_list_resources",
-    description:
-      "List available OneUptime resources and their tools.",
+    description: "List available OneUptime resources and their tools.",
     inputSchema: {
       type: "object",
       properties: {
@@ -623,7 +622,9 @@ function handleListResourcesTool(
   let toolset: McpToolsetName | undefined = undefined;
   if (typeof rawToolset === "string" && rawToolset.trim().length > 0) {
     const normalizedToolset: string = rawToolset.trim().toLowerCase();
-    if (!AVAILABLE_TOOLSET_NAMES.includes(normalizedToolset as McpToolsetName)) {
+    if (
+      !AVAILABLE_TOOLSET_NAMES.includes(normalizedToolset as McpToolsetName)
+    ) {
       throw new Error(
         `Unknown toolset "${rawToolset}". Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
       );

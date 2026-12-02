@@ -415,7 +415,9 @@ describe("OperatorCommands", () => {
       expect(script).toContain("function __oneuptime_using_resource");
       expect(script).toContain("function __oneuptime_contexts");
       // Resources far past alphabetical index 40 are registered and supported
-      expect(script).toContain('complete -c oneuptime -n "__fish_use_subcommand" -a "workflow"');
+      expect(script).toContain(
+        'complete -c oneuptime -n "__fish_use_subcommand" -a "workflow"',
+      );
       expect(script).toContain(
         'complete -c oneuptime -n "__oneuptime_using_resource" -a "list"',
       );

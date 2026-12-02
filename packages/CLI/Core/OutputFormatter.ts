@@ -419,7 +419,20 @@ const YAML_AMBIGUOUS_SCALAR: RegExp =
   /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.inf|\.nan)$/i;
 
 const YAML_NEEDS_QUOTING: RegExp =
-  /(?:^[\s-?:,[\]{}#&*!|>'"%@`]|[\s]$|:\s|:#|\s#|[\x00-\x1f\x7f])/;
+  /(?:^[\s-?:,[\]{}#&*!|>'"%@`]|[\s]$|:\s|:#|\s#)/;
+
+function hasYamlControlChar(value: string, allowNewline: boolean): boolean {
+  for (let i: number = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (allowNewline && (code === 0x0a || code === 0x09)) {
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const YAML_SAFE_KEY: RegExp = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
@@ -436,7 +449,7 @@ function formatYamlString(value: string, indent: number): string {
   }
 
   // Use a YAML block scalar for clean multi-line strings without control chars.
-  if (value.includes("\n") && !/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) {
+  if (value.includes("\n") && !hasYamlControlChar(value, true)) {
     const chomp: string = value.endsWith("\n") ? "|" : "|-";
     const pad: string = " ".repeat(indent + 2);
     const body: string = (value.endsWith("\n") ? value.slice(0, -1) : value)
@@ -451,6 +464,7 @@ function formatYamlString(value: string, indent: number): string {
   if (
     YAML_AMBIGUOUS_SCALAR.test(value) ||
     YAML_NEEDS_QUOTING.test(value) ||
+    hasYamlControlChar(value, false) ||
     value.includes("\n")
   ) {
     return JSON.stringify(value);

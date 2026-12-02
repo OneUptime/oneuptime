@@ -398,9 +398,12 @@ function levenshteinDistance(a: string, b: string): number {
     return m;
   }
 
-  let prev: Array<number> = Array.from({ length: n + 1 }, (_v, i) => {
-    return i;
-  });
+  let prev: Array<number> = Array.from(
+    { length: n + 1 },
+    (_v: unknown, i: number): number => {
+      return i;
+    },
+  );
   let curr: Array<number> = new Array<number>(n + 1).fill(0);
 
   for (let i: number = 1; i <= m; i++) {
@@ -608,11 +611,9 @@ function resolveUnavailableTool(data: {
   }
 
   // 4. Truly unknown tool: suggest closest available tools
-  const availableNames: Array<string> = tools.map(
-    (t: McpToolInfo): string => {
-      return t.name;
-    },
-  );
+  const availableNames: Array<string> = tools.map((t: McpToolInfo): string => {
+    return t.name;
+  });
   const suggestions: Array<string> = findClosestToolNames(
     name,
     availableNames,

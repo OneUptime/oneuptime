@@ -228,7 +228,7 @@ describe("OutputFormatter", () => {
         { _id: "2", name: "Billing: EU", tags: ["prod", "p1"] },
       ];
       const result: string = formatOutput(data, "yaml");
-      expect(result).toContain("- _id: \"1\"");
+      expect(result).toContain('- _id: "1"');
       expect(result).toContain("  name: Checkout");
       expect(result).toContain("  active: true");
       expect(result).toContain("  count: 3");

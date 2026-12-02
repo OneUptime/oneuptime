@@ -27,10 +27,7 @@ import {
   readKeyProject,
   versionsMatch,
 } from "./UtilityCommands";
-import {
-  addResourceSubcommands,
-  discoverResources,
-} from "./ResourceCommands";
+import { addResourceSubcommands, discoverResources } from "./ResourceCommands";
 import { getResourceSubcommands } from "../Utils/ResourceFields";
 import { createSpinner, Spinner } from "../Utils/Spinner";
 import {
@@ -419,7 +416,7 @@ function generateBashCompletion(meta: CompletionMetadata): string {
     '  local cfg="$HOME/.oneuptime/config.json"',
     '  if [[ -f "$cfg" ]]; then',
     "    if command -v jq >/dev/null 2>&1; then",
-    '      jq -r \'.contexts // {} | keys[]\' "$cfg" 2>/dev/null',
+    "      jq -r '.contexts // {} | keys[]' \"$cfg\" 2>/dev/null",
     "    elif command -v node >/dev/null 2>&1; then",
     '      node -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const k of Object.keys(c.contexts||{}))console.log(k)}catch{}\' "$cfg" 2>/dev/null',
     "    fi",
@@ -624,7 +621,7 @@ function generateFishCompletion(
     '  set -l cfg "$HOME/.oneuptime/config.json"',
     '  if test -f "$cfg"',
     "    if command -q jq",
-    '      jq -r \'.contexts // {} | keys[]\' "$cfg" 2>/dev/null',
+    "      jq -r '.contexts // {} | keys[]' \"$cfg\" 2>/dev/null",
     "    else if command -q node",
     '      node -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const k of Object.keys(c.contexts||{}))console.log(k)}catch{}\' "$cfg" 2>/dev/null',
     "    end",
@@ -894,7 +891,7 @@ function generatePowerShellCompletion(meta: CompletionMetadata): string {
     "        }",
     "    }",
     "",
-    "    $candidates | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {",
+    '    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
     "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
     "    }",
     "}",

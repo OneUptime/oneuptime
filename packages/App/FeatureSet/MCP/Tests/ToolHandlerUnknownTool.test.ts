@@ -225,6 +225,8 @@ describe("ToolHandler actionable unknown-tool errors", () => {
 
     await expect(
       connected.callTool({ name: "list_incidnets", arguments: {} }),
-    ).rejects.toThrow(/Unknown tool: list_incidnets\..*Did you mean:.*list_incidents/);
+    ).rejects.toThrow(
+      /Unknown tool: list_incidnets\..*Did you mean:.*list_incidents/,
+    );
   });
 });
