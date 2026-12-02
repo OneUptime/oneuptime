@@ -1,4 +1,5 @@
 import Icon from "../Icon/Icon";
+import MatchedText from "../CommandPalette/MatchedText";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
 import { MAX_PINNED_PRODUCTS } from "../../../Types/Product/ProductPins";
@@ -21,7 +22,6 @@ import {
   CategoryFolds,
   categoryHasHubs,
   DEFAULT_HIDDEN_PRODUCTS_TITLE,
-  doesItemMatchSearch,
   getCategoryHeading,
   getHubDescription,
   getHubTitle,
@@ -33,6 +33,7 @@ import {
   isMoreMenuItemActive,
   MenuCategory,
   MenuHub,
+  searchMenuItems,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
 import {
@@ -288,6 +289,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   });
   const inputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
+  const listboxRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
   const cellRefs: React.MutableRefObject<Array<HTMLDivElement | null>> = useRef<
     Array<HTMLDivElement | null>
   >([]);
@@ -355,17 +358,16 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const isSearching: boolean = query.trim().length > 0;
 
   /*
-   * A product is found by its words as drawn, in the reader's language, and
-   * by its English and its keywords, so familiar acronyms still find it
-   * (NavBarMenuCatalog's doesItemMatchSearch).
+   * A product is found and ranked by its words as drawn, in the reader's
+   * language, and by its English, keywords and hub title — title matches
+   * before keywords, hubs and descriptions — so typing a product's name
+   * always surfaces it first (NavBarMenuCatalog's searchMenuItems).
    */
   const filteredItems: MoreMenuItem[] = useMemo(() => {
     if (!query.trim()) {
       return menuItems;
     }
-    return menuItems.filter((item: MoreMenuItem) => {
-      return doesItemMatchSearch(item, query, tx);
-    });
+    return searchMenuItems(menuItems, query, tx);
   }, [menuItems, query, language]);
 
   /*
@@ -385,7 +387,12 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const showsRecentRow: boolean =
     hasRecentRow && !isSearching && recentItems.length > 0;
 
-  // Group filtered items by category, preserving first-seen order.
+  /*
+   * Group filtered items by category, preserving first-seen order: while
+   * idle, that is the catalog's order; while searching, the highest-ranked
+   * match decides both which category surfaces first and item order within
+   * each category (matching CommandPalette).
+   */
   const categoryGroups: Array<MenuCategory> = useMemo(() => {
     return groupItemsByCategory(filteredItems);
   }, [filteredItems]);
@@ -612,8 +619,11 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
   const updateQuery: (value: string) => void = (value: string): void => {
     setQuery(value);
-    // A new query puts the cursor back on its first result.
+    // A new query puts the cursor back on its first result at the top.
     setActiveKey(undefined);
+    if (listboxRef.current) {
+      listboxRef.current.scrollTop = 0;
+    }
   };
 
   // Record a selection, in a menu with a Recent row, and close the modal.
@@ -636,41 +646,6 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     }
     folds.toggle(entry.category);
     setActiveKey(entry.key);
-  };
-
-  // Wrap the portions of text that match the query in a highlight.
-  const highlightMatch: (text: string) => ReactNode = (
-    text: string,
-  ): ReactNode => {
-    const needle: string = query.trim().toLowerCase();
-    if (!needle) {
-      return text;
-    }
-    const haystack: string = text.toLowerCase();
-    const parts: ReactNode[] = [];
-    let cursor: number = 0;
-    let matchAt: number = haystack.indexOf(needle, cursor);
-    let key: number = 0;
-    while (matchAt !== -1) {
-      if (matchAt > cursor) {
-        parts.push(text.slice(cursor, matchAt));
-      }
-      parts.push(
-        <mark
-          key={`m-${key}`}
-          className="rounded-sm bg-yellow-100 px-0.5 text-inherit"
-        >
-          {text.slice(matchAt, matchAt + needle.length)}
-        </mark>,
-      );
-      key++;
-      cursor = matchAt + needle.length;
-      matchAt = haystack.indexOf(needle, cursor);
-    }
-    if (cursor < text.length) {
-      parts.push(text.slice(cursor));
-    }
-    return parts;
   };
 
   const moveTo: (index: number) => void = (index: number): void => {
@@ -864,7 +839,9 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
           </div>
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-medium text-gray-900">
-              <span className="truncate">{highlightMatch(title)}</span>
+              <span className="truncate">
+                <MatchedText text={title} search={query} />
+              </span>
               {isCurrent && (
                 <span
                   aria-hidden="true"
@@ -898,7 +875,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 isCompact ? "line-clamp-2" : "line-clamp-3"
               }`}
             >
-              {highlightMatch(description)}
+              <MatchedText text={description} search={query} />
             </p>
           </div>
         </Link>
@@ -1245,6 +1222,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
             {/* Body */}
             <div
+              ref={listboxRef}
               id="navbar-menu-listbox"
               role="listbox"
               aria-label={tx("Products")}
