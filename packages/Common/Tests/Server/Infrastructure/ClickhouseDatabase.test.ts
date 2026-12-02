@@ -632,6 +632,62 @@ describe("ClickhouseDatabase", () => {
       ]);
     });
 
+    test("falls back to local CREATE DATABASE when server returns NO_ELEMENTS_IN_CONFIG (139) for missing Zookeeper configuration", async () => {
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = "default";
+      httpBehavior.failOnClusterWithCode = "139";
+      httpBehavior.failOnClusterWithMessage =
+        "Code: 139. DB::Exception: There is no Zookeeper configuration in server config. (NO_ELEMENTS_IN_CONFIG)\n";
+      const options: ClickHouseClientConfigOptions = {
+        url: httpUrl,
+        username: "default",
+        password: "",
+        database: "oneuptime_default_cluster_nokeeper",
+      };
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options);
+
+      await db.connect(options);
+      await db.disconnect();
+
+      const createQueries: Array<string> = httpRequests
+        .filter((req: RecordedRequest) => {
+          return req.query.includes("CREATE DATABASE IF NOT EXISTS");
+        })
+        .map((req: RecordedRequest) => {
+          return req.query;
+        });
+
+      expect(createQueries).toEqual([
+        "CREATE DATABASE IF NOT EXISTS oneuptime_default_cluster_nokeeper ON CLUSTER 'default'",
+        "CREATE DATABASE IF NOT EXISTS oneuptime_default_cluster_nokeeper",
+      ]);
+    });
+
+    test("does NOT fall back on unrelated NO_ELEMENTS_IN_CONFIG (139) errors", async () => {
+      httpBehavior.failOnClusterWithCode = "139";
+      httpBehavior.failOnClusterWithMessage =
+        "Code: 139. DB::Exception: Not found element 'storage_configuration' in config. (NO_ELEMENTS_IN_CONFIG)\n";
+      const options: ClickHouseClientConfigOptions = {
+        url: httpUrl,
+        username: "default",
+        password: "",
+        database: "oneuptime_unrelated_139",
+      };
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options);
+
+      await expect(db.connect(options)).rejects.toThrow();
+      expect(db.isConnected()).toBe(false);
+
+      const localFallback: RecordedRequest | undefined = httpRequests.find(
+        (req: RecordedRequest) => {
+          return (
+            req.query ===
+            "CREATE DATABASE IF NOT EXISTS oneuptime_unrelated_139"
+          );
+        },
+      );
+      expect(localFallback).toBeUndefined();
+    });
+
     test("does NOT fall back to local CREATE DATABASE on auth/permission errors", async () => {
       httpBehavior.failAllExecWithStatus = 403;
       httpBehavior.failAllExecWithMessage =
