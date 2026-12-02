@@ -74,7 +74,7 @@ Stuur een JSON-payload met een array `messages`. Zowel RFC 5424 als RFC 3164 (BS
 | Een JSON-object met één `message` | `Content-Type: application/json`. Een waarde met meerdere regels wordt als meerdere berichten gelezen. |
 | Berichten gescheiden door regeleinden | Met gzip gecomprimeerd en verstuurd met `Content-Encoding: gzip`. |
 
-Platte tekst die niet met gzip is gecomprimeerd wordt niet gelezen, en het request wordt geweigerd met `400`. Met gzip gecomprimeerde inhoud wordt altijd gelezen als berichten gescheiden door regeleinden, dus comprimeer geen JSON-inhoud. Houd elk request onder 1 MB: de ingress van OneUptime verhoogt de standaardlimiet van nginx voor de requestinhoud niet voor dit endpoint.
+Platte tekst die niet met gzip is gecomprimeerd wordt niet gelezen, en het request wordt geweigerd met `400`. Met gzip gecomprimeerde inhoud wordt altijd gelezen als berichten gescheiden door regeleinden, dus comprimeer geen JSON-inhoud. Houd elk request onder 50 MB, het meeste dat OneUptime op dit endpoint aanneemt.
 
 ## Een testbericht sturen
 

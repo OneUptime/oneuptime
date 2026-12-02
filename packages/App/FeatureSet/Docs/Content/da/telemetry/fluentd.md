@@ -102,7 +102,7 @@ Tilføj en `<match>`-sektion, der sender poster til OneUptime. Erstat `YOUR_SERV
 </label>
 ```
 
-`json_array true` sender hver chunk i bufferen som ét JSON-array, og `flush_interval 10s` sender bufferen hvert 10. sekund. `chunk_limit_size 900k` holder hver request under 1 MB, det højeste OneUptime tager imod på dette endpoint.
+`json_array true` sender hver chunk i bufferen som ét JSON-array, og `flush_interval 10s` sender bufferen hvert 10. sekund. `chunk_limit_size 900k` holder hver request langt under 50 MB, det højeste OneUptime tager imod på dette endpoint.
 
 Fluentds egen standard virker også: uden `content_type` og `json_array true` sender Fluentd linjeopdelt JSON, én post pr. linje, og OneUptime læser hver linje som den post, den er, med `compress gzip` eller uden.
 
@@ -272,7 +272,7 @@ Indtagelsesnøglen mangler, er ukendt eller udløbet. Tjek værdien af `x-oneupt
 :::
 
 :::details Fluentd logger `413`
-Requesten er over 1 MB, det højeste OneUptime tager imod på dette endpoint. Sæt `chunk_limit_size 900k` i `<buffer>`-sektionen, som i konfigurationen ovenfor.
+Requesten er over 50 MB, det højeste OneUptime tager imod på dette endpoint. Sæt `chunk_limit_size 900k` i `<buffer>`-sektionen, som i konfigurationen ovenfor.
 :::
 
 :::details Fluentd logger `429`, `502`, `503` eller `504`

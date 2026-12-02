@@ -178,19 +178,17 @@ const PROSE: Record<string, Array<string>> = {};
 /*
  * The limits and defaults the pages give in their text rather than in code:
  * Fluent Bit's 30 seconds between tries, its 72 hours and 512 MB;
- * Fluentd's 10-second flush, its 30 seconds at most between tries, the 72
- * hours it tries for, the 512 MB its buffer keeps at most and the year
- * 2000 a record's time is read from, and
- * the status page API's 14-day lists,
- * 15-second overview and 90-day uptime range. A translation writes each as
- * often as the English page does, in its own digits (the Persian pages
- * write Persian ones). The 1 MB the Syslog and Fluentd pages give is not
- * held here: several languages write "one" as 1 ("1 つのリクエスト"), so the
- * count says nothing; the facts suite holds it to the ingress instead.
+ * Fluentd's 10-second flush, its 30 seconds at most between tries, its 50 MB
+ * request limit, the 72 hours it tries for, the 512 MB its buffer keeps at
+ * most and the year 2000 a record's time is read from; Syslog's 50 MB
+ * request limit; and the status page API's 14-day lists, 15-second overview
+ * and 90-day uptime range. A translation writes each as often as the English
+ * page does, in its own digits (the Persian pages write Persian ones).
  */
 const PROSE_NUMBERS: Record<string, Array<string>> = {
   [FLUENT_BIT]: ["30", "72", "512"],
-  [FLUENTD]: ["10", "30", "72", "512", "2000"],
+  [FLUENTD]: ["10", "30", "50", "72", "512", "2000"],
+  [SYSLOG]: ["50"],
   [PUBLIC_API]: ["14", "15", "90"],
 };
 

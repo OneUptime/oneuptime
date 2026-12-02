@@ -74,7 +74,7 @@ Invia un payload JSON con un array `messages`. Sono supportati sia RFC 5424 sia 
 | Un oggetto JSON con un solo `message` | `Content-Type: application/json`. Un valore su più righe viene letto come più messaggi. |
 | Messaggi separati da a capo | Compressi con gzip e inviati con `Content-Encoding: gzip`. |
 
-Un corpo in testo semplice non compresso con gzip non viene letto, e la richiesta viene rifiutata con `400`. Un corpo compresso con gzip viene sempre letto come messaggi separati da a capo, quindi non comprimere un corpo JSON. Mantieni ogni richiesta sotto 1 MB: l'ingress di OneUptime non alza il limite predefinito di nginx per il corpo delle richieste su questo endpoint.
+Un corpo in testo semplice non compresso con gzip non viene letto, e la richiesta viene rifiutata con `400`. Un corpo compresso con gzip viene sempre letto come messaggi separati da a capo, quindi non comprimere un corpo JSON. Mantieni ogni richiesta sotto 50 MB, il massimo che OneUptime accetta su questo endpoint.
 
 ## Inviare un messaggio di prova
 

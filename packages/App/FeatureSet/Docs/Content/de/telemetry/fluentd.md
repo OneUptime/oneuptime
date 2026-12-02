@@ -102,7 +102,7 @@ Fügen Sie einen `<match>`-Abschnitt hinzu, der Datensätze an OneUptime sendet.
 </label>
 ```
 
-`json_array true` sendet jeden Chunk des Puffers als ein JSON-Array, und `flush_interval 10s` sendet den Puffer alle 10 Sekunden. `chunk_limit_size 900k` hält jede Anfrage unter 1 MB, dem Höchstwert, den OneUptime an diesem Endpunkt annimmt.
+`json_array true` sendet jeden Chunk des Puffers als ein JSON-Array, und `flush_interval 10s` sendet den Puffer alle 10 Sekunden. `chunk_limit_size 900k` hält jede Anfrage deutlich unter 50 MB, dem Höchstwert, den OneUptime an diesem Endpunkt annimmt.
 
 Auch die Voreinstellung von Fluentd funktioniert: Ohne `content_type` und `json_array true` sendet Fluentd zeilengetrenntes JSON, einen Datensatz pro Zeile, und OneUptime liest jede Zeile als ihren Datensatz, mit `compress gzip` oder ohne.
 
@@ -272,7 +272,7 @@ Der Ingestion-Schlüssel fehlt, ist unbekannt oder abgelaufen. Prüfen Sie den W
 :::
 
 :::details Fluentd protokolliert `413`
-Die Anfrage ist größer als 1 MB, der Höchstwert, den OneUptime an diesem Endpunkt annimmt. Setzen Sie `chunk_limit_size 900k` im Abschnitt `<buffer>`, wie in der Konfiguration oben.
+Die Anfrage ist größer als 50 MB, der Höchstwert, den OneUptime an diesem Endpunkt annimmt. Setzen Sie `chunk_limit_size 900k` im Abschnitt `<buffer>`, wie in der Konfiguration oben.
 :::
 
 :::details Fluentd protokolliert `429`, `502`, `503` oder `504`
