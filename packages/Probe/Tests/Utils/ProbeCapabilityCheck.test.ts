@@ -24,10 +24,12 @@ import PingMonitor from "../../Utils/Monitors/MonitorTypes/PingMonitor";
 import PortMonitor from "../../Utils/Monitors/MonitorTypes/PortMonitor";
 import OnlineCheck from "../../Utils/OnlineCheck";
 import ProbeCapabilityCheck, {
+  DevShmStats,
   ExecPingResult,
   IcmpCapabilityStatus,
   MIN_DEV_SHM_FREE_BYTES,
   PlaywrightCapabilityStatus,
+  ProbeCapabilityCheckDependencies,
 } from "../../Utils/ProbeCapabilityCheck";
 import Register from "../../Services/Register";
 
@@ -47,16 +49,21 @@ afterEach(() => {
 describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
   test("succeeds when /bin/ping responds from 127.0.0.1", async () => {
     const now: Date = new Date("2026-12-02T12:00:00.000Z");
-    const execPing: jest.Mock<
-      Promise<ExecPingResult>,
-      [string, Array<string>]
-    > = jest.fn(async (): Promise<ExecPingResult> => {
+    const calls: Array<{ binary: string; args: Array<string> }> = [];
+    const execPing: (
+      binary: string,
+      args: Array<string>,
+    ) => Promise<ExecPingResult> = async (
+      binary: string,
+      args: Array<string>,
+    ): Promise<ExecPingResult> => {
+      calls.push({ binary, args });
       return {
         ok: true,
         stdout: "1 packets transmitted, 1 received, 0% packet loss",
         stderr: "",
       };
-    });
+    };
 
     const status: IcmpCapabilityStatus =
       await ProbeCapabilityCheck.checkIcmpCapability({
@@ -70,13 +77,11 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
         },
       });
 
-    expect(execPing).toHaveBeenCalledWith("/bin/ping", [
-      "-n",
-      "-c",
-      "1",
-      "-W",
-      "1",
-      "127.0.0.1",
+    expect(calls).toEqual([
+      {
+        binary: "/bin/ping",
+        args: ["-n", "-c", "1", "-W", "1", "127.0.0.1"],
+      },
     ]);
     expect(status).toEqual({
       icmpCapable: true,
@@ -99,7 +104,8 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
           return {
             ok: false,
             stdout: "",
-            stderr: "ping: socktype: SOCK_RAW\nping: socket: Operation not permitted",
+            stderr:
+              "ping: socktype: SOCK_RAW\nping: socket: Operation not permitted",
           };
         },
       });
@@ -126,20 +132,21 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
 
   test("recovers automatically from local ICMP failure on periodic recheck", async () => {
     let canPing: boolean = false;
-    const execPing: () => Promise<ExecPingResult> = async (): Promise<ExecPingResult> => {
-      if (!canPing) {
+    const execPing: () => Promise<ExecPingResult> =
+      async (): Promise<ExecPingResult> => {
+        if (!canPing) {
+          return {
+            ok: false,
+            stdout: "",
+            stderr: "ping: socket: Operation not permitted",
+          };
+        }
         return {
-          ok: false,
-          stdout: "",
-          stderr: "ping: socket: Operation not permitted",
+          ok: true,
+          stdout: "1 packets transmitted, 1 received",
+          stderr: "",
         };
-      }
-      return {
-        ok: true,
-        stdout: "1 packets transmitted, 1 received",
-        stderr: "",
       };
-    };
 
     // Start degraded with fallback active.
     ProbeCapabilityCheck.markIcmpDegraded({
@@ -187,8 +194,8 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
     });
     expect(ProbeCapabilityCheck.isIcmpFallbackActive()).toBe(true);
 
-    const deps = {
-      platform: "linux" as NodeJS.Platform,
+    const deps: ProbeCapabilityCheckDependencies = {
+      platform: "linux",
       findPingBinary: (): string => {
         return "/bin/ping";
       },
@@ -219,7 +226,14 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
   });
 
   test("periodic re-check is a no-op when ICMP is already healthy", async () => {
-    const execPing: jest.Mock<Promise<ExecPingResult>, Array<unknown>> = jest.fn();
+    let pingInvocations: number = 0;
+    const execPing: (
+      binary: string,
+      args: Array<string>,
+    ) => Promise<ExecPingResult> = async (): Promise<ExecPingResult> => {
+      pingInvocations++;
+      return { ok: true, stdout: "", stderr: "" };
+    };
 
     await ProbeCapabilityCheck.recheckIcmpIfDegraded({
       platform: "linux",
@@ -229,7 +243,7 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
       execPing,
     });
 
-    expect(execPing).not.toHaveBeenCalled();
+    expect(pingInvocations).toBe(0);
   });
 
   test("Register.reportIfOffline runs real ICMP self-check even when OnlineCheck returns true (self-hosted)", async () => {
@@ -245,7 +259,7 @@ describe("ProbeCapabilityCheck — ICMP / CAP_NET_RAW self-check", () => {
     jest
       .spyOn(OnlineCheck, "canProbeMonitorPortMonitors")
       .mockResolvedValue(true);
-    const onlinePingSpy = jest
+    const onlinePingSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(OnlineCheck, "canProbeMonitorPingMonitors")
       .mockResolvedValue(true);
     jest.spyOn(API, "fetch").mockResolvedValue({} as never);
@@ -391,9 +405,12 @@ describe("ProbeCapabilityCheck — Playwright & /dev/shm readiness check", () =>
   });
 
   test("skips /dev/shm inspection on non-Linux platforms", async () => {
-    const statDevShm = jest.fn(async () => {
-      return { freeBytes: 1024, totalBytes: 1024 };
-    });
+    let statCalls: number = 0;
+    const statDevShm: () => Promise<DevShmStats | null> =
+      async (): Promise<DevShmStats | null> => {
+        statCalls++;
+        return { freeBytes: 1024, totalBytes: 1024 };
+      };
 
     const status: PlaywrightCapabilityStatus =
       await ProbeCapabilityCheck.checkPlaywrightReadiness({
@@ -407,7 +424,7 @@ describe("ProbeCapabilityCheck — Playwright & /dev/shm readiness check", () =>
         statDevShm,
       });
 
-    expect(statDevShm).not.toHaveBeenCalled();
+    expect(statCalls).toBe(0);
     expect(status.devShmFreeBytes).toBeNull();
     expect(status.devShmTotalBytes).toBeNull();
   });
@@ -421,16 +438,20 @@ describe("MonitorUtil — dynamic ICMP fallback recovery via ProbeCapabilityChec
       "11111111-2222-3333-4444-555555555555",
     );
 
-    const pingSpy = jest.spyOn(PingMonitor, "ping").mockResolvedValue({
-      isOnline: true,
-      responseTimeInMS: new PositiveNumber(5),
-      failureCause: "",
-    });
-    const portSpy = jest.spyOn(PortMonitor, "ping").mockResolvedValue({
-      isOnline: true,
-      responseTimeInMS: new PositiveNumber(8),
-      failureCause: "",
-    });
+    const pingSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(PingMonitor, "ping")
+      .mockResolvedValue({
+        isOnline: true,
+        responseTimeInMS: new PositiveNumber(5),
+        failureCause: "",
+      });
+    const portSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(PortMonitor, "ping")
+      .mockResolvedValue({
+        isOnline: true,
+        responseTimeInMS: new PositiveNumber(8),
+        failureCause: "",
+      });
 
     const step: MonitorStep = new MonitorStep();
     step.data!.monitorDestination = new Hostname("example.com");

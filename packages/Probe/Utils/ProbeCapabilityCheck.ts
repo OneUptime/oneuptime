@@ -357,8 +357,10 @@ export default class ProbeCapabilityCheck {
     } catch (err: unknown) {
       const message: string = err instanceof Error ? err.message : String(err);
       const code: string | undefined =
-        err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
-          ? ((err as { code: string }).code)
+        err &&
+        typeof err === "object" &&
+        typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
           : undefined;
       result = {
         ok: false,

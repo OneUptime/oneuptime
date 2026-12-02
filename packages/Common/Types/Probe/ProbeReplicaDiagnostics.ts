@@ -124,10 +124,7 @@ export interface ProbeFleetDiagnosticsSummary {
   issueCountsByKind: Partial<Record<ProbeReplicaIssueKind, number>>;
 }
 
-function readBoundedString(
-  value: unknown,
-  maxLength: number,
-): string | null {
+function readBoundedString(value: unknown, maxLength: number): string | null {
   if (typeof value !== "string") {
     return null;
   }
@@ -254,10 +251,7 @@ export function parseProbeReplicaDiagnostics(
         : computedInverted,
     monitorSlotsUsed: readNonNegativeInteger(record["monitorSlotsUsed"], 0),
     monitorSlotsTotal: readNonNegativeInteger(record["monitorSlotsTotal"], 0),
-    syntheticSlotsUsed: readNonNegativeInteger(
-      record["syntheticSlotsUsed"],
-      0,
-    ),
+    syntheticSlotsUsed: readNonNegativeInteger(record["syntheticSlotsUsed"], 0),
     syntheticSlotsTotal: readNonNegativeInteger(
       record["syntheticSlotsTotal"],
       0,
@@ -359,9 +353,7 @@ export function evaluateProbeReplicaDiagnostics(
       replica.icmpFallbackActive ||
       Boolean(replica.icmpError)
     ) {
-      const detail: string = replica.icmpError
-        ? `: ${replica.icmpError}`
-        : ".";
+      const detail: string = replica.icmpError ? `: ${replica.icmpError}` : ".";
       const fallbackNote: string = replica.icmpFallbackActive
         ? " Ping monitors are currently downgraded to TCP port 80 checks."
         : "";

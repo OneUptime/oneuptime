@@ -233,9 +233,11 @@ describe("ProbeReplicaDiagnosticsStore", () => {
         NOW,
       );
 
-    expect(read.map((r: ProbeReplicaDiagnostics) => r.instanceId)).toEqual([
-      "fresh-pod",
-    ]);
+    expect(
+      read.map((r: ProbeReplicaDiagnostics) => {
+        return r.instanceId;
+      }),
+    ).toEqual(["fresh-pod"]);
   });
 
   test("enforces MAX_REPLICAS_PER_PROBE by pruning oldest entries when exceeded", async () => {

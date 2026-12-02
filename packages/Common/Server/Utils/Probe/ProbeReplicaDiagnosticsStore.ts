@@ -170,7 +170,10 @@ export default class ProbeReplicaDiagnosticsStore {
         parsed = null;
       }
 
-      if (!parsed || !ProbeReplicaDiagnosticsStore.isFresh(parsed, data.nowMs)) {
+      if (
+        !parsed ||
+        !ProbeReplicaDiagnosticsStore.isFresh(parsed, data.nowMs)
+      ) {
         fieldsToDelete.push(field);
         continue;
       }

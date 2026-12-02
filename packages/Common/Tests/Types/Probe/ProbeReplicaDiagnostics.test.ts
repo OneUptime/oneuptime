@@ -55,10 +55,16 @@ function makeHealthyReplica(
 describe("isInvertedMonitorBatching", () => {
   test("returns true only when workers > 10 and fetchLimit < 10", () => {
     expect(
-      isInvertedMonitorBatching({ monitoringWorkers: 11, monitorFetchLimit: 9 }),
+      isInvertedMonitorBatching({
+        monitoringWorkers: 11,
+        monitorFetchLimit: 9,
+      }),
     ).toBe(true);
     expect(
-      isInvertedMonitorBatching({ monitoringWorkers: 50, monitorFetchLimit: 2 }),
+      isInvertedMonitorBatching({
+        monitoringWorkers: 50,
+        monitorFetchLimit: 2,
+      }),
     ).toBe(true);
     expect(
       isInvertedMonitorBatching({

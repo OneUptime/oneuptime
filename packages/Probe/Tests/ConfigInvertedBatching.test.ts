@@ -142,7 +142,11 @@ describe("inverted classic-monitor batching config self-check (#11924)", () => {
     );
 
     expect(indexSource).toContain("getInvertedMonitorBatchingWarning");
-    expect(indexSource).toContain("ProbeCapabilityCheck.checkPlaywrightReadiness()");
-    expect(indexSource).toContain("ProbeCapabilityCheck.startPeriodicRecheck()");
+    expect(indexSource).toContain(
+      "ProbeCapabilityCheck.checkPlaywrightReadiness()",
+    );
+    expect(indexSource).toContain(
+      "ProbeCapabilityCheck.startPeriodicRecheck()",
+    );
   });
 });
