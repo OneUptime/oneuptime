@@ -410,7 +410,7 @@ The other `list_` tools, of incidents, monitors and every other kind of record, 
 
 ## Field Selection and Pagination
 
-`get_` and `list_` tools take an optional `select` array of field names. By default every readable field comes back except the heavy ones (JSON, very long text and HTML columns), which must be asked for in `select`.
+`get_` and `list_` tools take an optional `select` array of field names. By default every readable field comes back except the heavy ones (JSON, very long text and HTML columns), which must be asked for in `select`. A state, a status or a severity comes back with its name beside its ID: an incident's `currentIncidentState` as `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, its `incidentSeverity` with its `name`, an alert's state and severity the same way, and a monitor's `currentMonitorStatus` with whether it is operational or offline. So an agent can tell which incidents are still open, and how severe each one is, from `list_incidents` alone.
 
 List tools page with `limit` (10 by default, 100 at most) and `skip`, and every list answer says exactly what it returned:
 

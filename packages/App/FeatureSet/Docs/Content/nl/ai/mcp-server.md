@@ -410,7 +410,7 @@ De andere `list_`-tools, voor incidenten, monitors en elk ander soort record, so
 
 ## Veldselectie en paginering
 
-De tools `get_` en `list_` nemen een optionele array `select` met veldnamen. Standaard komt elk leesbaar veld terug, behalve de zware (JSON-, zeer lange tekst- en HTML-kolommen), die in `select` moeten worden opgevraagd.
+De tools `get_` en `list_` nemen een optionele array `select` met veldnamen. Standaard komt elk leesbaar veld terug, behalve de zware (JSON-, zeer lange tekst- en HTML-kolommen), die in `select` moeten worden opgevraagd. Een status of een ernstniveau komt terug met zijn naam naast zijn ID: de `currentIncidentState` van een incident als `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, zijn `incidentSeverity` met zijn `name`, de status en het ernstniveau van een waarschuwing op dezelfde manier, en de `currentMonitorStatus` van een monitor met of hij operationeel of offline is. Zo kan een agent met alleen `list_incidents` zeggen welke incidenten nog open zijn en hoe ernstig elk is.
 
 Lijsttools bladeren met `limit` (standaard 10, hoogstens 100) en `skip`, en elk lijstantwoord zegt precies wat het teruggaf:
 

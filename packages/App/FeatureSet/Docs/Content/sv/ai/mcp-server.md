@@ -410,7 +410,7 @@ De andra `list_`-verktygen, för incidenter, monitorer och alla andra sorters po
 
 ## Fältval och sidindelning
 
-Verktygen `get_` och `list_` tar en valfri `select`-array med fältnamn. Som standard returneras alla läsbara fält utom de tunga (JSON, mycket lång text och HTML-kolumner), som måste begäras i `select`.
+Verktygen `get_` och `list_` tar en valfri `select`-array med fältnamn. Som standard returneras alla läsbara fält utom de tunga (JSON, mycket lång text och HTML-kolumner), som måste begäras i `select`. Ett tillstånd, en status eller en allvarlighetsgrad kommer tillbaka med sitt namn bredvid sitt ID: en incidents `currentIncidentState` som `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, dess `incidentSeverity` med sitt `name`, ett larms tillstånd och allvarlighetsgrad på samma sätt, och en monitors `currentMonitorStatus` med om den är i drift eller offline. Så kan en agent med enbart `list_incidents` avgöra vilka incidenter som fortfarande är öppna och hur allvarlig var och en är.
 
 Listverktyg bläddrar med `limit` (10 som standard, högst 100) och `skip`, och varje listsvar säger exakt vad det returnerade:
 

@@ -13,6 +13,7 @@ import {
   AnalyticsModelSchemaType,
 } from "Common/Utils/Schema/AnalyticsModelSchema";
 import { getSchemaFieldNames } from "Common/Utils/Schema/SchemaFields";
+import { getCanonicalModelOrNew } from "Common/Types/Database/CanonicalModelInstance";
 import {
   getTableColumns,
   TableColumnMetadata,
@@ -21,7 +22,7 @@ import TableColumnType from "Common/Types/Database/TableColumnType";
 import Permission from "Common/Types/Permission";
 import ModelType from "../Types/ModelType";
 import MCPLogger from "../Utils/MCPLogger";
-import { JSONObject } from "Common/Types/JSON";
+import { JSONObject, JSONValue } from "Common/Types/JSON";
 
 /*
  * Column types that tend to hold multi-KB payloads (monitor step definitions,
@@ -84,6 +85,145 @@ function isHeavyColumn(
   }
 
   return !HEAVY_COLUMN_EXEMPTIONS.has(`${tableName}.${columnName}`);
+}
+
+/*
+ * WHAT A STATE, A STATUS OR A SEVERITY IS CALLED COMES BACK WITH IT.
+ *
+ * The API answers a relation selected as `true` with its record's ID alone
+ * (SelectUtil.sanitizeSelect). So the default select gave every incident its
+ * state and its severity as IDs, and an agent asked which incidents were
+ * still open had to list the project's states with another tool and match
+ * the IDs itself. ChatGPT's default model did not (2 Dec 2026): it listed two
+ * resolved incidents as open, and wrote "Severity: Not yet mapped to its
+ * name".
+ *
+ * So a relation to one of these tables is selected with the fields of its
+ * record that say what it is: its name, and for a state or a status the
+ * flags a question about it turns on - whether an incident's state is a
+ * resolved one, whether a monitor's status is operational or offline. The
+ * API reads them in the join it makes for the ID anyway. Each is a label on
+ * the joined row, read by every reader of the record that names it
+ * (canReadOnRelationQuery, RelationReaders), so whoever may read the record
+ * may read them and none is refused: Tests/RelatedRecordNames holds both.
+ */
+export const NAMING_FIELDS_OF_RELATED_TABLES: Readonly<
+  Record<string, ReadonlyArray<string>>
+> = {
+  IncidentState: ["name", "isResolvedState"],
+  IncidentSeverity: ["name"],
+  AlertState: ["name", "isResolvedState"],
+  AlertSeverity: ["name"],
+  MonitorStatus: ["name", "isOperationalState", "isOfflineState"],
+  ScheduledMaintenanceState: [
+    "name",
+    "isOngoingState",
+    "isEndedState",
+    "isResolvedState",
+  ],
+  IncidentPostmortemStatus: ["name", "isCompletedStatus"],
+};
+
+/*
+ * The fields a relation is selected with to say what its record is, or null
+ * for a relation that comes back as its ID alone, and for a column that is
+ * no relation.
+ */
+function getNamingFieldsOfColumn(
+  column: TableColumnMetadata | undefined,
+): ReadonlyArray<string> | null {
+  if (
+    !column?.modelType ||
+    (column.type !== TableColumnType.Entity &&
+      column.type !== TableColumnType.EntityArray)
+  ) {
+    return null;
+  }
+
+  const relatedTableName: string | null = getCanonicalModelOrNew(
+    column.modelType,
+  ).tableName;
+
+  return (
+    (relatedTableName && NAMING_FIELDS_OF_RELATED_TABLES[relatedTableName]) ||
+    null
+  );
+}
+
+// The same, for one column of a model.
+export function getNamingFieldsOfRelation(
+  model: BaseModel,
+  columnName: string,
+): ReadonlyArray<string> | null {
+  return getNamingFieldsOfColumn(getTableColumns(model)[columnName]);
+}
+
+// A relation's select of those fields: a new object each time it is asked.
+function selectNamingFields(fields: ReadonlyArray<string>): JSONObject {
+  const select: JSONObject = {};
+
+  for (const field of fields) {
+    select[field] = true;
+  }
+
+  return select;
+}
+
+/*
+ * A select an agent wrote, with what the states, statuses and severities it
+ * asks for are called: a relation to one, asked for as `true` or by the
+ * column that holds its ID (currentIncidentStateId), comes back with the
+ * fields that say what it is, as the default select has it. A relation
+ * asked for with fields of its own is read as written, and the select
+ * handed in is left as it was.
+ */
+export function withRelatedRecordNames(
+  tableName: string,
+  modelType: ModelType,
+  select: JSONObject,
+): JSONObject {
+  if (modelType !== ModelType.Database) {
+    return select;
+  }
+
+  const ModelClass: ModelConstructor<BaseModel> | null = findModelClass(
+    tableName,
+    modelType,
+  ) as ModelConstructor<BaseModel> | null;
+
+  if (!ModelClass) {
+    return select;
+  }
+
+  const model: BaseModel = new ModelClass();
+  const accessControl: Record<string, ColumnAccessControl> = (
+    model as unknown as ModelWithTableName
+  ).getColumnAccessControlForAllColumns
+    ? (model as unknown as ModelWithTableName)
+        .getColumnAccessControlForAllColumns!()
+    : {};
+
+  const named: JSONObject = { ...select };
+
+  for (const [columnName, column] of Object.entries(getTableColumns(model))) {
+    const namingFields: ReadonlyArray<string> | null =
+      getNamingFieldsOfColumn(column);
+
+    if (!namingFields || !shouldIncludeField(columnName, accessControl)) {
+      continue;
+    }
+
+    const asked: JSONValue | undefined = select[columnName];
+    const askedByItsId: boolean =
+      column.manyToOneRelationColumn !== undefined &&
+      select[column.manyToOneRelationColumn] === true;
+
+    if (asked === true || (asked === undefined && askedByItsId)) {
+      named[columnName] = selectNamingFields(namingFields);
+    }
+  }
+
+  return named;
 }
 
 // Type for model constructor
@@ -280,7 +420,14 @@ function generateSelectFromTableColumns(
           filteredCount++;
           continue;
         }
-        selectObject[columnName] = true;
+
+        // A state, a status or a severity comes back with what it is called.
+        const namingFields: ReadonlyArray<string> | null =
+          getNamingFieldsOfColumn(tableColumns[columnName]);
+
+        selectObject[columnName] = namingFields
+          ? selectNamingFields(namingFields)
+          : true;
       } else {
         filteredCount++;
       }

@@ -410,7 +410,7 @@ curl https://oneuptime.com/mcp/tools
 
 ## 字段选择和分页
 
-`get_` 和 `list_` 工具接受一个可选的字段名数组 `select`。默认情况下，除较重的字段（JSON、很长的文本和 HTML 列）外，所有可读字段都会返回，较重的字段必须在 `select` 中请求。
+`get_` 和 `list_` 工具接受一个可选的字段名数组 `select`。默认情况下，除较重的字段（JSON、很长的文本和 HTML 列）外，所有可读字段都会返回，较重的字段必须在 `select` 中请求。状态和严重性会在 ID 旁附带名称一起返回：事件的 `currentIncidentState` 返回为 `{"_id": ..., "name": "Resolved", "isResolvedState": true}`，其 `incidentSeverity` 附带 `name`，警报的状态和严重性也是如此，监视器的 `currentMonitorStatus` 则说明它是正常运行还是离线。因此，代理仅凭 `list_incidents` 就能说出哪些事件仍未解决，以及每个事件有多严重。
 
 列表工具使用 `limit`（默认 10，最多 100）和 `skip` 分页，每个列表回答都会准确说明它返回了什么：
 

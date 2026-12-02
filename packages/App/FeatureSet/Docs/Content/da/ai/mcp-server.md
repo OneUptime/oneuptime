@@ -410,7 +410,7 @@ De andre `list_`-tools, for hændelser, monitorer og alle andre slags poster, so
 
 ## Feltvalg og paginering
 
-Værktøjerne `get_` og `list_` tager et valgfrit `select`-array med feltnavne. Som standard kommer alle læsbare felter tilbage undtagen de tunge (JSON, meget lang tekst og HTML-kolonner), som skal bedes om i `select`.
+Værktøjerne `get_` og `list_` tager et valgfrit `select`-array med feltnavne. Som standard kommer alle læsbare felter tilbage undtagen de tunge (JSON, meget lang tekst og HTML-kolonner), som skal bedes om i `select`. En tilstand, en status eller en alvorsgrad kommer tilbage med sit navn ved siden af sit id: en hændelses `currentIncidentState` som `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, dens `incidentSeverity` med sit `name`, en advarsels tilstand og alvorsgrad på samme måde, og en monitors `currentMonitorStatus` med, om den er i drift eller offline. Så kan en agent alene ud fra `list_incidents` sige, hvilke hændelser der stadig er åbne, og hvor alvorlig hver enkelt er.
 
 Listeværktøjer bladrer med `limit` (10 som standard, højst 100) og `skip`, og hvert listesvar siger præcis, hvad det returnerede:
 
