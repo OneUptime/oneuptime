@@ -556,7 +556,7 @@ const LogSearchBar: React.ForwardRefExoticComponent<
           {!isFocused && props.value.length === 0 && (
             <kbd
               aria-hidden="true"
-              className="pointer-events-none hidden flex-none rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[11px] leading-none text-gray-500 sm:inline-flex"
+              className="pointer-events-none max-sm:hidden flex-none rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[11px] leading-none text-gray-500 sm:inline-flex"
               title={translator.translateText("Press / to search")}
             >
               /

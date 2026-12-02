@@ -147,8 +147,8 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
         aria-hidden="true"
         className={
           isPrimary
-            ? "hidden rounded bg-white/15 px-1 font-mono text-[11px] font-medium leading-4 text-indigo-50 sm:inline-block"
-            : "hidden rounded border border-gray-200 bg-gray-100 px-1 font-mono text-[11px] font-medium leading-4 text-gray-600 sm:inline-block"
+            ? "max-sm:hidden rounded bg-white/15 px-1 font-mono text-[11px] font-medium leading-4 text-indigo-50 sm:inline-block"
+            : "max-sm:hidden rounded border border-gray-200 bg-gray-100 px-1 font-mono text-[11px] font-medium leading-4 text-gray-600 sm:inline-block"
         }
       >
         {shortcutKey}
@@ -189,7 +189,7 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
             </span>
           )}
           {props.currentState && (
-            <span className="hidden shrink-0 sm:inline-flex">
+            <span className="max-sm:hidden shrink-0 sm:inline-flex">
               <Pill
                 color={props.currentState.color || Black}
                 text={props.currentState.name}
@@ -199,7 +199,7 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
             </span>
           )}
           {props.severity && (
-            <span className="hidden shrink-0 md:inline-flex">
+            <span className="max-md:hidden shrink-0 md:inline-flex">
               <Pill
                 color={props.severity.color || Black}
                 text={props.severity.name}
@@ -210,7 +210,7 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
           )}
           {props.durationStartsAt && (
             <span
-              className="hidden shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-gray-600 lg:inline-flex"
+              className="max-lg:hidden shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-gray-600 lg:inline-flex"
               data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.duration}
             >
               <Icon
