@@ -160,7 +160,7 @@
               <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
             </div>
             <span class="font-mono text-xs text-gray-400">interactive-stack-planner</span>
-            <span class="hidden rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-gray-300 sm:inline-flex">Click tools below to model your consolidation</span>
+            <span class="max-sm:hidden rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-gray-300 sm:inline-flex">Click tools below to model your consolidation</span>
           </div>
 
           <div class="flex items-center gap-2.5">
@@ -209,7 +209,7 @@
             <div class="flex flex-col items-center rounded-2xl bg-emerald-500/15 px-4 py-3 text-center ring-1 ring-inset ring-emerald-400/35">
               <span id="stack-bridge-count" class="font-mono text-2xl font-bold leading-none text-white">4</span>
               <span class="mt-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">into one</span>
-              <svg class="mt-1.5 hidden h-4 w-4 text-emerald-400 lg:block" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+              <svg class="mt-1.5 max-lg:hidden h-4 w-4 text-emerald-400 lg:block" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
               <svg class="mt-1 h-4 w-4 text-emerald-400 lg:hidden" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3" /></svg>
             </div>
             <div class="h-px flex-1 bg-gradient-to-l from-transparent via-white/20 to-emerald-400/50 lg:h-16 lg:w-px lg:flex-none lg:bg-gradient-to-t" aria-hidden="true"></div>
@@ -329,7 +329,7 @@
               autocomplete="off"
               class="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-10 pr-12 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-gray-950 focus:outline-none focus:ring-2 focus:ring-gray-950/10"
             />
-            <kbd class="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-400 sm:inline-block">/</kbd>
+            <kbd class="pointer-events-none absolute right-3 top-1/2 max-sm:hidden -translate-y-1/2 rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-400 sm:inline-block">/</kbd>
           </div>
         </div>
       </div>
@@ -363,7 +363,7 @@
           <% }); -%>
         </div>
 
-        <span id="compare-results-count" class="hidden px-3 font-mono text-xs text-gray-500 sm:inline-block">Showing <%= compareCount %> of <%= compareCount %></span>
+        <span id="compare-results-count" class="max-sm:hidden px-3 font-mono text-xs text-gray-500 sm:inline-block">Showing <%= compareCount %> of <%= compareCount %></span>
       </div>
 
       <!-- Empty Search State -->
