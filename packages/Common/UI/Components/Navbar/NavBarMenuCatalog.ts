@@ -1112,6 +1112,12 @@ export interface CategoryFolds {
    * again. In a menu that folds nothing, it does nothing.
    */
   toggle: (category: string) => void;
+  /*
+   * Open or fold a list of categories at once (for example Expand all /
+   * Collapse all). Categories the menu opens on update for this open menu
+   * without writing to browser memory, matching toggle().
+   */
+  setAllOpen: (categories: ReadonlyArray<string>, isOpen: boolean) => void;
 }
 
 /*
@@ -1168,7 +1174,35 @@ export function useCategoryFolds(
     }
   };
 
-  return { isEnabled, isOpen, toggle };
+  const setAllOpen: (
+    categories: ReadonlyArray<string>,
+    nextIsOpen: boolean,
+  ) => void = (
+    categories: ReadonlyArray<string>,
+    nextIsOpen: boolean,
+  ): void => {
+    if (!isEnabled) {
+      return;
+    }
+
+    setChosenNow((previous: Map<string, boolean>) => {
+      const next: Map<string, boolean> = new Map(previous);
+
+      for (const category of categories) {
+        next.set(category, nextIsOpen);
+      }
+
+      return next;
+    });
+
+    for (const category of categories) {
+      if (isCategoryFoldRemembered(category, state)) {
+        rememberCategoryFold(category, nextIsOpen);
+      }
+    }
+  };
+
+  return { isEnabled, isOpen, toggle, setAllOpen };
 }
 
 // The heading of the hidden products' row when the caller names none.
