@@ -8,6 +8,7 @@ import CronJobRunState, {
 import MonitorStepCronJobMonitor from "Common/Types/Monitor/MonitorStepCronJobMonitor";
 import CronJobSchedule from "Common/Utils/Monitor/CronJobSchedule";
 import { describeCronSchedule } from "Common/Utils/CronScheduleText";
+import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import { JSONObject } from "Common/Types/JSON";
 import Card from "Common/UI/Components/Card/Card";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
@@ -185,7 +186,12 @@ const CronJobMonitorCard: FunctionComponent<ComponentProps> = (
             {": "}
             {lastRunPill}
             {state.lastDurationInSeconds !== undefined ? (
-              <span>{`${state.lastDurationInSeconds}s`}</span>
+              <span>
+                {formatDurationCompactInLanguage(
+                  state.lastDurationInSeconds,
+                  translator.language,
+                )}
+              </span>
             ) : (
               <></>
             )}
