@@ -27,9 +27,10 @@ import type { SpyInstance } from "jest-mock";
  * HOW EVERY WEBHOOK WENT, FOR THE PLATFORM'S OPERATOR (issue #6600).
  *
  * A webhook goes to the person's or the project's own endpoint, so it is
- * recorded as the project's (notification.provider.config). An endpoint
- * that answers an error is a failure even though the send does not throw -
- * its answer is logged, not raised - and one that cannot be reached is a
+ * recorded as the project's (notification.provider.config). A non-retryable
+ * error answer (such as 4xx) is a failure even though the send does not throw
+ * - its answer is logged, not raised - while a persistent retryable error
+ * (429/5xx after retries, #12031) or an endpoint that cannot be reached is a
  * failure that throws.
  */
 
@@ -120,6 +121,7 @@ beforeEach(() => {
       new HTTPResponse<JSONObject>(200, { ok: true }, {}) as never,
     ) as unknown as SpyInstance<typeof API.post>;
   jest.spyOn(WebhookLogService, "create").mockResolvedValue({} as never);
+  jest.spyOn(WebhookService, "sleep").mockResolvedValue(undefined);
   // The page's on-call log row, written over Sending only.
   timeline = new OnCallTimelineRows();
   timeline.add(TIMELINE_ID, UserNotificationStatus.Sending);
@@ -143,12 +145,24 @@ describe("a webhook", () => {
     });
   });
 
-  test("its endpoint answered an error: a failure, though the send does not throw", async () => {
+  test("its endpoint answered a non-retryable error: a failure, though the send does not throw", async () => {
+    post.mockResolvedValue(
+      new HTTPErrorResponse(404, { message: "not found" }, {}) as never,
+    );
+
+    await expect(send()).resolves.toBeUndefined();
+
+    expect(onlySend()["outcome"]).toBe("failure");
+  });
+
+  test("its endpoint kept answering 5xx across retries: a failure that throws", async () => {
     post.mockResolvedValue(
       new HTTPErrorResponse(500, { message: "boom" }, {}) as never,
     );
 
-    await expect(send()).resolves.toBeUndefined();
+    await expect(send()).rejects.toThrow(
+      "Webhook endpoint returned status 500 after 3 attempts.",
+    );
 
     expect(onlySend()["outcome"]).toBe("failure");
   });
@@ -222,12 +236,25 @@ describe("a webhook's on-call timeline entry", () => {
       name: "answered with an error",
       send: async (): Promise<void> => {
         post.mockResolvedValue(
-          new HTTPErrorResponse(500, { message: "boom" }, {}) as never,
+          new HTTPErrorResponse(404, { message: "not found" }, {}) as never,
         );
         await send();
       },
       status: UserNotificationStatus.Error,
-      statusMessage: "Webhook endpoint returned status 500.",
+      statusMessage: "Webhook endpoint returned status 404.",
+    },
+    {
+      name: "answered with a persistent server error",
+      send: async (): Promise<void> => {
+        post.mockResolvedValue(
+          new HTTPErrorResponse(500, { message: "boom" }, {}) as never,
+        );
+        await expect(send()).rejects.toThrow(
+          "Webhook endpoint returned status 500 after 3 attempts.",
+        );
+      },
+      status: UserNotificationStatus.Error,
+      statusMessage: "Webhook endpoint returned status 500 after 3 attempts.",
     },
     {
       name: "not reached",
