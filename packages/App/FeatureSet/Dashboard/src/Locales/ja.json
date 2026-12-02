@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} 件のモニターに影響",
   "{{elapsed}} of {{planned}} elapsed": "{{planned}} 中 {{elapsed}} 経過",
   "{{names}} +{{count}} more": "{{names}} 他 {{count}} 件",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · 残り {{remaining}}"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · 残り {{remaining}}",
+  "Copy as pinned output": "固定出力としてコピー",
+  "Insert step": "ステップを挿入",
+  "Run step": "ステップを実行",
+  "Step actions": "ステップのアクション"
 }

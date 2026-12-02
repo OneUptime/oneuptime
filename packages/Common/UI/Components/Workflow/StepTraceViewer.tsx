@@ -19,6 +19,7 @@
  * still reads, just with less to say.
  */
 
+import CopyTextButton from "../CopyTextButton/CopyTextButton";
 import DirectionArrow from "../DirectionArrow/DirectionArrow";
 import Icon from "../Icon/Icon";
 import Pill, { PillSize } from "../Pill/Pill";
@@ -32,6 +33,8 @@ import {
   StepValueRow,
   TraceValueDisplay,
   TraceValueKind,
+  formatStepPayloadJson,
+  formatStepPinnedOutputJson,
   getReceivedRows,
   getReturnedRows,
   getStepOutcome,
@@ -51,7 +54,13 @@ import {
   WorkflowStepTraceEntry,
   WorkflowStepTraceWarning,
 } from "../../../Types/Workflow/StepTrace";
-import React, { FunctionComponent, ReactElement, useId, useState } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   getGlobalTranslator,
   Translator,
@@ -70,6 +79,22 @@ import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
  * words are read.
  */
 export const LED_TO_SENTENCE: string = translationKey("which led to {{steps}}");
+
+export const COPY_AS_PINNED_OUTPUT_LABEL: string = translationKey(
+  "Copy as pinned output",
+);
+
+const prefersReducedMotion: () => boolean = (): boolean => {
+  try {
+    return Boolean(
+      typeof window !== "undefined" &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+  } catch {
+    return false;
+  }
+};
 
 export interface ComponentProps {
   trace: WorkflowStepTrace;
@@ -157,18 +182,50 @@ interface NextStepLabelProps {
   notRunLabel: string;
   /** Another step follows this one in the list. */
   isFollowed: boolean;
+  /** Smoothly scrolls to and expands the target step when it ran. */
+  onJumpToStep?: ((targetIndex: number) => void) | undefined;
 }
 
 /*
  * Plain inline text with real spaces, not a row of flex items: the line then
  * reads as one sentence when it is copied or read out, and the comma that
  * separates two next steps stays against the first rather than a gap away.
+ * When the target step ran in this trace, it becomes a real button that
+ * scrolls smoothly to and expands that step card.
  */
 const NextStepLabel: FunctionComponent<NextStepLabelProps> = (
   props: NextStepLabelProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const didRun: boolean = props.next.stepNumber !== null;
+
+  if (didRun && props.onJumpToStep) {
+    const targetIndex: number = (props.next.stepNumber || 1) - 1;
+
+    return (
+      <span data-testid="workflow-run-step-next">
+        <button
+          type="button"
+          data-testid="workflow-run-step-next-button"
+          onClick={() => {
+            props.onJumpToStep?.(targetIndex);
+          }}
+          className="inline cursor-pointer rounded px-1 py-0.5 text-left transition-colors hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          <span className="text-indigo-600 underline underline-offset-2">
+            {translator.translateTemplate("Step {{number}}", {
+              number: props.next.stepNumber || 0,
+            })}
+          </span>{" "}
+          <span className="font-medium text-gray-900">{props.next.title}</span>{" "}
+          <code className="whitespace-nowrap font-mono text-xs text-gray-500">
+            {props.next.componentId}
+          </code>
+        </button>
+        {props.isFollowed && <span className="text-gray-500">,</span>}
+      </span>
+    );
+  }
 
   return (
     <span data-testid="workflow-run-step-next">
@@ -203,6 +260,7 @@ interface StepOutcomeLineProps {
   isFailed: boolean;
   isLastStep: boolean;
   notRunLabel: string;
+  onJumpToStep?: ((targetIndex: number) => void) | undefined;
 }
 
 /*
@@ -294,6 +352,7 @@ const StepOutcomeLine: FunctionComponent<StepOutcomeLineProps> = (
                             isFollowed={
                               nextIndex < outcome.nextSteps.length - 1
                             }
+                            onJumpToStep={props.onJumpToStep}
                           />
                         </React.Fragment>
                       );
@@ -415,9 +474,21 @@ const ValueText: FunctionComponent<ValueTextProps> = (
 
   if (value.isBlock) {
     return (
-      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-gray-200 bg-gray-50 px-3 py-2 font-mono text-xs text-gray-800">
-        {value.text}
-      </pre>
+      <div className="group relative">
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-gray-200 bg-gray-50 px-3 py-2 pr-16 font-mono text-xs text-gray-800">
+          {value.text}
+        </pre>
+        <div className="absolute right-2 top-2 opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+          <CopyTextButton
+            textToBeCopied={value.text}
+            size="sm"
+            variant="soft"
+            label="Copy"
+            title="Copy value"
+            dataTestId="workflow-run-step-copy-block"
+          />
+        </div>
+      </div>
     );
   }
 
@@ -458,6 +529,12 @@ interface ValueSectionProps {
   emptyText: string;
   /** Show each value's id beside its name: a reference reads a value by id. */
   showIds?: boolean | undefined;
+  /** Full section JSON payload for one-click copying. */
+  sectionJson?: string | null | undefined;
+  /** Optional test id for the section Copy button. */
+  copySectionTestId?: string | undefined;
+  /** Optional extra control placed beside Copy in the section header. */
+  extraAction?: ReactElement | null | undefined;
 }
 
 const ValueSection: FunctionComponent<ValueSectionProps> = (
@@ -467,9 +544,26 @@ const ValueSection: FunctionComponent<ValueSectionProps> = (
 
   return (
     <div>
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
-        {translator.translateText(props.title)}
-      </p>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+          {translator.translateText(props.title)}
+        </p>
+        {props.rows.length > 0 && (props.sectionJson || props.extraAction) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {props.sectionJson && (
+              <CopyTextButton
+                textToBeCopied={props.sectionJson}
+                size="sm"
+                variant="soft"
+                label="Copy"
+                title="Copy JSON"
+                dataTestId={props.copySectionTestId}
+              />
+            )}
+            {props.extraAction}
+          </div>
+        )}
+      </div>
       {props.rows.length === 0 ? (
         <p className="text-sm text-gray-500">
           {translator.translateText(props.emptyText)}
@@ -540,6 +634,10 @@ interface StepItemProps {
   trace: WorkflowStepTrace;
   step: WorkflowStepTraceEntry;
   index: number;
+  isOpen: boolean;
+  onToggleOpen: () => void;
+  onJumpToStep: (targetIndex: number) => void;
+  itemRef: (element: HTMLLIElement | null) => void;
   /** No step and no "run stopped" note follows it. */
   isLastInList: boolean;
   /** The last step the run recorded. */
@@ -551,9 +649,7 @@ const StepItem: FunctionComponent<StepItemProps> = (
   props: StepItemProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [isOpen, setIsOpen] = useState<boolean>(
-    shouldStepStartOpen(props.trace, props.index),
-  );
+  const isOpen: boolean = props.isOpen;
   const detailsId: string = `${useId()}-step-details`;
 
   const step: WorkflowStepTraceEntry = props.step;
@@ -590,8 +686,18 @@ const StepItem: FunctionComponent<StepItemProps> = (
       ? step.durationInMs
       : 0;
 
+  const receivedJson: string | null = formatStepPayloadJson(
+    step.argumentValues,
+  );
+  const returnedJson: string | null = formatStepPayloadJson(step.returnValues);
+  const pinnedOutputJson: string | null = formatStepPinnedOutputJson(step);
+
   return (
-    <li className={TIMELINE_ITEM_CLASS} data-testid="workflow-run-step">
+    <li
+      ref={props.itemRef}
+      className={TIMELINE_ITEM_CLASS}
+      data-testid="workflow-run-step"
+    >
       {!props.isLastInList && (
         <div aria-hidden="true" className={TIMELINE_LINE_CLASS} />
       )}
@@ -606,12 +712,11 @@ const StepItem: FunctionComponent<StepItemProps> = (
       >
         <button
           type="button"
+          data-testid="workflow-run-step-toggle"
           aria-expanded={isOpen}
           aria-controls={isOpen ? detailsId : undefined}
           className="flex w-full cursor-pointer items-start gap-3 rounded-lg px-4 py-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-          onClick={() => {
-            setIsOpen(!isOpen);
-          }}
+          onClick={props.onToggleOpen}
         >
           <span className="min-w-0 flex-1">
             <span className="sr-only">
@@ -653,6 +758,7 @@ const StepItem: FunctionComponent<StepItemProps> = (
             isFailed={isFailed}
             isLastStep={props.isLastStep}
             notRunLabel={props.notRunLabel}
+            onJumpToStep={props.onJumpToStep}
           />
 
           {isFailed && errorMessage && (
@@ -704,6 +810,8 @@ const StepItem: FunctionComponent<StepItemProps> = (
               title="Received"
               rows={getReceivedRows(step)}
               emptyText="Nothing received."
+              sectionJson={receivedJson}
+              copySectionTestId="workflow-run-step-copy-received"
             />
             <ValueSection
               title="Returned"
@@ -713,6 +821,20 @@ const StepItem: FunctionComponent<StepItemProps> = (
                 returnsNothingByDesign(step)
                   ? "This step does not return any data."
                   : "Nothing returned."
+              }
+              sectionJson={returnedJson}
+              copySectionTestId="workflow-run-step-copy-returned"
+              extraAction={
+                pinnedOutputJson ? (
+                  <CopyTextButton
+                    textToBeCopied={pinnedOutputJson}
+                    size="sm"
+                    variant="soft"
+                    label={COPY_AS_PINNED_OUTPUT_LABEL}
+                    title={COPY_AS_PINNED_OUTPUT_LABEL}
+                    dataTestId="workflow-run-step-copy-pinned-output"
+                  />
+                ) : null
               }
             />
           </div>
@@ -806,6 +928,11 @@ const StepTraceViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const [openOverrides, setOpenOverrides] = useState<Record<number, boolean>>(
+    {},
+  );
+  const stepRefs: React.MutableRefObject<Record<number, HTMLLIElement | null>> =
+    useRef<Record<number, HTMLLIElement | null>>({});
   const steps: Array<WorkflowStepTraceEntry> = getTraceSteps(props.trace);
   const runErrorMessage: string | null =
     typeof props.trace?.runErrorMessage === "string" &&
@@ -827,6 +954,69 @@ const StepTraceViewer: FunctionComponent<ComponentProps> = (
     : resumesAt
       ? translationKey("(not run yet)")
       : translationKey("(did not run)");
+
+  const isStepOpen: (index: number) => boolean = (index: number): boolean => {
+    const override: boolean | undefined = openOverrides[index];
+
+    if (override !== undefined) {
+      return override;
+    }
+
+    return shouldStepStartOpen(props.trace, index);
+  };
+
+  const allExpanded: boolean =
+    steps.length > 0 &&
+    steps.every((_step: WorkflowStepTraceEntry, index: number): boolean => {
+      return isStepOpen(index);
+    });
+
+  const handleToggleAllSteps: () => void = (): void => {
+    const nextValue: boolean = !allExpanded;
+    const nextOverrides: Record<number, boolean> = {};
+
+    for (let i: number = 0; i < steps.length; i++) {
+      nextOverrides[i] = nextValue;
+    }
+
+    setOpenOverrides(nextOverrides);
+  };
+
+  const handleToggleStep: (index: number) => void = (index: number): void => {
+    const currentlyOpen: boolean = isStepOpen(index);
+
+    setOpenOverrides((previous: Record<number, boolean>) => {
+      return {
+        ...previous,
+        [index]: !currentlyOpen,
+      };
+    });
+  };
+
+  const handleJumpToStep: (targetIndex: number) => void = (
+    targetIndex: number,
+  ): void => {
+    if (targetIndex < 0 || targetIndex >= steps.length) {
+      return;
+    }
+
+    setOpenOverrides((previous: Record<number, boolean>) => {
+      return {
+        ...previous,
+        [targetIndex]: true,
+      };
+    });
+
+    const targetElement: HTMLLIElement | null | undefined =
+      stepRefs.current[targetIndex];
+
+    if (targetElement && typeof targetElement.scrollIntoView === "function") {
+      targetElement.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "nearest",
+      });
+    }
+  };
 
   if (steps.length === 0) {
     if (runErrorMessage) {
@@ -910,6 +1100,26 @@ const StepTraceViewer: FunctionComponent<ComponentProps> = (
         </p>
       )}
 
+      {steps.length > 1 && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            aria-expanded={allExpanded}
+            data-testid="workflow-run-steps-expand-toggle"
+            onClick={handleToggleAllSteps}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <Icon
+              icon={allExpanded ? IconProp.ChevronUp : IconProp.ChevronDown}
+              className="h-3.5 w-3.5 text-gray-500"
+            />
+            {translator.translateText(
+              allExpanded ? "Collapse all" : "Expand all",
+            )}
+          </button>
+        </div>
+      )}
+
       <ol
         className="space-y-3"
         aria-label={translator.translateText("Steps, in the order they ran")}
@@ -923,6 +1133,14 @@ const StepTraceViewer: FunctionComponent<ComponentProps> = (
               trace={props.trace}
               step={step}
               index={index}
+              isOpen={isStepOpen(index)}
+              onToggleOpen={() => {
+                handleToggleStep(index);
+              }}
+              onJumpToStep={handleJumpToStep}
+              itemRef={(element: HTMLLIElement | null) => {
+                stepRefs.current[index] = element;
+              }}
               isLastStep={isLastStep}
               isLastInList={isLastStep && !runErrorMessage && !resumesAt}
               notRunLabel={notRunLabel}

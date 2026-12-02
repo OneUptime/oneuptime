@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} 个监视器受影响",
   "{{elapsed}} of {{planned}} elapsed": "已进行 {{elapsed}}（共 {{planned}}）",
   "{{names}} +{{count}} more": "{{names}} 等另 {{count}} 项",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · 剩余 {{remaining}}"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · 剩余 {{remaining}}",
+  "Copy as pinned output": "复制为固定输出",
+  "Insert step": "插入步骤",
+  "Run step": "运行步骤",
+  "Step actions": "步骤操作"
 }

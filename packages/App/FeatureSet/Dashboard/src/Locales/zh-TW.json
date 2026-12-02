@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} 個監測器受影響",
   "{{elapsed}} of {{planned}} elapsed": "已進行 {{elapsed}}（共 {{planned}}）",
   "{{names}} +{{count}} more": "{{names}} 等另 {{count}} 項",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · 剩餘 {{remaining}}"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · 剩餘 {{remaining}}",
+  "Copy as pinned output": "複製為釘選輸出",
+  "Insert step": "插入步驟",
+  "Run step": "執行步驟",
+  "Step actions": "步驟操作"
 }

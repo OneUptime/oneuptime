@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} مانیتور تحت تأثیر",
   "{{elapsed}} of {{planned}} elapsed": "{{elapsed}} از {{planned}} سپری شده",
   "{{names}} +{{count}} more": "{{names}} و {{count}} مورد دیگر",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}٪ · {{remaining}} باقی‌مانده"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}٪ · {{remaining}} باقی‌مانده",
+  "Copy as pinned output": "کپی به عنوان خروجی سنجاق‌شده",
+  "Insert step": "درج گام",
+  "Run step": "اجرای گام",
+  "Step actions": "اقدام‌های گام"
 }

@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}}개 모니터 영향 받음",
   "{{elapsed}} of {{planned}} elapsed": "{{planned}} 중 {{elapsed}} 경과",
   "{{names}} +{{count}} more": "{{names}} 외 {{count}}개",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} 남음"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} 남음",
+  "Copy as pinned output": "고정 출력으로 복사",
+  "Insert step": "단계 삽입",
+  "Run step": "단계 실행",
+  "Step actions": "단계 작업"
 }

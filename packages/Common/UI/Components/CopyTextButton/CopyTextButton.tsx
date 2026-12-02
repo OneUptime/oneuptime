@@ -23,6 +23,7 @@ export interface ComponentProps {
   label?: string; // default: "Copy"
   copiedLabel?: string; // default: "Copied!"
   title?: string; // tooltip
+  dataTestId?: string | undefined;
 }
 
 // How long "Copied!" stays on the button.
@@ -146,6 +147,7 @@ const CopyTextButton: FunctionComponent<ComponentProps> = (
       title={failed ? failedLabel : title || label}
       aria-label={title || label}
       data-copy-state={clipboard.status}
+      data-testid={props.dataTestId}
     >
       {/* Icon */}
       <span aria-hidden="true" className="flex items-center justify-center">

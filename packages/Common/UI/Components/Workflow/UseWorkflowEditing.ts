@@ -27,11 +27,15 @@ import {
 } from "./WorkflowEditHistory";
 import {
   getWorkflowHistoryShortcut,
+  isWorkflowSaveShortcut,
   shouldWorkflowHandleHistoryShortcut,
+  shouldWorkflowHandleSaveShortcut,
 } from "./WorkflowHistoryShortcuts";
 import { WorkflowSaveState } from "./WorkflowStatusBar";
 import { loadComponentsAndCategories } from "./Utils";
 import { useUnsavedChanges } from "../../Utils/NewVersion/UnsavedChanges";
+import Toast from "../../Utils/Toast";
+import { getGlobalTranslator } from "../../Utils/TranslateTemplate";
 import ComponentMetadata from "../../../Types/Workflow/Component";
 import { WorkflowComponentLookup } from "../../../Utils/Workflow/WorkflowGraphChanges";
 import {
@@ -128,6 +132,8 @@ export interface UseWorkflowEditingResult {
   keepMine: () => void;
   saveStatus: WorkflowAutosaveStatus;
   retrySave: () => void;
+  // Flushes any buffered edit immediately (used by Cmd/Ctrl+S).
+  saveNow: () => Promise<void>;
   // The graph the canvas shows, as it is saved.
   shownGraph: SavedWorkflowGraph;
   components: Array<ComponentMetadata>;
@@ -559,17 +565,64 @@ const useWorkflowEditing: (
     void autosave.keepMine();
   };
 
-  // The latest undo and redo, for the shortcut handler kept from the first render.
+  const saveNow: () => Promise<void> = async (): Promise<void> => {
+    if (!optionsRef.current.isEnabled) {
+      return;
+    }
+
+    await autosave.flush();
+
+    const statusAfterFlush: WorkflowAutosaveStatus = autosave.getStatus();
+
+    if (
+      !statusAfterFlush.hasUnsavedChanges &&
+      statusAfterFlush.state === WorkflowSaveState.Idle
+    ) {
+      autosave.confirmSaved();
+    }
+
+    const finalStatus: WorkflowAutosaveStatus = autosave.getStatus();
+
+    if (
+      !finalStatus.hasUnsavedChanges &&
+      finalStatus.state === WorkflowSaveState.Saved
+    ) {
+      Toast.success(getGlobalTranslator().translateText("Saved") || "Saved", {
+        durationInMs: 2000,
+        dataTestId: "workflow-saved-toast",
+      });
+    }
+  };
+
+  // The latest undo, redo and save handlers, for the shortcut listener kept from the first render.
   const undoRef: MutableRefObject<() => void> = useRef<() => void>(undo);
   const redoRef: MutableRefObject<() => void> = useRef<() => void>(redo);
+  const saveNowRef: MutableRefObject<() => Promise<void>> =
+    useRef<() => Promise<void>>(saveNow);
   undoRef.current = undo;
   redoRef.current = redo;
+  saveNowRef.current = saveNow;
 
   useEffect(() => {
     const onKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
     ): void => {
       if (!optionsRef.current.isEnabled) {
+        return;
+      }
+
+      if (isWorkflowSaveShortcut(event)) {
+        if (
+          !shouldWorkflowHandleSaveShortcut({
+            event,
+            page: typeof document === "undefined" ? null : document,
+          })
+        ) {
+          return;
+        }
+
+        event.preventDefault();
+        void saveNowRef.current();
         return;
       }
 
@@ -645,6 +698,7 @@ const useWorkflowEditing: (
     retrySave: (): void => {
       void autosave.retry();
     },
+    saveNow,
     shownGraph: history
       ? getShownWorkflowEntry(history).graph
       : getEmptyWorkflowGraph(),
