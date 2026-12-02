@@ -17,6 +17,7 @@ import SecurityCaseStage, {
   SECURITY_CASE_STAGES,
 } from "../../../../Types/SecurityCase/SecurityCaseStage";
 import {
+  SecurityCaseStepCheckData,
   SecurityCaseStepCheckEvidence,
   readStepCheckDataTime,
 } from "../../../../Types/SecurityCase/SecurityCaseStepCheckEvidence";
@@ -78,6 +79,8 @@ import {
   StepCheckTarget,
   evidenceOf,
   getNextCheckAt,
+  getReadFailedRecheckInMinutes,
+  getReadFailures,
   sentence,
 } from "./StepCheck";
 import { createStepCheckEvidence } from "./StepCheckEvidenceReaders";
@@ -191,6 +194,12 @@ export interface SettledStepCheck {
  * A check's result as it is kept: a step stays Regressed through a read
  * that failed - not being able to read is no sign it holds again - and
  * keeps the moment it got into its state for as long as it stays in it.
+ *
+ * A check that could not read its data is tried again later each time in a
+ * row it cannot (getReadFailedRecheckInMinutes): its evidence keeps how many
+ * times that was, until a check reads it again. An address's requests still
+ * being counted, and counted further each check, are no failure: they are
+ * read on as soon as the check asks, and start the count of failures again.
  */
 export function settleStepCheck(data: {
   previous: ResponseStepCheck | null;
@@ -200,17 +209,40 @@ export function settleStepCheck(data: {
 }): SettledStepCheck {
   const { previous, now } = data;
   let result: StepCheckResult = data.result;
+  const isReadFailed: boolean =
+    result.state === SecurityCaseStepCheckState.CannotTell &&
+    result.evidence.data["readFailed"] === true;
+  const readFailures: number =
+    isReadFailed && result.evidence.data["isStillReading"] !== true
+      ? getReadFailures(previous, now) + 1
+      : 0;
 
   if (
     previous?.state === SecurityCaseStepCheckState.Regressed &&
-    result.state === SecurityCaseStepCheckState.CannotTell &&
-    result.evidence.data["readFailed"] === true
+    isReadFailed
   ) {
     result = {
       state: previous.state,
       evidence: previous.evidence,
       recheckInMinutes: result.recheckInMinutes,
     };
+  }
+
+  // The failures in a row, this one included; none kept once a check gets on.
+  if (readFailures > 0 || result.evidence.data["readFailures"] !== undefined) {
+    const kept: SecurityCaseStepCheckData = {};
+
+    for (const [key, value] of Object.entries(result.evidence.data)) {
+      if (key !== "readFailures") {
+        kept[key] = value;
+      }
+    }
+
+    if (readFailures > 0) {
+      kept["readFailures"] = readFailures;
+    }
+
+    result = { ...result, evidence: { ...result.evidence, data: kept } };
   }
 
   const isSameState: boolean = previous?.state === result.state;
@@ -229,13 +261,24 @@ export function settleStepCheck(data: {
     state: result.state,
     evidence: result.evidence,
     stateSince,
-    nextCheckAt: getNextCheckAt({
-      state: result.state,
-      stateSince,
-      now,
-      intervalInMinutes: data.intervalInMinutes,
-      recheckInMinutes: result.recheckInMinutes,
-    }),
+    nextCheckAt:
+      readFailures > 0
+        ? new Date(
+            now.getTime() +
+              getReadFailedRecheckInMinutes({
+                failures: readFailures,
+                firstRecheckInMinutes:
+                  data.result.recheckInMinutes ?? data.intervalInMinutes,
+              }) *
+                MINUTE,
+          )
+        : getNextCheckAt({
+            state: result.state,
+            stateSince,
+            now,
+            intervalInMinutes: data.intervalInMinutes,
+            recheckInMinutes: result.recheckInMinutes,
+          }),
     isNewRegression,
   };
 }
