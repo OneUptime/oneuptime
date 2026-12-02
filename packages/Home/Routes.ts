@@ -2399,6 +2399,7 @@ const HomeFeatureSet: FeatureSet = {
           productConfig,
           productSlug: slug,
           productMark: getCompareMark(productConfig),
+          allComparisonGroups: getCompareIndexGroups(getProductCompareSlugs()),
           relatedComparisons: getRelatedComparisons(slug),
           featuredReviews: [
             Reviews.reviewsList1[0],

@@ -723,6 +723,9 @@ describe("Rendered comparison templates", () => {
       },
     );
 
+    expect(html).toContain('id="stack-consolidator"');
+    expect(html).toContain('data-stack-tool="pagerduty"');
+    expect(html).toContain('id="compare-bento-title"');
     expect(html).toContain('id="compare-search"');
     expect(html).toContain("data-filter-group");
     expect(html).toContain("Inside OneUptime");
@@ -732,7 +735,7 @@ describe("Rendered comparison templates", () => {
     }
   });
 
-  test("product-compare.ejs renders scorecard, 5-stage live tour, AI auto-fix PR, interactive matrix, workflow scenarios, and zero pricing grids", async () => {
+  test("product-compare.ejs renders hero stage, sticky switcher, 5-stage live tour, AI workbench, scenario theatre, matrix search, platform explorer, and zero pricing grids", async () => {
     const productConfig: Product = ProductCompare("pagerduty");
     const html: string = await ejs.renderFile(
       path.join(viewsRoot, "product-compare.ejs"),
@@ -746,6 +749,7 @@ describe("Rendered comparison templates", () => {
         productConfig,
         productSlug: "pagerduty",
         productMark: getCompareMark(productConfig),
+        allComparisonGroups: getCompareIndexGroups(slugs),
         relatedComparisons: getRelatedComparisons("pagerduty", 4),
         featuredReviews: [
           Reviews.reviewsList1[0],
@@ -761,15 +765,23 @@ describe("Rendered comparison templates", () => {
     );
 
     expect(html).toContain("Capability Scorecard");
+    expect(html).toContain('id="hero-stage-tabs"');
+    expect(html).toContain('id="compare-sticky-bar"');
+    expect(html).toContain('id="competitor-switcher-menu"');
     expect(html).toContain('id="architecture-gap-title"');
     expect(html).toContain('id="live-tour-title"');
     expect(html).toContain("data-tour-tab");
     expect(html).toContain('id="compare-ai-title"');
+    expect(html).toContain('id="compare-ai-tabs"');
     expect(html).toContain('id="compare-platform-title"');
+    expect(html).toContain('id="platform-pillar-tabs"');
     expect(html).toContain('id="workflow-scenarios-title"');
+    expect(html).toContain('id="scenario-tabs"');
     expect(html).toContain("data-matrix-cat");
+    expect(html).toContain('id="matrix-search"');
     expect(html).toContain('id="matrix-diff-toggle"');
     expect(html).toContain('id="sovereignty-title"');
+    expect(html).toContain('id="deploy-cmd-tabs"');
     expect(html).toContain('id="migration-title"');
     expect(html).toContain('id="compare-reviews-title"');
     expect(html).toContain('id="compare-faq-title"');
