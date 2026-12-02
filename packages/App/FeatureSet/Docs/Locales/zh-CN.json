@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "在 GitHub 上告诉我们",
     "breadcrumbAria": "面包屑导航",
     "clearSearch": "清除搜索",
-    "closeSearch": "关闭搜索"
+    "closeSearch": "关闭搜索",
+    "signIn": "登录",
+    "themeLight": "浅色主题",
+    "themeDark": "深色主题",
+    "themeSystem": "跟随系统",
+    "footerTagline": "开源可观测性、监控与事件管理平台。",
+    "support": "支持",
+    "llmsTxt": "llms.txt",
+    "footerAria": "网站页脚"
   },
   "navSections": {
     "Get Started": "快速入门",

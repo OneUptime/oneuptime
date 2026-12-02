@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Fortæl os det på GitHub",
     "breadcrumbAria": "Brødkrumme",
     "clearSearch": "Ryd søgning",
-    "closeSearch": "Luk søgning"
+    "closeSearch": "Luk søgning",
+    "signIn": "Log ind",
+    "themeLight": "Lyst tema",
+    "themeDark": "Mørkt tema",
+    "themeSystem": "Systemtema",
+    "footerTagline": "Open source-observability, overvågning og hændelseshåndtering.",
+    "support": "Support",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Sidefod"
   },
   "navSections": {
     "Get Started": "Kom i gang",

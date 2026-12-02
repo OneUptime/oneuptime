@@ -11,7 +11,10 @@
         copied: <%- JSON.stringify(t('ui.copied')) %>,
         copyFailed: <%- JSON.stringify(t('ui.copyFailed')) %>,
         copyCode: <%- JSON.stringify(t('ui.copyCode')) %>,
-        copyPage: <%- JSON.stringify(t('ui.copyPage')) %>
+        copyPage: <%- JSON.stringify(t('ui.copyPage')) %>,
+        themeLight: <%- JSON.stringify(t('ui.themeLight')) %>,
+        themeDark: <%- JSON.stringify(t('ui.themeDark')) %>,
+        themeSystem: <%- JSON.stringify(t('ui.themeSystem')) %>
     };
     window.__docsLang = <%- JSON.stringify(typeof lang !== 'undefined' && lang ? lang : 'en') %>;
     window.__docsSearchIndex = <%- JSON.stringify(nav.reduce(function(acc, group){
@@ -54,28 +57,60 @@
         /* ============================ Theme ============================ */
         var themeToggle = document.getElementById('docs-theme-toggle');
         if (themeToggle) {
+            var themeOrder = ['system', 'light', 'dark'];
+            var describeTheme = function () {
+                var pref = (window.__docsTheme && typeof window.__docsTheme.preference === 'function')
+                    ? window.__docsTheme.preference()
+                    : (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
+                var label = pref === 'light' ? (i18n.themeLight || 'Light theme')
+                    : pref === 'dark' ? (i18n.themeDark || 'Dark theme')
+                        : (i18n.themeSystem || 'System theme');
+                var stateEl = themeToggle.querySelector('[data-theme-state]');
+                if (stateEl) {
+                    stateEl.textContent = label;
+                }
+                themeToggle.setAttribute('title', label);
+            };
             themeToggle.addEventListener('click', function () {
-                var root = document.documentElement;
-                var nextIsDark = !root.classList.contains('dark');
-                var nextTheme = nextIsDark ? 'dark' : 'light';
+                var current = (window.__docsTheme && typeof window.__docsTheme.preference === 'function')
+                    ? window.__docsTheme.preference()
+                    : 'system';
+                var next = themeOrder[(themeOrder.indexOf(current) + 1) % themeOrder.length];
                 var storageKey = (window.__docsTheme && window.__docsTheme.key) || 'oneuptime-dashboard-theme';
                 var legacyKey = (window.__docsTheme && window.__docsTheme.legacyKey) || 'oneuptime-docs-theme';
                 try {
-                    window.localStorage.setItem(storageKey, nextTheme);
+                    window.localStorage.setItem(storageKey, next);
                     window.localStorage.removeItem(legacyKey);
                 } catch (e) {
                     /* Storage unavailable — the choice just will not persist. */
                 }
                 if (window.__docsTheme && typeof window.__docsTheme.apply === 'function') {
-                    window.__docsTheme.apply(false);
+                    window.__docsTheme.apply(true);
                 } else {
-                    root.classList.toggle('dark', nextIsDark);
-                    root.style.colorScheme = nextTheme;
+                    var nextIsDark = next === 'dark';
+                    document.documentElement.classList.toggle('dark', nextIsDark);
+                    document.documentElement.style.colorScheme = nextIsDark ? 'dark' : 'light';
+                    window.dispatchEvent(new CustomEvent('docs:themechange', { detail: { dark: nextIsDark } }));
                 }
-                /* Anything that renders its own colours — Mermaid — redraws on this. */
-                window.dispatchEvent(new CustomEvent('docs:themechange', { detail: { dark: nextIsDark } }));
+                describeTheme();
             });
+            window.addEventListener('storage', function (event) {
+                if (!event || !event.key || event.key === 'oneuptime-dashboard-theme' || event.key === 'oneuptime-docs-theme') {
+                    describeTheme();
+                }
+            });
+            describeTheme();
         }
+
+        /* ====================== OS shortcut badge ====================== */
+        (function () {
+            var isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+            if (!isApple) {
+                document.querySelectorAll('[data-shortcut-kbd]').forEach(function (el) {
+                    el.textContent = 'Ctrl K';
+                });
+            }
+        })();
 
         /* ======================= Collapsible nav ======================= */
         document.querySelectorAll('[data-nav-toggle]').forEach(function (button) {

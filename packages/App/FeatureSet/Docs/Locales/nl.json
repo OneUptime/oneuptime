@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Laat het ons weten op GitHub",
     "breadcrumbAria": "Kruimelpad",
     "clearSearch": "Zoekopdracht wissen",
-    "closeSearch": "Zoeken sluiten"
+    "closeSearch": "Zoeken sluiten",
+    "signIn": "Inloggen",
+    "themeLight": "Licht thema",
+    "themeDark": "Donker thema",
+    "themeSystem": "Systeemthema",
+    "footerTagline": "Open-source observability, monitoring en incidentbeheer.",
+    "support": "Ondersteuning",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Voettekst"
   },
   "navSections": {
     "Get Started": "Aan de slag",

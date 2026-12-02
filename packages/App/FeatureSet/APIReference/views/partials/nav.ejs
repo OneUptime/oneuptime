@@ -21,7 +21,7 @@
 
 <%# ---------------------------------------------------------------- top bar -%>
 <header
-   class="fixed start-0 end-0 top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-canvas/85 px-4 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6 lg:start-72 lg:px-10 no-print">
+   class="fixed start-0 end-0 top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-canvas/85 px-4 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6 lg:start-72 lg:px-6 xl:px-10 no-print">
    <button type="button" id="mobile-menu-toggle"
       class="-ms-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink lg:hidden"
       aria-label="<%= t('ui.menuAria') %>" aria-expanded="false" aria-controls="mobile-menu-panel">
@@ -41,33 +41,33 @@
 
    <%# The palette trigger. Wide pill on desktop, icon-only where space is tight. -%>
    <button type="button" data-search-open
-      class="max-md:hidden h-9 min-w-0 max-w-sm flex-1 items-center gap-2 rounded-lg border border-line bg-surface ps-2.5 pe-2 text-sm text-ink-faint transition-colors hover:border-ink-faint/60 hover:text-ink-subtle md:flex">
+      class="max-md:hidden h-9 min-w-[140px] max-w-xs xl:max-w-sm flex-1 items-center gap-2 rounded-lg border border-line bg-surface ps-2.5 pe-2 text-sm text-ink-faint shadow-sm transition-colors hover:border-ink-faint/60 hover:text-ink-subtle md:flex">
       <svg class="h-4 w-4 shrink-0 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
             d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
       </svg>
       <span class="flex-1 truncate text-start"><%= t('ui.searchPlaceholder') %></span>
-      <kbd
-         class="max-lg:hidden shrink-0 rounded border border-line bg-surface-soft px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-ink-faint lg:block"><%= t('ui.searchShortcut') %></kbd>
+      <kbd data-shortcut-kbd
+         class="max-lg:hidden shrink-0 rounded border border-line bg-surface-soft px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-ink-subtle lg:block"><%= t('ui.searchShortcut') %></kbd>
    </button>
 
-   <div class="ms-auto flex items-center gap-1.5 sm:gap-3">
-      <nav class="max-xl:hidden xl:block" aria-label="<%= t('ui.siteLinksAria') %>">
-         <ul role="list" class="flex items-center gap-5">
-            <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" href="/"><%= t('ui.home') %></a></li>
-            <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" data-reference-docs href="<%= referenceDocsUrl %>"><%= t('ui.docs') %></a></li>
+   <div class="ms-auto flex items-center gap-1.5 sm:gap-2.5 xl:gap-3">
+      <nav class="max-lg:hidden lg:block" data-reference-site-links aria-label="<%= t('ui.siteLinksAria') %>">
+         <ul role="list" class="flex items-center gap-3.5 xl:gap-5">
+            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" href="/"><%= t('ui.home') %></a></li>
+            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" data-reference-docs href="<%= referenceDocsUrl %>"><%= t('ui.docs') %></a></li>
             <% if (referenceChat) { %>
-            <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
+            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
                   data-reference-chat="<%= referenceChat.isOneUptime ? 'oneuptime' : 'own' %>"
                   href="<%= referenceChat.url %>"><%= referenceChatTitle %></a></li>
             <% } %>
             <% if (referenceSupportUrl) { %>
-            <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink"<% if (isReferenceSupportOwn) { %> target="_blank" rel="noreferrer"<% } %>
+            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink"<% if (isReferenceSupportOwn) { %> target="_blank" rel="noreferrer"<% } %>
                   data-reference-support
                   href="<%= referenceSupportUrl %>"><%= t('ui.support') %></a></li>
             <% } %>
             <% if (isReferenceGitHubShown) { %>
-            <li><a class="text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
+            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
                   data-reference-github
                   href="https://github.com/oneuptime/oneuptime"><%= t('ui.github') %></a></li>
             <% } %>

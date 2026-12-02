@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "在 GitHub 上告訴我們",
     "breadcrumbAria": "導覽路徑",
     "clearSearch": "清除搜尋",
-    "closeSearch": "關閉搜尋"
+    "closeSearch": "關閉搜尋",
+    "signIn": "登入",
+    "themeLight": "淺色主題",
+    "themeDark": "深色主題",
+    "themeSystem": "跟隨系統",
+    "footerTagline": "開源可觀測性、監控與事件管理平台。",
+    "support": "支援",
+    "llmsTxt": "llms.txt",
+    "footerAria": "網站頁尾"
   },
   "navSections": {
     "Get Started": "快速入門",

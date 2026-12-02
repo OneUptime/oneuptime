@@ -80,7 +80,7 @@
     })();
 </script>
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0a0d14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#0b0f19" media="(prefers-color-scheme: dark)">
 <!-- Shown above a diagram the page could not draw; read by the diagram script below. -->
 <meta name="oneuptime-docs-diagram-not-drawn" content="<%= t('ui.diagramNotDrawn') %>">
 <link rel="preload" href="/docs/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
@@ -115,8 +115,8 @@
      * the first paint is already the right theme at the right size — the
      * stylesheet below only refines it.
      */
-    :root { --docs-boot-bg: #ffffff; --docs-boot-fg: #384456; }
-    html.dark { --docs-boot-bg: #0a0d14; --docs-boot-fg: #c3cbd9; }
+    :root { --docs-boot-bg: #ffffff; --docs-boot-fg: #334155; }
+    html.dark { --docs-boot-bg: #0b0f19; --docs-boot-fg: #cbd5e1; }
     html { background-color: var(--docs-boot-bg); }
     body {
         margin: 0;
@@ -211,7 +211,7 @@ var metaDescription = typeof pageDescription !== 'undefined' && pageDescription 
 <meta name="twitter:title" content="<%= typeof link !== 'undefined' && link && link.title ? link.title : t('ui.metaTitleDefault') %>">
 <meta name="twitter:description" content="<%= metaDescription %>">
 <link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16">
-<link rel="stylesheet" href="/oneuptime-assets/highlight/styles/vs2015.min.css">
+<link rel="stylesheet" href="/oneuptime-assets/highlight/styles/github-dark.min.css">
 <script src="/oneuptime-assets/highlight/highlight.min.js" defer></script>
 <script>
     /*

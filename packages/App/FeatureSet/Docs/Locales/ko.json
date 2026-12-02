@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "GitHub에서 알리기",
     "breadcrumbAria": "탐색 경로",
     "clearSearch": "검색 지우기",
-    "closeSearch": "검색 닫기"
+    "closeSearch": "검색 닫기",
+    "signIn": "로그인",
+    "themeLight": "라이트 테마",
+    "themeDark": "다크 테마",
+    "themeSystem": "시스템 테마",
+    "footerTagline": "오픈 소스 가시성, 모니터링 및 인시던트 관리.",
+    "support": "지원",
+    "llmsTxt": "llms.txt",
+    "footerAria": "사이트 푸터"
   },
   "navSections": {
     "Get Started": "시작하기",

@@ -55,8 +55,8 @@
             </div>
 
             <!-- Article content (center) -->
-            <main id="docs-main" class="min-w-0 flex-auto px-5 py-8 sm:px-6 lg:py-12 lg:ps-10 lg:pe-0 xl:ps-14 xl:pe-8">
-                <div class="mx-auto w-full max-w-[46rem] xl:mx-0">
+            <main id="docs-main" class="min-w-0 flex-auto px-5 py-8 sm:px-6 lg:py-12 lg:px-10">
+                <div class="mx-auto w-full max-w-[48rem]">
                     <%- include('./Partials/Content.ejs', {
                         category: category,
                         link: link,
@@ -99,6 +99,8 @@
                 </nav>
             </div>
         </div>
+
+        <%- include('./Partials/Footer.ejs', { t: t, lang: lang, helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null }) %>
     </div>
 
     <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>
