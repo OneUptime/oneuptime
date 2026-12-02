@@ -2,6 +2,10 @@ import AIConversation from "Common/Models/DatabaseModels/AIConversation";
 import ColumnLength from "Common/Types/Database/ColumnLength";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -464,22 +468,16 @@ const AskAiHistory: FunctionComponent<ComponentProps> = (
                                 }}
                                 className="min-w-0 flex-1 rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                               />
-                              <button
-                                type="button"
-                                data-testid="ai-chat-history-rename-save"
+                              <Button
+                                title="Save"
+                                buttonStyle={ButtonStyleType.PRIMARY}
+                                buttonSize={ButtonSize.Small}
+                                dataTestId="ai-chat-history-rename-save"
                                 disabled={!draftTitle.trim()}
                                 onClick={() => {
                                   commitRename(conversationId);
                                 }}
-                                className={`rounded-md bg-indigo-600 px-2 py-1 text-xs font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
-                                  {
-                                    isLocked: !draftTitle.trim(),
-                                    hoverClassName: "hover:bg-indigo-700",
-                                  },
-                                )}`}
-                              >
-                                {translator.translateText("Save")}
-                              </button>
+                              />
                               <button
                                 type="button"
                                 data-testid="ai-chat-history-rename-cancel"
