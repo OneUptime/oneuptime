@@ -1,7 +1,10 @@
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Redis from "Common/Server/Infrastructure/Redis";
-import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import Queue, {
+  QueueName,
+  QueueStats,
+} from "Common/Server/Infrastructure/Queue";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -12,6 +15,7 @@ import {
   ClickhouseLocalTableSize,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import {
+  getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
@@ -304,49 +308,81 @@ export async function getClickhouseStats(): Promise<JSONObject> {
  * from a page refresh would consume the very eviction delta the notification
  * needs.
  */
-export async function getRedisStats(): Promise<JSONObject> {
-  const result: JSONObject = {
-    connected: false,
-    usedMemoryInBytes: null,
-    maxMemoryInBytes: null,
-    maxMemoryPolicy: null,
-    connectedClients: null,
-    maxClients: null,
-    blockedClients: null,
-    evictedKeys: null,
-    rejectedConnections: null,
-    rdbLastBgsaveStatus: null,
-    aofEnabled: null,
-    aofLastWriteStatus: null,
-    aofLastBgrewriteStatus: null,
-  };
+function buildRedisStatsPayload(
+  snapshot: RedisInfoSnapshot | null,
+): JSONObject {
+  if (!snapshot) {
+    return {
+      connected: false,
+      usedMemoryInBytes: null,
+      maxMemoryInBytes: null,
+      maxMemoryPolicy: null,
+      connectedClients: null,
+      maxClients: null,
+      blockedClients: null,
+      evictedKeys: null,
+      rejectedConnections: null,
+      rdbLastBgsaveStatus: null,
+      aofEnabled: null,
+      aofLastWriteStatus: null,
+      aofLastBgrewriteStatus: null,
+    };
+  }
 
+  return {
+    connected: true,
+    usedMemoryInBytes: snapshot.usedMemoryInBytes,
+    maxMemoryInBytes: snapshot.maxMemoryInBytes,
+    maxMemoryPolicy: snapshot.maxMemoryPolicy,
+    connectedClients: snapshot.connectedClients,
+    maxClients: snapshot.maxClients,
+    blockedClients: snapshot.blockedClients,
+    evictedKeys: snapshot.evictedKeys,
+    rejectedConnections: snapshot.rejectedConnections,
+    rdbLastBgsaveStatus: snapshot.rdbLastBgsaveStatus,
+    aofEnabled: snapshot.isAofEnabled,
+    aofLastWriteStatus: snapshot.aofLastWriteStatus,
+    aofLastBgrewriteStatus: snapshot.aofLastBgrewriteStatus,
+  };
+}
+
+export async function getRedisStats(): Promise<JSONObject> {
   try {
     const snapshot: RedisInfoSnapshot | null = await getRedisInfoSnapshot();
-
-    if (!snapshot) {
-      return result;
-    }
-
-    result["connected"] = true;
-    result["usedMemoryInBytes"] = snapshot.usedMemoryInBytes;
-    result["maxMemoryInBytes"] = snapshot.maxMemoryInBytes;
-    result["maxMemoryPolicy"] = snapshot.maxMemoryPolicy;
-    result["connectedClients"] = snapshot.connectedClients;
-    result["maxClients"] = snapshot.maxClients;
-    result["blockedClients"] = snapshot.blockedClients;
-    result["evictedKeys"] = snapshot.evictedKeys;
-    result["rejectedConnections"] = snapshot.rejectedConnections;
-    result["rdbLastBgsaveStatus"] = snapshot.rdbLastBgsaveStatus;
-    result["aofEnabled"] = snapshot.isAofEnabled;
-    result["aofLastWriteStatus"] = snapshot.aofLastWriteStatus;
-    result["aofLastBgrewriteStatus"] = snapshot.aofLastBgrewriteStatus;
+    return buildRedisStatsPayload(snapshot);
   } catch (err) {
     logger.error("AdminHealth: failed to read Redis stats");
     logger.error(err);
+    return buildRedisStatsPayload(null);
+  }
+}
+
+/*
+ * Dedicated Queue Valkey INFO stats when VALKEY_QUEUE_HOST /
+ * VALKEY_QUEUE_SENTINELS (or another queue override) separates BullMQ from the
+ * primary Valkey. Returns null when queues share the primary Valkey.
+ */
+export async function getQueueRedisStats(): Promise<JSONObject | null> {
+  if (!Redis.isQueueValkeySeparate()) {
+    return null;
   }
 
-  return result;
+  try {
+    const snapshot: RedisInfoSnapshot | null =
+      await getQueueRedisInfoSnapshot();
+
+    return {
+      separate: true,
+      ...buildRedisStatsPayload(snapshot),
+    };
+  } catch (err) {
+    logger.error("AdminHealth: failed to read Queue Valkey stats");
+    logger.error(err);
+    return {
+      separate: true,
+      ...buildRedisStatsPayload(null),
+    };
+  }
 }
 
 export async function getQueueStats(): Promise<JSONArray> {
@@ -354,14 +390,7 @@ export async function getQueueStats(): Promise<JSONArray> {
 
   for (const queueName of SUPPORT_QUEUE_NAMES) {
     try {
-      const queueStats: {
-        waiting: number;
-        active: number;
-        completed: number;
-        failed: number;
-        delayed: number;
-        total: number;
-      } = await Queue.getQueueStats(queueName);
+      const queueStats: QueueStats = await Queue.getQueueStats(queueName);
 
       stats.push({
         name: queueName,
@@ -370,6 +399,7 @@ export async function getQueueStats(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        repeatable: queueStats.repeatable,
         total: queueStats.total,
         error: false,
       });
@@ -384,14 +414,21 @@ export async function getQueueStats(): Promise<JSONArray> {
 }
 
 /*
- * The four BullMQ work queues this instance runs. Kept in one place so the
- * stats, diagnostics and failed-job endpoints all report on the same set.
+ * All 11 BullMQ work queues this instance runs. Kept in one place so the
+ * stats, diagnostics, doctor and failed-job endpoints all report on the same set.
  */
 export const SUPPORT_QUEUE_NAMES: Array<QueueName> = [
   QueueName.Workflow,
   QueueName.Worker,
+  QueueName.WorkerCritical,
+  QueueName.WorkerNotifications,
   QueueName.Telemetry,
+  QueueName.MonitorIngest,
+  QueueName.TelemetryMonitorEvaluation,
+  QueueName.SessionReplay,
   QueueName.Runbook,
+  QueueName.MarketingEvent,
+  QueueName.AIInvestigation,
 ];
 
 /*
@@ -712,6 +749,7 @@ export async function getQueueDiagnostics(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        repeatable: queueStats.repeatable,
         total: queueStats.total,
         recentFailedJobsReturned: recentFailedJobs.length,
         recentFailedJobs,

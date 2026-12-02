@@ -70,6 +70,7 @@ import {
   getPostgresDiagnostics,
   getPostgresStats,
   getQueueDiagnostics,
+  getQueueRedisStats,
   getQueueStats,
   getRedisStats,
   redactDdlSecrets,
@@ -678,6 +679,11 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
   "VALKEY_PORT",
   "VALKEY_DB",
   "VALKEY_IP_FAMILY",
+  "VALKEY_QUEUE_HOST",
+  "VALKEY_QUEUE_PORT",
+  "VALKEY_QUEUE_DB",
+  "VALKEY_QUEUE_SENTINELS",
+  "VALKEY_QUEUE_SENTINEL_NAME",
   /*
    * The names these carried until 13.0.0. getRedactedConfig() reports only keys
    * actually present in process.env, so dropping them would leave an instance
@@ -1090,7 +1096,15 @@ const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       return false;
     }
 
-    return (await client.ping()) === "PONG";
+    if ((await client.ping()) !== "PONG") {
+      return false;
+    }
+
+    if (Redis.isQueueValkeySeparate() && Redis.getBullMqClient()) {
+      return await Redis.checkQueueConnectionStatus();
+    }
+
+    return true;
   },
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
@@ -1454,6 +1468,7 @@ router.get(
         postgresStats,
         clickhouseStats,
         redisStats,
+        queueRedisStats,
         queueStats,
         queueDiagnostics,
         postgresDiagnostics,
@@ -1469,6 +1484,7 @@ router.get(
         getPostgresStats(),
         getClickhouseStats(),
         getRedisStats(),
+        getQueueRedisStats(),
         getQueueStats(),
         getQueueDiagnostics(),
         getPostgresDiagnostics(),
@@ -1502,6 +1518,7 @@ router.get(
            * Valkey.
            */
           redis: redisStats,
+          ...(queueRedisStats ? { queueRedis: queueRedisStats } : {}),
           queues: queueStats,
         },
         migrations,
