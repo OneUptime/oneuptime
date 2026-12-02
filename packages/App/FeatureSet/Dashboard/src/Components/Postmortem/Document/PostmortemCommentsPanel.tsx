@@ -485,10 +485,10 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
        * comment on the whole postmortem, and hiding the discussion.
        */}
       <div className="mb-4 flex items-center justify-between gap-2">
-        <h3 className="flex min-w-0 items-baseline gap-2 text-sm font-semibold text-gray-900">
+        <h3 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold text-gray-900">
           {translator.translateText(COMMENTS_TITLE)}
           {openCount > 0 ? (
-            <span className="text-xs font-normal text-gray-500">
+            <span className="whitespace-nowrap text-xs font-normal text-gray-500">
               {translator.translatePlural(OPEN_THREADS_COUNT, openCount)}
             </span>
           ) : (

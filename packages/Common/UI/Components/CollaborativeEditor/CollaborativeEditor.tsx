@@ -39,8 +39,10 @@ import React, {
  *
  *   - Editable while the person may change it and the document has loaded;
  *     read-only, looking the same, otherwise.
- *   - Its toolbar, Markdown shortcuts as typed ("## ", "- ", "[] ", "> ",
- *     three backticks), "@" to mention someone, "/" for every block.
+ *   - No toolbar: a menu over the selected words (SelectionMenu) for bold,
+ *     italic, strikethrough, code, a link and Comment; Markdown shortcuts as
+ *     typed ("## ", "- ", "[] ", "> ", three backticks), "@" to mention
+ *     someone, "/" for every block.
  *   - Comment, on the selected words, hands them to the page, which starts
  *     the thread and marks the words with it; a press on words a thread is
  *     on opens that thread. Only open threads are highlighted.
