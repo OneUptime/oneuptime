@@ -70912,5 +70912,17 @@
   "Severity updated": "تم تحديث الخطورة",
   "Episode acknowledged": "تم تأكيد الحلقة",
   "Could not acknowledge episode": "تعذر تأكيد الحلقة",
-  "Automatically refreshes while this tab is active.": "يتم التحديث تلقائيًا أثناء نشاط علامة التبويب هذه."
+  "Automatically refreshes while this tab is active.": "يتم التحديث تلقائيًا أثناء نشاط علامة التبويب هذه.",
+  "Clear row focus": "مسح التركيز عن الصف",
+  "Exclude {{key}}: {{value}}": "استبعاد {{key}}: {{value}}",
+  "Focus next row": "التركيز على الصف التالي",
+  "Focus previous row": "التركيز على الصف السابق",
+  "Live · {{interval}}": "مباشر · {{interval}}",
+  "Live paused while inspecting": "تم إيقاف البث المباشر مؤقتًا أثناء الفحص",
+  "Live paused while inspecting · Last updated: {{time}}": "تم إيقاف البث المباشر مؤقتًا أثناء الفحص · آخر تحديث: {{time}}",
+  "Log body format": "تنسيق نص السجل",
+  "Pause live updates · Last updated: {{time}}": "إيقاف التحديثات المباشرة مؤقتًا · آخر تحديث: {{time}}",
+  "Pretty": "منسّق",
+  "Resume": "استئناف",
+  "Selected span": "الامتداد المحدّد"
 }

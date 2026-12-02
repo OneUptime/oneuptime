@@ -60,6 +60,7 @@ import { ResolvedTelemetryEntity } from "Common/UI/Utils/Telemetry/TelemetryEnti
 import { SpanEntityDisplay, getSpanEntityDisplay } from "./TracesEntityDisplay";
 import {
   AttributeEntry,
+  filterAttributeEntries,
   flattenSpanAttributes,
 } from "../../Utils/TraceDetailPresentation";
 import {
@@ -80,11 +81,14 @@ export interface SpanDetailsPanelProps {
   traceRoute?: Route | undefined;
   // Adds an `attributes.<key>:<value>` chip to the parent explorer's filters.
   onFilterByAttribute?: ((key: string, value: string) => void) | undefined;
+  // Excludes an `attributes.<key>:<value>` chip in the parent explorer's filters.
+  onExcludeByAttribute?: ((key: string, value: string) => void) | undefined;
 }
 
 type PanelTabId = "details" | "logs" | "exceptions";
 
 const LOG_FETCH_LIMIT: number = 200;
+const ATTRIBUTE_FILTER_THRESHOLD: number = 8;
 
 const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
   props: SpanDetailsPanelProps,
@@ -97,6 +101,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<PanelTabId>("details");
+  const [attributeFilter, setAttributeFilter] = useState<string>("");
 
   // Logs / Exceptions tabs fetch lazily on first open (see effects below).
   const [relatedLogs, setRelatedLogs] = useState<Array<Log>>([]);
@@ -190,6 +195,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
   // Expanding a different row reuses the panel — reset the lazy tab state.
   useEffect(() => {
     setActiveTab("details");
+    setAttributeFilter("");
     setRelatedLogs([]);
     setLogsScope(null);
     setLogsLoading(false);
@@ -455,6 +461,10 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
       fullSpan?.attributes as JSONObject | undefined,
     );
   }, [fullSpan]);
+
+  const filteredAttributeEntries: Array<AttributeEntry> = useMemo(() => {
+    return filterAttributeEntries(attributeEntries, attributeFilter);
+  }, [attributeEntries, attributeFilter]);
 
   const [attributesView, setAttributesView] = useAttributesView();
 
@@ -1108,6 +1118,36 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                 )}
               </header>
 
+              {attributesView === "list" &&
+                attributeEntries.length > ATTRIBUTE_FILTER_THRESHOLD && (
+                  <div className="relative">
+                    <Icon
+                      icon={IconProp.Search}
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
+                    />
+                    <input
+                      data-unsaved-changes-ignore
+                      data-testid="span-attributes-filter-input"
+                      type="search"
+                      value={attributeFilter}
+                      placeholder={translator.translatePlural(
+                        {
+                          one: "Filter {{count}} attribute",
+                          other: "Filter {{count}} attributes",
+                        },
+                        attributeEntries.length,
+                      )}
+                      aria-label={translator.translateText("Filter attributes")}
+                      className="w-full rounded-md border border-gray-200 bg-white py-1.5 pl-8 pr-2 text-xs text-gray-800 placeholder-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                      onChange={(
+                        event: React.ChangeEvent<HTMLInputElement>,
+                      ) => {
+                        setAttributeFilter(event.target.value);
+                      }}
+                    />
+                  </div>
+                )}
+
               {detailLoading && attributeEntries.length === 0 ? (
                 <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
                   {translator.translateText("Loading attributes…")}
@@ -1121,12 +1161,16 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                   attributes={fullSpan?.attributes}
                   dataTestId="span-attributes-json"
                 />
+              ) : filteredAttributeEntries.length === 0 ? (
+                <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
+                  {translator.translateText("No attributes match this filter.")}
+                </div>
               ) : (
                 <div
                   className={`max-h-80 overflow-auto rounded-lg border ${surfaceCardClass}`}
                 >
                   <ul className="divide-y divide-gray-200">
-                    {attributeEntries.map(
+                    {filteredAttributeEntries.map(
                       (entry: AttributeEntry): ReactElement => {
                         return (
                           <li
@@ -1153,8 +1197,12 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                               {props.onFilterByAttribute && entry.value && (
                                 <button
                                   type="button"
-                                  className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-indigo-600"
+                                  className="rounded p-1 text-gray-500 hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                                   title={translator.translateTemplate(
+                                    "Filter by {{key}}: {{value}}",
+                                    { key: entry.key, value: entry.value },
+                                  )}
+                                  aria-label={translator.translateTemplate(
                                     "Filter by {{key}}: {{value}}",
                                     { key: entry.key, value: entry.value },
                                   )}
@@ -1166,7 +1214,32 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                                   }}
                                 >
                                   <Icon
-                                    icon={IconProp.Filter}
+                                    icon={IconProp.PlusCircle}
+                                    className="h-3.5 w-3.5"
+                                  />
+                                </button>
+                              )}
+                              {props.onExcludeByAttribute && entry.value && (
+                                <button
+                                  type="button"
+                                  className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                                  title={translator.translateTemplate(
+                                    "Exclude {{key}}: {{value}}",
+                                    { key: entry.key, value: entry.value },
+                                  )}
+                                  aria-label={translator.translateTemplate(
+                                    "Exclude {{key}}: {{value}}",
+                                    { key: entry.key, value: entry.value },
+                                  )}
+                                  onClick={() => {
+                                    props.onExcludeByAttribute!(
+                                      entry.key,
+                                      entry.value,
+                                    );
+                                  }}
+                                >
+                                  <Icon
+                                    icon={IconProp.MinusCircle}
                                     className="h-3.5 w-3.5"
                                   />
                                 </button>

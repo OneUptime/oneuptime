@@ -70912,5 +70912,17 @@
   "Severity updated": "شدت به‌روزرسانی شد",
   "Episode acknowledged": "اپیزود تأیید شد",
   "Could not acknowledge episode": "تأیید اپیزود انجام نشد",
-  "Automatically refreshes while this tab is active.": "تا زمانی که این تب فعال باشد به‌طور خودکار تازه‌سازی می‌شود."
+  "Automatically refreshes while this tab is active.": "تا زمانی که این تب فعال باشد به‌طور خودکار تازه‌سازی می‌شود.",
+  "Clear row focus": "برداشتن تمرکز از ردیف",
+  "Exclude {{key}}: {{value}}": "مستثنا کردن {{key}}: {{value}}",
+  "Focus next row": "تمرکز روی ردیف بعدی",
+  "Focus previous row": "تمرکز روی ردیف قبلی",
+  "Live · {{interval}}": "زنده · {{interval}}",
+  "Live paused while inspecting": "به‌روزرسانی زنده هنگام بررسی متوقف شد",
+  "Live paused while inspecting · Last updated: {{time}}": "به‌روزرسانی زنده هنگام بررسی متوقف شد · آخرین به‌روزرسانی: {{time}}",
+  "Log body format": "قالب بدنه لاگ",
+  "Pause live updates · Last updated: {{time}}": "توقف به‌روزرسانی زنده · آخرین به‌روزرسانی: {{time}}",
+  "Pretty": "قالب‌بندی‌شده",
+  "Resume": "ادامه",
+  "Selected span": "اسپن انتخاب‌شده"
 }

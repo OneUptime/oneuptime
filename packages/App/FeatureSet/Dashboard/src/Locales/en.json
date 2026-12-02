@@ -70912,5 +70912,17 @@
   "Severity updated": "Severity updated",
   "Episode acknowledged": "Episode acknowledged",
   "Could not acknowledge episode": "Could not acknowledge episode",
-  "Automatically refreshes while this tab is active.": "Automatically refreshes while this tab is active."
+  "Automatically refreshes while this tab is active.": "Automatically refreshes while this tab is active.",
+  "Clear row focus": "Clear row focus",
+  "Exclude {{key}}: {{value}}": "Exclude {{key}}: {{value}}",
+  "Focus next row": "Focus next row",
+  "Focus previous row": "Focus previous row",
+  "Live · {{interval}}": "Live · {{interval}}",
+  "Live paused while inspecting": "Live paused while inspecting",
+  "Live paused while inspecting · Last updated: {{time}}": "Live paused while inspecting · Last updated: {{time}}",
+  "Log body format": "Log body format",
+  "Pause live updates · Last updated: {{time}}": "Pause live updates · Last updated: {{time}}",
+  "Pretty": "Pretty",
+  "Resume": "Resume",
+  "Selected span": "Selected span"
 }

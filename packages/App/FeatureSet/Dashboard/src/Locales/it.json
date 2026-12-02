@@ -70912,5 +70912,17 @@
   "Severity updated": "Gravità aggiornata",
   "Episode acknowledged": "Episodio preso in carico",
   "Could not acknowledge episode": "Impossibile prendere in carico l'episodio",
-  "Automatically refreshes while this tab is active.": "Si aggiorna automaticamente mentre questa scheda è attiva."
+  "Automatically refreshes while this tab is active.": "Si aggiorna automaticamente mentre questa scheda è attiva.",
+  "Clear row focus": "Rimuovi focus dalla riga",
+  "Exclude {{key}}: {{value}}": "Escludi {{key}}: {{value}}",
+  "Focus next row": "Passa alla riga successiva",
+  "Focus previous row": "Passa alla riga precedente",
+  "Live · {{interval}}": "In diretta · {{interval}}",
+  "Live paused while inspecting": "Diretta in pausa durante l’ispezione",
+  "Live paused while inspecting · Last updated: {{time}}": "Diretta in pausa durante l’ispezione · Ultimo aggiornamento: {{time}}",
+  "Log body format": "Formato del corpo del log",
+  "Pause live updates · Last updated: {{time}}": "Sospendi gli aggiornamenti in tempo reale · Ultimo aggiornamento: {{time}}",
+  "Pretty": "Formattato",
+  "Resume": "Riprendi",
+  "Selected span": "Span selezionato"
 }

@@ -70912,5 +70912,17 @@
   "Severity updated": "Schweregrad aktualisiert",
   "Episode acknowledged": "Episode bestätigt",
   "Could not acknowledge episode": "Episode konnte nicht bestätigt werden",
-  "Automatically refreshes while this tab is active.": "Wird automatisch aktualisiert, solange dieser Tab aktiv ist."
+  "Automatically refreshes while this tab is active.": "Wird automatisch aktualisiert, solange dieser Tab aktiv ist.",
+  "Clear row focus": "Zeilenfokus aufheben",
+  "Exclude {{key}}: {{value}}": "{{key}} ausschließen: {{value}}",
+  "Focus next row": "Nächste Zeile fokussieren",
+  "Focus previous row": "Vorherige Zeile fokussieren",
+  "Live · {{interval}}": "Live · {{interval}}",
+  "Live paused while inspecting": "Live beim Prüfen pausiert",
+  "Live paused while inspecting · Last updated: {{time}}": "Live beim Prüfen pausiert · Zuletzt aktualisiert: {{time}}",
+  "Log body format": "Format des Protokollinhalts",
+  "Pause live updates · Last updated: {{time}}": "Live-Aktualisierungen pausieren · Zuletzt aktualisiert: {{time}}",
+  "Pretty": "Formatiert",
+  "Resume": "Fortsetzen",
+  "Selected span": "Ausgewählter Span"
 }

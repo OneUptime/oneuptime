@@ -70912,5 +70912,17 @@
   "Severity updated": "已更新嚴重程度",
   "Episode acknowledged": "已確認事件組",
   "Could not acknowledge episode": "無法確認事件組",
-  "Automatically refreshes while this tab is active.": "此分頁處於使用中狀態時會自動重新整理。"
+  "Automatically refreshes while this tab is active.": "此分頁處於使用中狀態時會自動重新整理。",
+  "Clear row focus": "清除列焦點",
+  "Exclude {{key}}: {{value}}": "排除 {{key}}：{{value}}",
+  "Focus next row": "聚焦下一列",
+  "Focus previous row": "聚焦上一列",
+  "Live · {{interval}}": "即時 · {{interval}}",
+  "Live paused while inspecting": "檢視詳情時已暫停即時更新",
+  "Live paused while inspecting · Last updated: {{time}}": "檢視詳情時已暫停即時更新 · 上次更新：{{time}}",
+  "Log body format": "日誌內文格式",
+  "Pause live updates · Last updated: {{time}}": "暫停即時更新 · 上次更新：{{time}}",
+  "Pretty": "格式化",
+  "Resume": "繼續",
+  "Selected span": "已選跨度"
 }

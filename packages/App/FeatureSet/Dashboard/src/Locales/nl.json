@@ -70912,5 +70912,17 @@
   "Severity updated": "Ernst bijgewerkt",
   "Episode acknowledged": "Episode bevestigd",
   "Could not acknowledge episode": "Kon episode niet bevestigen",
-  "Automatically refreshes while this tab is active.": "Wordt automatisch vernieuwd terwijl dit tabblad actief is."
+  "Automatically refreshes while this tab is active.": "Wordt automatisch vernieuwd terwijl dit tabblad actief is.",
+  "Clear row focus": "Rijfocus wissen",
+  "Exclude {{key}}: {{value}}": "{{key}} uitsluiten: {{value}}",
+  "Focus next row": "Volgende rij focussen",
+  "Focus previous row": "Vorige rij focussen",
+  "Live · {{interval}}": "Live · {{interval}}",
+  "Live paused while inspecting": "Live gepauzeerd tijdens inspecteren",
+  "Live paused while inspecting · Last updated: {{time}}": "Live gepauzeerd tijdens inspecteren · Laatst bijgewerkt: {{time}}",
+  "Log body format": "Indeling van loginhoud",
+  "Pause live updates · Last updated: {{time}}": "Live-updates pauzeren · Laatst bijgewerkt: {{time}}",
+  "Pretty": "Opgemaakt",
+  "Resume": "Hervatten",
+  "Selected span": "Geselecteerde span"
 }

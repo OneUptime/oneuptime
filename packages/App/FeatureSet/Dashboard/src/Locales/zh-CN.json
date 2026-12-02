@@ -70912,5 +70912,17 @@
   "Severity updated": "严重级别已更新",
   "Episode acknowledged": "已确认事件组",
   "Could not acknowledge episode": "无法确认事件组",
-  "Automatically refreshes while this tab is active.": "此标签页处于活动状态时会自动刷新。"
+  "Automatically refreshes while this tab is active.": "此标签页处于活动状态时会自动刷新。",
+  "Clear row focus": "清除行焦点",
+  "Exclude {{key}}: {{value}}": "排除 {{key}}：{{value}}",
+  "Focus next row": "聚焦下一行",
+  "Focus previous row": "聚焦上一行",
+  "Live · {{interval}}": "实时 · {{interval}}",
+  "Live paused while inspecting": "查看详情时已暂停实时更新",
+  "Live paused while inspecting · Last updated: {{time}}": "查看详情时已暂停实时更新 · 上次更新：{{time}}",
+  "Log body format": "日志正文格式",
+  "Pause live updates · Last updated: {{time}}": "暂停实时更新 · 上次更新：{{time}}",
+  "Pretty": "格式化",
+  "Resume": "恢复",
+  "Selected span": "已选跨度"
 }

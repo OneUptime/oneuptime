@@ -70912,5 +70912,17 @@
   "Severity updated": "Alvorlighetsgrad oppdatert",
   "Episode acknowledged": "Episode bekreftet",
   "Could not acknowledge episode": "Kunne ikke bekrefte episode",
-  "Automatically refreshes while this tab is active.": "Oppdateres automatisk mens denne fanen er aktiv."
+  "Automatically refreshes while this tab is active.": "Oppdateres automatisk mens denne fanen er aktiv.",
+  "Clear row focus": "Fjern radfokus",
+  "Exclude {{key}}: {{value}}": "Utelat {{key}}: {{value}}",
+  "Focus next row": "Fokuser neste rad",
+  "Focus previous row": "Fokuser forrige rad",
+  "Live · {{interval}}": "Direkte · {{interval}}",
+  "Live paused while inspecting": "Direkte pauset under inspeksjon",
+  "Live paused while inspecting · Last updated: {{time}}": "Direkte pauset under inspeksjon · Sist oppdatert: {{time}}",
+  "Log body format": "Format for logginnhold",
+  "Pause live updates · Last updated: {{time}}": "Sett direkteoppdateringer på pause · Sist oppdatert: {{time}}",
+  "Pretty": "Formatert",
+  "Resume": "Gjenoppta",
+  "Selected span": "Valgt span"
 }
