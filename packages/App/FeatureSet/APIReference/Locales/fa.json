@@ -78,7 +78,15 @@
     "copyLinkToSection": "پیوند به",
     "requestTab": "درخواست",
     "codeLanguageTabsAria": "نمونه‌های کد بر اساس زبان",
-    "typeHierarchyAria": "سلسله‌مراتب نوع"
+    "typeHierarchyAria": "سلسله‌مراتب نوع",
+    "searchClear": "پاک کردن جستجو",
+    "searchFilterAll": "همه",
+    "searchFilterLabel": "فیلتر محدوده جستجو",
+    "searchRecent": "اخیر",
+    "searchClearRecent": "پاک کردن",
+    "searchQuickStarts": "شروع سریع",
+    "searchDocsResults": "مستندات",
+    "searchSearchingDocs": "در حال جستجو در مستندات..."
   },
   "pages": {
     "introduction": {

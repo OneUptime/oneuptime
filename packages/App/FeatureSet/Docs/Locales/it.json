@@ -100,7 +100,13 @@
     "toggleWrap": "Attiva/disattiva a capo automatico",
     "linkCopied": "Link copiato",
     "zoomImage": "Fai clic per ingrandire l’immagine",
-    "closePreview": "Chiudi anteprima immagine"
+    "closePreview": "Chiudi anteprima immagine",
+    "searchFilterAll": "Tutto",
+    "searchFilterLabel": "Filtra ambito di ricerca",
+    "searchRecent": "Recenti",
+    "searchClearRecent": "Cancella",
+    "searchQuickStarts": "Punti di partenza popolari",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Per iniziare",

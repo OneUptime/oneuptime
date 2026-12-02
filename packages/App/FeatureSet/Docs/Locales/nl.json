@@ -100,7 +100,13 @@
     "toggleWrap": "Regelafbreking wisselen",
     "linkCopied": "Link gekopieerd",
     "zoomImage": "Klik om afbeelding te vergroten",
-    "closePreview": "Afbeeldingsvoorbeeld sluiten"
+    "closePreview": "Afbeeldingsvoorbeeld sluiten",
+    "searchFilterAll": "Alles",
+    "searchFilterLabel": "Zoekbereik filteren",
+    "searchRecent": "Recent",
+    "searchClearRecent": "Wissen",
+    "searchQuickStarts": "Populaire startpunten",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Aan de slag",

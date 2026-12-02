@@ -100,7 +100,13 @@
     "toggleWrap": "Alternar quebra de linha",
     "linkCopied": "Link copiado",
     "zoomImage": "Clique para ampliar a imagem",
-    "closePreview": "Fechar visualização"
+    "closePreview": "Fechar visualização",
+    "searchFilterAll": "Tudo",
+    "searchFilterLabel": "Filtrar escopo da pesquisa",
+    "searchRecent": "Recentes",
+    "searchClearRecent": "Limpar",
+    "searchQuickStarts": "Pontos de partida populares",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Primeiros passos",

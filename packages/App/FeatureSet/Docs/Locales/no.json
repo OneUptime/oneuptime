@@ -100,7 +100,13 @@
     "toggleWrap": "Veksle linjebryting",
     "linkCopied": "Lenke kopiert",
     "zoomImage": "Klikk for å forstørre bildet",
-    "closePreview": "Lukk bildevisning"
+    "closePreview": "Lukk bildevisning",
+    "searchFilterAll": "Alle",
+    "searchFilterLabel": "Filtrer søkeområde",
+    "searchRecent": "Nylige",
+    "searchClearRecent": "Tøm",
+    "searchQuickStarts": "Populære startpunkter",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Kom i gang",

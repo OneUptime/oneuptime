@@ -78,7 +78,15 @@
     "copyLinkToSection": "連結至",
     "requestTab": "請求",
     "codeLanguageTabsAria": "依語言分類的程式碼範例",
-    "typeHierarchyAria": "類型階層"
+    "typeHierarchyAria": "類型階層",
+    "searchClear": "清除搜尋",
+    "searchFilterAll": "全部",
+    "searchFilterLabel": "篩選搜尋範圍",
+    "searchRecent": "最近",
+    "searchClearRecent": "清除",
+    "searchQuickStarts": "快速開始",
+    "searchDocsResults": "文件",
+    "searchSearchingDocs": "正在搜尋文件..."
   },
   "pages": {
     "introduction": {

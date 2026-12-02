@@ -100,7 +100,13 @@
     "toggleWrap": "تغییر شکست خطوط",
     "linkCopied": "پیوند کپی شد",
     "zoomImage": "برای بزرگ‌نمایی کلیک کنید",
-    "closePreview": "بستن پیش‌نمایش تصویر"
+    "closePreview": "بستن پیش‌نمایش تصویر",
+    "searchFilterAll": "همه",
+    "searchFilterLabel": "فیلتر محدوده جستجو",
+    "searchRecent": "اخیر",
+    "searchClearRecent": "پاک کردن",
+    "searchQuickStarts": "نقاط شروع محبوب",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "شروع کار",

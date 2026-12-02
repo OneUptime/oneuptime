@@ -78,7 +78,15 @@
     "copyLinkToSection": "Link til",
     "requestTab": "Anmodning",
     "codeLanguageTabsAria": "Kodeeksempler efter sprog",
-    "typeHierarchyAria": "Typehierarki"
+    "typeHierarchyAria": "Typehierarki",
+    "searchClear": "Ryd søgning",
+    "searchFilterAll": "Alle",
+    "searchFilterLabel": "Filtrer søgeområde",
+    "searchRecent": "Seneste",
+    "searchClearRecent": "Ryd",
+    "searchQuickStarts": "Hurtigstarter",
+    "searchDocsResults": "Dokumentation",
+    "searchSearchingDocs": "Søger i dokumentation..."
   },
   "pages": {
     "introduction": {

@@ -100,7 +100,13 @@
     "toggleWrap": "Skift linjeombrydning",
     "linkCopied": "Link kopieret",
     "zoomImage": "Klik for at forstørre billedet",
-    "closePreview": "Luk billedvisning"
+    "closePreview": "Luk billedvisning",
+    "searchFilterAll": "Alle",
+    "searchFilterLabel": "Filtrer søgeområde",
+    "searchRecent": "Seneste",
+    "searchClearRecent": "Ryd",
+    "searchQuickStarts": "Populære udgangspunkter",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Kom i gang",

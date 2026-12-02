@@ -78,7 +78,15 @@
     "copyLinkToSection": "Länk till",
     "requestTab": "Begäran",
     "codeLanguageTabsAria": "Kodexempel per språk",
-    "typeHierarchyAria": "Typhierarki"
+    "typeHierarchyAria": "Typhierarki",
+    "searchClear": "Rensa sökning",
+    "searchFilterAll": "Alla",
+    "searchFilterLabel": "Filtrera sökområde",
+    "searchRecent": "Senaste",
+    "searchClearRecent": "Rensa",
+    "searchQuickStarts": "Snabbstarter",
+    "searchDocsResults": "Dokumentation",
+    "searchSearchingDocs": "Söker i dokumentationen..."
   },
   "pages": {
     "introduction": {

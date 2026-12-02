@@ -78,7 +78,15 @@
     "copyLinkToSection": "Link naar",
     "requestTab": "Verzoek",
     "codeLanguageTabsAria": "Codevoorbeelden per taal",
-    "typeHierarchyAria": "Typehiërarchie"
+    "typeHierarchyAria": "Typehiërarchie",
+    "searchClear": "Zoekopdracht wissen",
+    "searchFilterAll": "Alles",
+    "searchFilterLabel": "Zoekbereik filteren",
+    "searchRecent": "Recent",
+    "searchClearRecent": "Wissen",
+    "searchQuickStarts": "Snelstarts",
+    "searchDocsResults": "Documentatie",
+    "searchSearchingDocs": "Zoeken in documentatie..."
   },
   "pages": {
     "introduction": {

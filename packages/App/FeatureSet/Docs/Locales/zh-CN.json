@@ -100,7 +100,13 @@
     "toggleWrap": "切换自动换行",
     "linkCopied": "链接已复制",
     "zoomImage": "点击放大图片",
-    "closePreview": "关闭图片预览"
+    "closePreview": "关闭图片预览",
+    "searchFilterAll": "全部",
+    "searchFilterLabel": "筛选搜索范围",
+    "searchRecent": "最近",
+    "searchClearRecent": "清除",
+    "searchQuickStarts": "热门入口",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "快速入门",

@@ -78,7 +78,15 @@
     "copyLinkToSection": "Ссылка на",
     "requestTab": "Запрос",
     "codeLanguageTabsAria": "Примеры кода по языкам",
-    "typeHierarchyAria": "Иерархия типов"
+    "typeHierarchyAria": "Иерархия типов",
+    "searchClear": "Очистить поиск",
+    "searchFilterAll": "Все",
+    "searchFilterLabel": "Фильтр области поиска",
+    "searchRecent": "Недавние",
+    "searchClearRecent": "Очистить",
+    "searchQuickStarts": "Быстрый старт",
+    "searchDocsResults": "Документация",
+    "searchSearchingDocs": "Поиск в документации..."
   },
   "pages": {
     "introduction": {
