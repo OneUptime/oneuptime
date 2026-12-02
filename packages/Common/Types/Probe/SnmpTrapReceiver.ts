@@ -36,9 +36,12 @@ import IpCanonicalUtil from "../../Utils/IpCanonicalUtil";
  * project's, and a global probe only those of the projects that assigned it
  * a device or made it a site's Default Probe. Each user comes with the
  * records that hold it (SnmpV3CredentialHolders), which the probe sends back
- * with every trap that user signed. A credential changed, a profile changed
- * or a device moved to another probe is taken within a minute, and the
- * receiver keeps listening meanwhile.
+ * with every trap that user signed. OneUptime reads them once for all of a
+ * probe's replicas that ask within twenty seconds of the read's start
+ * (SnmpTrapReceiverUsersCache), so a credential changed, a profile changed
+ * or a device moved to another probe is taken within a minute - at most
+ * twenty seconds until a read that sees it, then the probe's next ask -
+ * and the receiver keeps listening meanwhile.
  *
  * What the probe reports (SnmpTrapReceiverReport) is kept on the probe
  * (Probe.snmpTrapReceiver) for a project's own probes, and read by the

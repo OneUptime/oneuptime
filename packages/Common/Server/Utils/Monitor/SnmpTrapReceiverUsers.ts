@@ -31,6 +31,7 @@ import { isNonEmptyCredential } from "../../../Utils/NetworkDevice/SnmpCredentia
 import NetworkDeviceHydrationUtil, {
   SnmpConnectionCredentials,
 } from "./NetworkDeviceHydrationUtil";
+import SnmpTrapReceiverUsersCache from "./SnmpTrapReceiverUsersCache";
 import logger from "../Logger";
 
 /*
@@ -81,9 +82,20 @@ import logger from "../Logger";
  * looked up again behind it, so a device given another address is handed
  * it within about five minutes.
  *
+ * A probe's replicas all ask at the same moment, every thirty seconds, and
+ * are all handed the same users, so the route reads them once for every
+ * request for that probe in an App process that comes while the read runs
+ * or within twenty seconds of its start (getSharedUsersForProbe,
+ * SnmpTrapReceiverUsersCache), not once a request. A read that fails is
+ * kept for nobody. So a credential, a credential profile or a device's
+ * probe changed still reaches the probe within about a minute: at most
+ * twenty seconds until a read that sees it, then the probe's next ask.
+ *
  * The users carry their passphrases. They go to the probe over its
  * authenticated connection, as the credentials it polls with do, and are
- * never logged - here or on the probe.
+ * never logged - here or on the probe. A read shared between requests is
+ * kept in the App process's memory only, never in Valkey, and handed out
+ * frozen.
  */
 
 // The most devices one probe's users are read from, and how many at a time.
@@ -106,6 +118,33 @@ export interface SnmpTrapReceiverCredentialSource {
 }
 
 export default class SnmpTrapReceiverUsers {
+  // The reads POST /probe/snmp-trap/receiver shares (getSharedUsersForProbe).
+  private static sharedReads: SnmpTrapReceiverUsersCache =
+    new SnmpTrapReceiverUsersCache({
+      read: (probeId: ObjectID): Promise<Array<SnmpTrapReceiverUser>> => {
+        return SnmpTrapReceiverUsers.getUsersForProbe(probeId);
+      },
+    });
+
+  /*
+   * The users a probe's trap receiver is handed: getUsersForProbe's, read
+   * once for every request for the probe in this process that comes while
+   * the read runs or within twenty seconds of its start, as all of a
+   * probe's replicas ask at once (SnmpTrapReceiverUsersCache). Frozen: what
+   * one request is handed, no request can change.
+   */
+  public static getSharedUsersForProbe(
+    probeId: ObjectID,
+  ): Promise<ReadonlyArray<SnmpTrapReceiverUser>> {
+    return SnmpTrapReceiverUsers.sharedReads.getUsers(probeId);
+  }
+
+  // Forgets every shared read, so the next request reads afresh: for tests.
+  public static clearSharedUsers(): void {
+    SnmpTrapReceiverUsers.sharedReads.clear();
+  }
+
+  // A fresh read of the users a probe's trap receiver accepts.
   public static async getUsersForProbe(
     probeId: ObjectID,
   ): Promise<Array<SnmpTrapReceiverUser>> {
@@ -460,7 +499,7 @@ export default class SnmpTrapReceiverUsers {
    * more projects than can be listed counts for none of them.
    */
   public static getUserNamesByProject(
-    users: Array<SnmpTrapReceiverUser>,
+    users: ReadonlyArray<SnmpTrapReceiverUser>,
   ): Map<string, Set<string>> {
     const namesByProject: Map<string, Set<string>> = new Map();
 

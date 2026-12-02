@@ -14,8 +14,11 @@ import {
 import SyslogMessage, {
   MAX_SYSLOG_RAW_LENGTH,
 } from "Common/Types/Syslog/SyslogMessage";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import OneUptimeDate from "Common/Types/Date";
-import API from "Common/Utils/API";
+import { JSONObject } from "Common/Types/JSON";
+import API, { RequestOptions } from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
 import { parseSyslogMessage } from "Common/Utils/Syslog/SyslogMessageParser";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
@@ -1137,5 +1140,201 @@ describe("forwarding", () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(receiver.buffer).toHaveLength(1);
+  });
+});
+
+/*
+ * OneUptime answers a batch only once it has stored it, and answers 503
+ * when it could not. API.fetch returns such an answer rather than throwing
+ * it, so before the receiver looked at the answer a 503 passed for a stored
+ * batch, and a hundred messages were lost without a word.
+ */
+describe("a forward OneUptime does not store", () => {
+  type FetchRequest = Parameters<typeof API.fetch>[0];
+
+  let errorSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    errorSpy = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never);
+  });
+
+  function errorAnswer(
+    statusCode: number,
+    message?: string,
+  ): HTTPErrorResponse {
+    return new HTTPErrorResponse(
+      statusCode,
+      message ? { message: message } : {},
+      {},
+    );
+  }
+
+  function stored(): HTTPResponse<JSONObject> {
+    return new HTTPResponse<JSONObject>(200, {}, {});
+  }
+
+  function fill(count: number): void {
+    receiver.isFlushing = true; // Hold the automatic flush back while filling.
+
+    for (let index: number = 0; index < count; index++) {
+      receiver.forwardedThisMinute = 0;
+      receiver.handleLine(`<13>message ${index}`, SOURCE_IP);
+    }
+
+    receiver.isFlushing = false;
+  }
+
+  it("is sent with retries for a failure that comes back fast, in a budget of one attempt's time", async () => {
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(stored() as never);
+
+    receiver.handleLine(LINK_DOWN, SOURCE_IP);
+    await receiver.flush();
+
+    const options: RequestOptions = (fetchSpy.mock.calls[0]![0] as FetchRequest)
+      .options!;
+
+    expect(options).toMatchObject({
+      // The receiver's own deadline, on the probe's usual options...
+      timeout: 30000,
+      sameServerRedirectsOnly: true,
+      // ...and two more tries, only after failures that can pass.
+      retries: 2,
+      exponentialBackoff: true,
+      retryOnlyOnRetryableErrors: true,
+      totalTimeoutInMs: 30000,
+    });
+    expect(options.onRequestComplete).toEqual(expect.any(Function));
+    /*
+     * The budget is one attempt's time: an attempt that timed out (and may
+     * have been stored all the same) has spent it, so it is never sent again.
+     */
+    expect(options.totalTimeoutInMs).toBe(options.timeout);
+  });
+
+  it("is logged with the batch's size and OneUptime's answer, and the batch is dropped, not re-buffered", async () => {
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(
+        errorAnswer(503, "The syslog queue is not available") as never,
+      );
+
+    receiver.handleLine(LINK_DOWN, SOURCE_IP);
+    receiver.handleLine(ROUTINE, SOURCE_IP);
+
+    await expect(receiver.flush()).resolves.toBeUndefined();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Syslog receiver failed to forward a batch of 2 message(s): OneUptime answered HTTP 503 - The syslog queue is not available.",
+      ],
+    ]);
+    // Dropped: a re-queue would grow without bound while OneUptime is down.
+    expect(receiver.buffer).toHaveLength(0);
+    expect(receiver.bufferedCharacters).toBe(0);
+    expect(receiver.isFlushing).toBe(false);
+  });
+
+  it("an answer with no message of its own still names its status", async () => {
+    jest.spyOn(API, "fetch").mockResolvedValue(errorAnswer(502) as never);
+
+    receiver.handleLine(LINK_DOWN, SOURCE_IP);
+    await receiver.flush();
+
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Syslog receiver failed to forward a batch of 1 message(s): OneUptime answered HTTP 502.",
+      ],
+    ]);
+  });
+
+  it("a stored batch logs no error", async () => {
+    jest.spyOn(API, "fetch").mockResolvedValue(stored() as never);
+
+    receiver.handleLine(LINK_DOWN, SOURCE_IP);
+    await receiver.flush();
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(receiver.buffer).toHaveLength(0);
+  });
+
+  it("a forward that got no answer at all is logged and dropped, as it always was", async () => {
+    jest
+      .spyOn(API, "fetch")
+      .mockRejectedValue(
+        new Error(
+          "Request failed to https://oneuptime.com/probe-ingest/probe/syslog. Connection refused",
+        ) as never,
+      );
+
+    receiver.handleLine(LINK_DOWN, SOURCE_IP);
+
+    await expect(receiver.flush()).resolves.toBeUndefined();
+
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Syslog receiver failed to forward a batch of 1 message(s): Error: Request failed to https://oneuptime.com/probe-ingest/probe/syslog. Connection refused",
+      ],
+    ]);
+    expect(receiver.buffer).toHaveLength(0);
+    expect(receiver.isFlushing).toBe(false);
+  });
+
+  it("the flush goes on to the next batch after one OneUptime did not store, and after one that got no answer", async () => {
+    fill(250);
+
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValueOnce(errorAnswer(503) as never)
+      .mockRejectedValueOnce(new Error("Connection refused") as never)
+      .mockResolvedValueOnce(stored() as never);
+
+    await receiver.flush();
+
+    expect(
+      fetchSpy.mock.calls.map((call: Array<unknown>) => {
+        return (
+          ((call[0] as FetchRequest).data as JSONObject)[
+            "syslogMessages"
+          ] as Array<unknown>
+        ).length;
+      }),
+    ).toEqual([100, 100, 50]);
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Syslog receiver failed to forward a batch of 100 message(s): OneUptime answered HTTP 503.",
+      ],
+      [
+        "Syslog receiver failed to forward a batch of 100 message(s): Error: Connection refused",
+      ],
+    ]);
+    expect(receiver.buffer).toHaveLength(0);
+    expect(receiver.isFlushing).toBe(false);
+  });
+
+  it("every batch of the flush is sent with the same retries", async () => {
+    fill(150);
+
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(errorAnswer(503) as never);
+
+    await receiver.flush();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    for (const call of fetchSpy.mock.calls) {
+      expect((call[0] as FetchRequest).options).toMatchObject({
+        retries: 2,
+        exponentialBackoff: true,
+        retryOnlyOnRetryableErrors: true,
+        totalTimeoutInMs: 30000,
+        timeout: 30000,
+      });
+    }
   });
 });

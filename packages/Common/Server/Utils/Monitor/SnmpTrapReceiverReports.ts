@@ -53,7 +53,7 @@ export default class SnmpTrapReceiverReports {
   public static async record(data: {
     probeId: ObjectID;
     report: SnmpTrapReceiverReport;
-    users: Array<SnmpTrapReceiverUser>;
+    users: ReadonlyArray<SnmpTrapReceiverUser>;
   }): Promise<boolean> {
     const devices: Array<SnmpTrapRefusalShareDevice> =
       await SnmpTrapReceiverReports.findRefusalDevices({
@@ -96,7 +96,7 @@ export default class SnmpTrapReceiverReports {
   public static async splitByProject(data: {
     probeId: ObjectID;
     report: SnmpTrapReceiverReport;
-    users: Array<SnmpTrapReceiverUser>;
+    users: ReadonlyArray<SnmpTrapReceiverUser>;
   }): Promise<Map<string, Array<SnmpTrapRefusal>>> {
     return SnmpTrapReceiverReports.split({
       report: data.report,
@@ -208,7 +208,7 @@ export default class SnmpTrapReceiverReports {
 
   private static split(data: {
     report: SnmpTrapReceiverReport;
-    users: Array<SnmpTrapReceiverUser>;
+    users: ReadonlyArray<SnmpTrapReceiverUser>;
     devices: Array<SnmpTrapRefusalShareDevice>;
   }): Map<string, Array<SnmpTrapRefusal>> {
     if (data.report.refusals.length === 0) {
