@@ -19,6 +19,7 @@ import NetworkDeviceStalePollReports, {
   StalePollReport,
 } from "Common/Server/Utils/Monitor/NetworkDeviceStalePollReports";
 import NetworkDeviceWalkUtil from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -155,10 +156,34 @@ export const checkStalePolls: (data: {
 
   const activeProjects: ActiveProjects = new ActiveProjects();
 
-  // Polled devices whose polls stopped.
-  const pollsStoppedBefore: Date = OneUptimeDate.addRemoveMinutes(
-    data.now,
-    -MIN_STALE_AFTER_IN_MINUTES,
+  /*
+   * Measure silence in time OneUptime was receiving (issue #2825, #12027) so
+   * upgrades, restarts, or BullMQ ingest lag never mass-fire false Offline
+   * incidents on healthy network devices. Cached per distinct stale window
+   * for this sweep run.
+   */
+  const silenceCutoffByMinutes: Map<number, Date> = new Map();
+  const getSilenceCutoff: (silenceInMinutes: number) => Promise<Date> = async (
+    silenceInMinutes: number,
+  ): Promise<Date> => {
+    const cached: Date | undefined =
+      silenceCutoffByMinutes.get(silenceInMinutes);
+
+    if (cached) {
+      return cached;
+    }
+
+    const cutoff: Date = await ReceivingCoverage.getSilenceCutoff({
+      silenceInMinutes: silenceInMinutes,
+      now: data.now,
+    });
+    silenceCutoffByMinutes.set(silenceInMinutes, cutoff);
+    return cutoff;
+  };
+
+  // Polled devices whose polls stopped (in receiving time).
+  const pollsStoppedBefore: Date = await getSilenceCutoff(
+    MIN_STALE_AFTER_IN_MINUTES,
   );
   let cursor: ObjectID | undefined = undefined;
 
@@ -200,19 +225,32 @@ export const checkStalePolls: (data: {
     cursor = lastId;
     result.devicesRead += page.length;
 
-    // Stale by its own polling interval, however its monitors were made.
-    const stale: Array<NetworkDevice> = page.filter(
-      (device: NetworkDevice): boolean => {
-        return Boolean(
-          device.id &&
-            device.projectId &&
-            NetworkDeviceStalePoll.getStaleReason({
-              device: device,
-              now: data.now,
-            }),
-        );
-      },
-    );
+    // Stale by its own polling interval (measured in receiving time), however its monitors were made.
+    const stale: Array<NetworkDevice> = [];
+
+    for (const device of page) {
+      if (
+        !device.id ||
+        !device.projectId ||
+        !NetworkDeviceStalePoll.getStaleReason({
+          device: device,
+          now: data.now,
+        })
+      ) {
+        continue;
+      }
+
+      if (
+        !(await isDeviceSilentPastCutoff({
+          device: device,
+          getSilenceCutoff: getSilenceCutoff,
+        }))
+      ) {
+        continue;
+      }
+
+      stale.push(device);
+    }
 
     const inActiveProjects: Array<NetworkDevice> = await activeProjects.keep(
       stale,
@@ -241,6 +279,7 @@ export const checkStalePolls: (data: {
       devices: devices,
       now: data.now,
       deadline: data.deadline,
+      getSilenceCutoff: getSilenceCutoff,
     });
 
     if (data.deadline.hasPassed()) {
@@ -309,6 +348,7 @@ export const checkStalePolls: (data: {
       devices: devices,
       now: data.now,
       deadline: data.deadline,
+      getSilenceCutoff: getSilenceCutoff,
     });
 
     if (data.deadline.hasPassed()) {
@@ -334,6 +374,32 @@ export const checkStalePolls: (data: {
   return result;
 };
 
+async function isDeviceSilentPastCutoff(data: {
+  device: NetworkDevice;
+  monitorCreatedAt?: Date | undefined;
+  getSilenceCutoff: (silenceInMinutes: number) => Promise<Date>;
+}): Promise<boolean> {
+  const since: Date | undefined =
+    data.device.lastPolledAt ||
+    (data.device.createdAt && data.monitorCreatedAt
+      ? data.device.createdAt.getTime() >= data.monitorCreatedAt.getTime()
+        ? data.device.createdAt
+        : data.monitorCreatedAt
+      : data.device.createdAt || data.monitorCreatedAt);
+
+  if (!since) {
+    return false;
+  }
+
+  const staleAfterInMinutes: number =
+    NetworkDeviceStalePoll.getStaleAfterInMinutes(
+      data.device.pollingIntervalInMinutes,
+    );
+  const cutoff: Date = await data.getSilenceCutoff(staleAfterInMinutes);
+
+  return since.getTime() <= cutoff.getTime();
+}
+
 /*
  * The evaluations the devices call for: for each enabled monitor watching
  * one, its steps that name the device and can say it is unreachable, while
@@ -344,6 +410,7 @@ async function findStaleEvaluations(data: {
   devices: Map<string, WatchedDevice>;
   now: Date;
   deadline: JobDeadline;
+  getSilenceCutoff: (silenceInMinutes: number) => Promise<Date>;
 }): Promise<Array<StaleEvaluation>> {
   const deviceIdsByProject: Map<string, Array<string>> = new Map();
 
@@ -416,6 +483,17 @@ async function findStaleEvaluations(data: {
           });
 
         if (!staleReason) {
+          continue;
+        }
+
+        if (
+          device &&
+          !(await isDeviceSilentPastCutoff({
+            device: device,
+            monitorCreatedAt: monitor.createdAt,
+            getSilenceCutoff: data.getSilenceCutoff,
+          }))
+        ) {
           continue;
         }
 
