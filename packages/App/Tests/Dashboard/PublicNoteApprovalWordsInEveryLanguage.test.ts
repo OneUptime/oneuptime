@@ -247,15 +247,16 @@ describe("public note approval's words in every language", () => {
     "%s names the settings page as its menu does",
     (language: string) => {
       const locale: Record<string, unknown> = readLocale(language);
-      const sentence: string = String(
-        locale[
-          "Nobody can approve this step yet. A Project Admin can add approvers in Settings > Public Note Approval."
-        ],
-      );
+      const expectedPath: string = `${String(locale["Settings"])} > ${String(locale["Public Note Approval"])}`;
 
-      expect(sentence).toContain(
-        `${String(locale["Settings"])} > ${String(locale["Public Note Approval"])}`,
-      );
+      for (const key of [
+        "Nobody can approve this step yet. A Project Admin can add approvers in Settings > Public Note Approval.",
+        "Nobody in this step is an active project member yet, so nobody was notified. Notes wait until someone joins its teams, accepts their invitation, or is added in Settings > Public Note Approval.",
+        "Nobody else on this step can approve this note, because everyone on it sent or already approved it. A Project Admin can add another approver in Settings > Public Note Approval.",
+      ]) {
+        const sentence: string = String(locale[key]);
+        expect(sentence).toContain(expectedPath);
+      }
     },
   );
 });
