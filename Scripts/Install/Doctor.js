@@ -557,7 +557,154 @@ const configFindings = (settings, interfaces) => {
     );
   }
 
-  return findings.concat(http2Findings(settings));
+  return findings
+    .concat(http2Findings(settings))
+    .concat(day2ConfigFindings(settings));
+};
+
+const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
+const INTEGER_SETTING_NAMES = [
+  "DATABASE_STATEMENT_TIMEOUT_MS",
+  "DATABASE_LOCK_TIMEOUT_MS",
+  "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS",
+  "DATABASE_CONNECTION_TIMEOUT_MS",
+  "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
+  "DATABASE_MAX_OPEN_CONNECTIONS",
+  "WORKFLOW_TIMEOUT_IN_MS",
+  "CLICKHOUSE_REQUEST_TIMEOUT_MS",
+  "VALKEY_CONNECT_TIMEOUT_MS",
+  "PROBE_MONITORING_WORKERS",
+  "PROBE_MONITOR_FETCH_LIMIT",
+  "PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+  "PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+];
+const PROBE_INTEGER_KEY_PATTERN =
+  /^GLOBAL_PROBE_\d+_(?:MONITORING_WORKERS|MONITOR_FETCH_LIMIT|SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS|CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS)$/;
+
+const isLoopbackHostname = (hostname) => {
+  const normalized = String(hostname || "")
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .toLowerCase();
+
+  return (
+    LOOPBACK_HOSTNAMES.indexOf(normalized) !== -1 ||
+    /^127\./.test(normalized) ||
+    /\.localhost$/.test(normalized)
+  );
+};
+
+/*
+ * Pure: Day 2 operational footguns in config.env:
+ *   - inverted Probe classic-monitor batching (#11924: high workers + tiny
+ *     fetch limit thrashes poll round-trips);
+ *   - NODE_TLS_REJECT_UNAUTHORIZED=0 disabling TLS verification globally;
+ *   - HTTP_PROTOCOL=https paired with localhost / loopback HOST (Secure cookie
+ *     and HSTS sign-in loop trap);
+ *   - non-integer numeric timeouts / pool limits (e.g. "30s" instead of 30000).
+ */
+const day2ConfigFindings = (settings) => {
+  const findings = [];
+
+  // 1. Inverted Probe classic-monitor batching (#11924).
+  const probePrefixes = [];
+
+  for (const key of settings.keys()) {
+    const match = /^(GLOBAL_PROBE_\d+_|PROBE_)MONITORING_WORKERS$/.exec(key);
+
+    if (match && probePrefixes.indexOf(match[1]) === -1) {
+      probePrefixes.push(match[1]);
+    }
+  }
+
+  for (const prefix of probePrefixes) {
+    const workersKey = `${prefix}MONITORING_WORKERS`;
+    const fetchKey = `${prefix}MONITOR_FETCH_LIMIT`;
+    const workersRaw = String(settings.get(workersKey) || "").trim();
+    const fetchRaw = String(settings.get(fetchKey) || "").trim();
+
+    if (/^\d+$/.test(workersRaw) && /^\d+$/.test(fetchRaw)) {
+      const workers = Number(workersRaw);
+      const fetchLimit = Number(fetchRaw);
+
+      if (workers > 10 && fetchLimit < 10) {
+        findings.push(
+          finding(
+            "warn",
+            `${workersKey}=${workers} is paired with ${fetchKey}=${fetchLimit} in ${CONFIG_FILE}: many probe workers with a tiny fetch batch size multiply poll round-trips and starve classic-monitor throughput.`,
+            `Lower ${workersKey} (for example 5-10) and raise ${fetchKey} (for example 20-100) in ${CONFIG_FILE}, then run npm start.`,
+          ),
+        );
+      }
+    }
+  }
+
+  // 2. Global TLS verification bypass.
+  if (String(settings.get("NODE_TLS_REJECT_UNAUTHORIZED") || "").trim() === "0") {
+    findings.push(
+      finding(
+        "warn",
+        `NODE_TLS_REJECT_UNAUTHORIZED=0 in ${CONFIG_FILE} disables TLS certificate verification globally for every outbound HTTPS request (webhooks, OIDC/SSO, email, cloud APIs, and monitors).`,
+        `Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from ${CONFIG_FILE}. To trust a private or corporate CA, set NODE_EXTRA_CA_CERTS=/path/to/ca.pem instead, then run npm start.`,
+      ),
+    );
+  }
+
+  // 3. HTTP_PROTOCOL=https paired with localhost / loopback HOST.
+  const protocol = String(settings.get("HTTP_PROTOCOL") || "")
+    .trim()
+    .toLowerCase();
+  const rawHost = String(settings.get("HOST") || "").trim();
+  const hostname = splitHost(rawHost).hostname;
+
+  if (protocol === "https" && hostname && isLoopbackHostname(hostname)) {
+    findings.push(
+      finding(
+        "warn",
+        `HTTP_PROTOCOL=https is paired with loopback HOST=${rawHost} in ${CONFIG_FILE}, which breaks Secure sign-in cookies over plain HTTP and can trap browsers in an HSTS redirect loop.`,
+        `Set HTTP_PROTOCOL=http for local testing on ${rawHost}, or point HOST at a real domain served over HTTPS in ${CONFIG_FILE}, then run npm start.`,
+      ),
+    );
+  }
+
+  // 4. Non-integer numeric timeouts / connection-pool limits.
+  const invalidNumeric = [];
+  const checkedKeys = new Set();
+
+  const checkNumericKey = (key) => {
+    if (checkedKeys.has(key) || !settings.has(key)) {
+      return;
+    }
+
+    checkedKeys.add(key);
+    const value = String(settings.get(key) || "").trim();
+
+    if (value !== "" && !/^\d+$/.test(value)) {
+      invalidNumeric.push(`${key}=${value}`);
+    }
+  };
+
+  for (const key of INTEGER_SETTING_NAMES) {
+    checkNumericKey(key);
+  }
+
+  for (const key of settings.keys()) {
+    if (PROBE_INTEGER_KEY_PATTERN.test(key)) {
+      checkNumericKey(key);
+    }
+  }
+
+  if (invalidNumeric.length > 0) {
+    findings.push(
+      finding(
+        "warn",
+        `Non-integer numeric ${invalidNumeric.length === 1 ? "setting" : "settings"} in ${CONFIG_FILE}: ${invalidNumeric.join(", ")}. Timeouts and pool/worker limits must be plain integers without units.`,
+        `Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in ${CONFIG_FILE}, then run npm start.`,
+      ),
+    );
+  }
+
+  return findings;
 };
 
 /*
@@ -1862,6 +2009,7 @@ module.exports = {
   http2Findings,
   applySafeConfigFixes,
   sslConfigFindings,
+  day2ConfigFindings,
   configFindings,
   containersOf,
   logLinesOf,

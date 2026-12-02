@@ -366,6 +366,101 @@ describe("the script the app pod runs", () => {
   test("it holds no single quote, which would end the shell string it lives in", () => {
     expect(podScript()).not.toContain("'");
   });
+
+  test("prints switched-off product notes and unknown SERVER_PRODUCTS warnings from answer.products", async () => {
+    const original = ANSWER.products;
+    try {
+      ANSWER.products = {
+        source: "env",
+        onCount: 4,
+        switchableCount: 12,
+        presetTitle: "Monitoring & Status Pages",
+        switchedOff: [{ title: "Logs" }, { title: "Traces" }],
+        unknownNames: ["bogus-product"],
+        isTelemetryIngestionStopped: true,
+        offByIngestion: [{ title: "Logs" }, { title: "Traces" }],
+        shouldSuggestStoppingIngestion: true,
+      };
+
+      const lines = (
+        await runNode(podScript(), {
+          PORT: String(port),
+          ONEUPTIME_SECRET: SECRET,
+        })
+      )
+        .trim()
+        .split("\n");
+
+      expect(
+        lines.some((line) => {
+          return (
+            line.startsWith("warn|Products|") &&
+            line.includes("bogus-product")
+          );
+        }),
+      ).toBe(true);
+      expect(
+        lines.some((line) => {
+          return (
+            line.startsWith("PRODUCT_NOTE|") &&
+            line.includes("Monitoring & Status Pages (4 of 12 on)")
+          );
+        }),
+      ).toBe(true);
+      expect(
+        lines.some((line) => {
+          return (
+            line.startsWith("PRODUCT_NOTE|") &&
+            line.includes("DISABLE_TELEMETRY_INGESTION=true")
+          );
+        }),
+      ).toBe(true);
+    } finally {
+      ANSWER.products = original;
+    }
+  });
+
+  test("does not warn on unknown SERVER_PRODUCTS once Admin Dashboard products are saved", async () => {
+    const original = ANSWER.products;
+    try {
+      ANSWER.products = {
+        source: "saved",
+        onCount: 6,
+        switchableCount: 12,
+        switchedOff: [{ title: "Logs" }],
+        unknownNames: ["stale-env-value"],
+        isTelemetryIngestionStopped: false,
+        offByIngestion: [],
+        shouldSuggestStoppingIngestion: false,
+      };
+
+      const lines = (
+        await runNode(podScript(), {
+          PORT: String(port),
+          ONEUPTIME_SECRET: SECRET,
+        })
+      )
+        .trim()
+        .split("\n");
+
+      expect(
+        lines.some((line) => {
+          return line.startsWith("warn|Products|");
+        }),
+      ).toBe(false);
+      expect(
+        lines.some((line) => {
+          return (
+            line.startsWith("PRODUCT_NOTE|") &&
+            line.includes("set in the Admin Dashboard") &&
+            line.includes("Switched off: Logs")
+          );
+        }),
+      ).toBe(true);
+    } finally {
+      ANSWER.products = original;
+    }
+  });
 });
 
 /*
@@ -525,5 +620,138 @@ describeWithBash("diagnose.sh reads them", () => {
       "check_pod_health",
       "check_server_findings",
     ]);
+  });
+
+  test("PRODUCT_NOTE lines print as info without failing the OK check", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "PRODUCT_NOTE|Products: Monitoring & Status Pages (4 of 12 on), set by SERVER_PRODUCTS.",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([]);
+    expect(result.stdout).toContain(
+      "info  Products: Monitoring & Status Pages (4 of 12 on), set by SERVER_PRODUCTS.",
+    );
+    expect(result.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer",
+    );
+  });
+
+  test("check_valkey reports split Queue Valkey when VALKEY_QUEUE_HOST is configured on the app pod", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-vk-"));
+    try {
+      const script = [
+        `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+        "NAMESPACE=oneuptime",
+        "RELEASE=oneuptime",
+        'first_ready_pod() {',
+        '  case "$1" in',
+        '    "app=oneuptime-app") printf "%s" "oneuptime-app-0" ;;',
+        '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
+        '    *) printf "" ;;',
+        '  esac',
+        '}',
+        'secret_value() { printf ""; }',
+        'kc_exec() {',
+        '  local pod="$1"; shift',
+        '  if [ "$pod" = "oneuptime-app-0" ]; then',
+        '    case "$*" in',
+        '      "printenv VALKEY_QUEUE_HOST") printf "queue-valkey.internal" ;;',
+        '      "printenv VALKEY_QUEUE_PORT") printf "6380" ;;',
+        '      *) printf "" ;;',
+        '    esac',
+        '    return 0',
+        '  fi',
+        '  case "$*" in',
+        '    *"--version") return 0 ;;',
+        '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
+        '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
+        '  esac',
+        '}',
+        "check_valkey",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ].join("\n");
+
+      const result = spawnSync("bash", ["--norc", "-c", script], {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain(
+        "Split Queue Valkey configured (VALKEY_QUEUE_HOST=queue-valkey.internal:6380)",
+      );
+      expect(result.stdout).toContain(
+        "Skipping primary-cache bull:* scan because BullMQ uses the dedicated external Queue Valkey (queue-valkey.internal)",
+      );
+      expect(findingsOf(result.stdout)).toEqual([]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("check_valkey inspects in-cluster valkey-queue pod when split Queue Valkey pod exists", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-vkq-"));
+    try {
+      const script = [
+        `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+        "NAMESPACE=oneuptime",
+        "RELEASE=oneuptime",
+        'first_ready_pod() {',
+        '  case "$1" in',
+        '    "app=oneuptime-app") printf "%s" "oneuptime-app-0" ;;',
+        '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
+        '    "app=oneuptime-valkey-queue") printf "%s" "oneuptime-valkey-queue-0" ;;',
+        '    *) printf "" ;;',
+        '  esac',
+        '}',
+        'secret_value() { printf ""; }',
+        'kc_exec() {',
+        '  local pod="$1"; shift',
+        '  if [ "$pod" = "oneuptime-app-0" ]; then',
+        '    case "$*" in',
+        '      "printenv VALKEY_QUEUE_HOST") printf "oneuptime-valkey-queue" ;;',
+        '      *) printf "" ;;',
+        '    esac',
+        '    return 0',
+        '  fi',
+        '  if [ "$pod" = "oneuptime-valkey-queue-0" ]; then',
+        '    case "$*" in',
+        '      *"--scan"*) printf "bull:telemetry:wait\\n" ;;',
+        '      *"LLEN bull:telemetry:wait"*) printf "1500\\n" ;;',
+        '    esac',
+        '    return 0',
+        '  fi',
+        '  case "$*" in',
+        '    *"--version") return 0 ;;',
+        '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
+        '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
+        '  esac',
+        '}',
+        "check_valkey",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ].join("\n");
+
+      const result = spawnSync("bash", ["--norc", "-c", script], {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain(
+        "BullMQ wait queues on dedicated Queue Valkey (oneuptime-valkey-queue-0)",
+      );
+      expect(result.stdout).toContain("bull:telemetry:wait -> 1500");
+      expect(findingsOf(result.stdout)).toEqual([
+        "WARN|worker|Queue bull:telemetry:wait has 1500 jobs waiting|Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs.",
+      ]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

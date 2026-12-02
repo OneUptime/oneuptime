@@ -570,6 +570,31 @@ check_valkey() {
   section "Valkey (cache and queues)"
   local pod
 
+  # Detect split Queue Valkey (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or
+  # legacy REDIS_QUEUE_*) from the running app or worker pod so operators know
+  # when BullMQ queues live on a dedicated Valkey separate from the primary cache.
+  local queue_env_pod queue_valkey_host queue_valkey_port queue_valkey_sentinels
+  queue_env_pod=$(first_ready_pod "app=${RELEASE}-app")
+  if [ -z "$queue_env_pod" ]; then
+    queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
+  fi
+  if [ -n "$queue_env_pod" ]; then
+    queue_valkey_host=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_HOST 2>/dev/null | tr -d '\r')
+    [ -z "$queue_valkey_host" ] && queue_valkey_host=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_HOST 2>/dev/null | tr -d '\r')
+    queue_valkey_port=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_PORT 2>/dev/null | tr -d '\r')
+    [ -z "$queue_valkey_port" ] && queue_valkey_port=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_PORT 2>/dev/null | tr -d '\r')
+    queue_valkey_sentinels=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_SENTINELS 2>/dev/null | tr -d '\r')
+    [ -z "$queue_valkey_sentinels" ] && queue_valkey_sentinels=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_SENTINELS 2>/dev/null | tr -d '\r')
+  fi
+  local has_split_queue_valkey=false
+  if [ -n "$queue_valkey_sentinels" ]; then
+    has_split_queue_valkey=true
+    info "Split Queue Valkey configured via Sentinel (VALKEY_QUEUE_SENTINELS=$queue_valkey_sentinels) — BullMQ queues run separately from the primary cache."
+  elif [ -n "$queue_valkey_host" ]; then
+    has_split_queue_valkey=true
+    info "Split Queue Valkey configured (VALKEY_QUEUE_HOST=${queue_valkey_host}${queue_valkey_port:+:$queue_valkey_port}) — BullMQ queues run separately from the primary cache."
+  fi
+
   # Everything here is name-probed rather than assumed, because this script is
   # routinely run against a release older than itself. The workload was called
   # <release>-redis, holding a <release>-redis secret keyed redis-password and
@@ -637,7 +662,38 @@ check_valkey() {
       "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
   fi
 
-  # Queue backlog (BullMQ uses bull:* keys).
+  # Queue backlog (BullMQ uses bull:* keys). When split Queue Valkey is enabled,
+  # BullMQ keys live on the dedicated queue instance rather than the primary cache.
+  if [ "$has_split_queue_valkey" = "true" ]; then
+    local qpod
+    qpod=$(first_ready_pod "app=${RELEASE}-valkey-queue")
+    if [ -n "$qpod" ]; then
+      step "queue valkey pod: $qpod"
+      local qpw qauth_arg=()
+      qpw=$(secret_value "${RELEASE}-valkey-queue" "valkey-password")
+      [ -n "$qpw" ] && qauth_arg=(-a "$qpw" --no-auth-warning)
+      local q_keys
+      q_keys=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+      if [ -n "$q_keys" ]; then
+        info "BullMQ wait queues on dedicated Queue Valkey ($qpod):"
+        while IFS= read -r k; do
+          [ -z "$k" ] && continue
+          local depth
+          depth=$(kc_exec "$qpod" "$cli" "${qauth_arg[@]}" LLEN "$k" 2>/dev/null | tr -d ' \r')
+          echo "      $k -> $depth"
+          if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+            add_finding "WARN" "worker" \
+              "Queue $k has $depth jobs waiting" \
+              "Scale up the worker deployment (replicaCount in values.yaml) or check worker logs for stuck/failed jobs."
+          fi
+        done <<< "$q_keys"
+      fi
+    else
+      info "Skipping primary-cache bull:* scan because BullMQ uses the dedicated external Queue Valkey (${queue_valkey_sentinels:-$queue_valkey_host}); check its memory and queue depths there."
+    fi
+    return
+  fi
+
   local queue_keys
   queue_keys=$(kc_exec "$pod" "$cli" "${auth_arg[@]}" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
   if [ -n "$queue_keys" ]; then
@@ -877,6 +933,31 @@ if (!isShippedSecretValue(secret)) {
         }
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
       }
+      if (answer.products && typeof answer.products === "object") {
+        const p = answer.products;
+        const switchedOff = Array.isArray(p.switchedOff) ? p.switchedOff : [];
+        const offByIngestion = Array.isArray(p.offByIngestion) ? p.offByIngestion : [];
+        const unknownNames = Array.isArray(p.unknownNames) ? p.unknownNames.filter((n) => typeof n === "string" && n) : [];
+        const isSaved = p.source === "saved";
+        const namesOf = (list) => list.map((item) => clean(typeof item === "string" ? item : item && (item.title || item.key || item.name))).filter(Boolean).join(", ");
+        if (!isSaved && unknownNames.length > 0) {
+          console.log(["warn", "Products", clean("SERVER_PRODUCTS names what OneUptime does not know, so it left " + (unknownNames.length === 1 ? "it" : "them") + " out: " + unknownNames.join(", ") + "."), "Use everything, monitoring-and-status-pages, incident-response, or valid product keys in SERVER_PRODUCTS (products in Helm values) and run helm upgrade."].join("|"));
+        }
+        if (switchedOff.length > 0) {
+          const count = p.onCount + " of " + p.switchableCount + " on";
+          const where = isSaved ? "set in the Admin Dashboard" : "set by SERVER_PRODUCTS";
+          const note = p.presetTitle
+            ? "Products: " + clean(p.presetTitle) + " (" + count + "), " + where + "."
+            : "Products: " + count + ", " + where + ". Switched off: " + namesOf(switchedOff) + ".";
+          console.log("PRODUCT_NOTE|" + clean(note));
+        }
+        if (p.isTelemetryIngestionStopped && offByIngestion.length > 0) {
+          console.log("PRODUCT_NOTE|" + clean("Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so " + namesOf(offByIngestion) + " " + (offByIngestion.length === 1 ? "is" : "are") + " off for every project."));
+        }
+        if (p.shouldSuggestStoppingIngestion) {
+          console.log("PRODUCT_NOTE|All telemetry products are switched off; set DISABLE_TELEMETRY_INGESTION=true to stop accepting telemetry batches.");
+        }
+      }
       console.log("VERSION|" + clean(answer.version && answer.version.current));
       if (/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(String(answer.addressProof || ""))) {
         console.log("PROOF|" + answer.addressProof);
@@ -916,6 +997,9 @@ report_server_findings() {
         ;;
       VERSION\|*)
         [ -n "${line#VERSION|}" ] && info "OneUptime ${line#VERSION|}"
+        ;;
+      PRODUCT_NOTE\|*)
+        [ -n "${line#PRODUCT_NOTE|}" ] && info "${line#PRODUCT_NOTE|}"
         ;;
       PROOF\|*)
         SERVER_ADDRESS_PROOF="${line#PROOF|}"
