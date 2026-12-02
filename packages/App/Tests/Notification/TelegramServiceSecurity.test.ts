@@ -3,16 +3,31 @@ import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
 import NotificationService from "Common/Server/Services/NotificationService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import TelegramLogService from "Common/Server/Services/TelegramLogService";
+import logger from "Common/Server/Utils/Logger";
+import ServerSendingOutcomes, {
+  ServerSendingOutcome,
+} from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import API from "Common/Utils/API";
 import ObjectID from "Common/Types/ObjectID";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import TelegramMessage from "Common/Types/Telegram/TelegramMessage";
 import TelegramStatus from "Common/Types/TelegramStatus";
 import {
   getProjectNotificationChannelOffMessage,
   ProjectNotificationChannel,
 } from "Common/Utils/Project/NotificationChannels";
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
-import TelegramService from "../../FeatureSet/Notification/Services/TelegramService";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import TelegramService, {
+  TELEGRAM_API_TIMEOUT_MS,
+} from "../../FeatureSet/Notification/Services/TelegramService";
 
 const BOT_TOKEN: string = "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi";
 
@@ -324,5 +339,93 @@ describe("TelegramService credential containment", () => {
     expect(ProjectService.sendEmailToProjectOwners).not.toHaveBeenCalled();
     expect(API.post).toHaveBeenCalledTimes(1);
     expect(TelegramLogService.create).not.toHaveBeenCalled();
+  });
+
+  test("never logs raw Axios error or bot token to logger.error, passes timeout, and reports ServerSendingOutcomes", async () => {
+    const outcomes: Array<ServerSendingOutcome> = [];
+    ServerSendingOutcomes.register(
+      async (outcome: ServerSendingOutcome): Promise<void> => {
+        outcomes.push(outcome);
+      },
+    );
+
+    try {
+      // 1. Successful send passes explicit timeout and records succeeded outcome.
+      await TelegramService.sendTelegram(message(), {
+        projectId: PROJECT_ID,
+      });
+
+      expect(API.post).toHaveBeenCalledWith(
+        expect.objectContaining({
+          options: expect.objectContaining({
+            timeout: TELEGRAM_API_TIMEOUT_MS,
+          }),
+        }),
+      );
+      expect(outcomes).toEqual([
+        { channel: ServerExtendedSendingChannel.Telegram, succeeded: true },
+      ]);
+
+      // 2. Axios error with botToken in message, stack, and config.url must never reach logger.error.
+      const axiosLikeError: Error & {
+        config?: { url: string };
+      } = Object.assign(
+        new Error(
+          `Request failed for https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
+        ),
+        {
+          config: {
+            url: `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
+          },
+        },
+      );
+      axiosLikeError.stack = `Error: https://api.telegram.org/bot${BOT_TOKEN}/sendMessage\n    at send`;
+
+      jest.spyOn(API, "post").mockRejectedValueOnce(axiosLikeError);
+
+      await expect(
+        TelegramService.sendTelegram(message(), { projectId: PROJECT_ID }),
+      ).rejects.toThrow(/\[REDACTED\]/);
+
+      const loggedCalls: string = JSON.stringify(
+        (logger.error as unknown as jest.Mock).mock.calls,
+      );
+      expect(loggedCalls).not.toContain(BOT_TOKEN);
+      expect(outcomes).toHaveLength(2);
+      expect(outcomes[1]).toMatchObject({
+        channel: ServerExtendedSendingChannel.Telegram,
+        succeeded: false,
+      });
+      expect(outcomes[1]?.reason).not.toContain(BOT_TOKEN);
+
+      // 3. HTTPErrorResponse never logs raw response object containing token.
+      (logger.error as unknown as jest.Mock).mockClear();
+      jest
+        .spyOn(API, "post")
+        .mockResolvedValueOnce(
+          new HTTPErrorResponse(
+            401,
+            { description: `Unauthorized for token ${BOT_TOKEN}` },
+            {},
+          ) as never,
+        );
+
+      await expect(
+        TelegramService.sendTelegram(message(), { projectId: PROJECT_ID }),
+      ).rejects.toThrow();
+
+      const httpErrorLogged: string = JSON.stringify(
+        (logger.error as unknown as jest.Mock).mock.calls,
+      );
+      expect(httpErrorLogged).not.toContain(BOT_TOKEN);
+      expect(outcomes).toHaveLength(3);
+      expect(outcomes[2]?.succeeded).toBe(false);
+    } finally {
+      ServerSendingOutcomes.register(null);
+    }
+  });
+
+  afterEach(() => {
+    ServerSendingOutcomes.register(null);
   });
 });

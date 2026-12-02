@@ -146,6 +146,7 @@ export class WebhookService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        timeout: 45_000,
         sameServerRedirectsOnly: true,
       },
     });

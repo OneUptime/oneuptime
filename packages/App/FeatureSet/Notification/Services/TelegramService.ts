@@ -33,7 +33,9 @@ import {
   getProjectNotificationChannelOffMessage,
   ProjectNotificationChannel,
 } from "Common/Utils/Project/NotificationChannels";
-import { redactLogString } from "Common/Server/Utils/LogRedaction";
+import { REDACTED, redactLogString } from "Common/Server/Utils/LogRedaction";
+import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import Project from "Common/Models/DatabaseModels/Project";
 import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
 import API from "Common/Utils/API";
@@ -54,6 +56,30 @@ import NotificationDeliveryMetrics, {
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
+
+export const TELEGRAM_API_TIMEOUT_MS: number = 30_000;
+
+export function redactTelegramBotToken(
+  text: string,
+  botToken?: string | undefined,
+): string {
+  if (!text) {
+    return text;
+  }
+
+  let redacted: string = redactLogString(text);
+
+  if (botToken) {
+    redacted = redacted.split(botToken).join(REDACTED);
+
+    const encodedToken: string = encodeURIComponent(botToken);
+    if (encodedToken && encodedToken !== botToken) {
+      redacted = redacted.split(encodedToken).join(REDACTED);
+    }
+  }
+
+  return redacted;
+}
 
 export interface TelegramSendOptions {
   projectId?: ObjectID | undefined;
@@ -98,6 +124,8 @@ export default class TelegramService {
     dispatch: NotificationDispatch,
   ): Promise<void> {
     let sendError: Error | null = null;
+    let botTokenForRedaction: string | undefined = undefined;
+    let hasReachedProvider: boolean = false;
     const telegramLog: TelegramLog = new TelegramLog();
 
     try {
@@ -344,6 +372,7 @@ export default class TelegramService {
       }
 
       const config: TelegramConfig = await getTelegramConfig();
+      botTokenForRedaction = config.botToken;
 
       if (config.botUsername) {
         telegramLog.fromBotUsername = config.botUsername;
@@ -378,6 +407,8 @@ export default class TelegramService {
         new Route(`/bot${config.botToken}/sendMessage`),
       );
 
+      hasReachedProvider = true;
+
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.post<JSONObject>({
           url,
@@ -385,11 +416,12 @@ export default class TelegramService {
           headers: {
             "Content-Type": "application/json",
           },
+          options: {
+            timeout: TELEGRAM_API_TIMEOUT_MS,
+          },
         });
 
       if (response instanceof HTTPErrorResponse) {
-        logger.error("Failed to send Telegram message.");
-        logger.error(response);
         const description: string | undefined =
           (response.data?.["description"] as string | undefined) ||
           (
@@ -397,17 +429,25 @@ export default class TelegramService {
               | { description?: string | undefined }
               | undefined
           )?.description;
-
-        throw new BadDataException(
+        const safeDescription: string = redactTelegramBotToken(
           description || "Failed to send Telegram message.",
+          botTokenForRedaction,
         );
+
+        logger.error(
+          `Failed to send Telegram message (HTTP ${response.statusCode}): ${safeDescription}`,
+        );
+
+        throw new BadDataException(safeDescription);
       }
 
       const responseData: JSONObject = (response.jsonData || {}) as JSONObject;
 
       if (responseData["ok"] === false) {
-        const description: string =
-          (responseData["description"] as string) || "Telegram API Error.";
+        const description: string = redactTelegramBotToken(
+          (responseData["description"] as string) || "Telegram API Error.",
+          botTokenForRedaction,
+        );
         throw new BadDataException(description);
       }
 
@@ -423,6 +463,9 @@ export default class TelegramService {
       }
 
       dispatch.markSucceeded();
+      await ServerSendingOutcomes.recordSucceeded(
+        ServerExtendedSendingChannel.Telegram,
+      );
 
       telegramLog.status = TelegramStatus.Sent;
       telegramLog.statusMessage = telegramMessageId
@@ -440,21 +483,60 @@ export default class TelegramService {
         });
       }
     } catch (error: unknown) {
-      logger.error("Failed to send Telegram message.");
-      logger.error(error);
       telegramLog.telegramCostInUSDCents = 0;
       telegramLog.status = TelegramStatus.Error;
-      const errorMessage: string =
+      const rawErrorMessage: string =
         error instanceof Error && error.message
           ? error.message
           : `${error as string}`;
-      const safeErrorMessage: string = redactLogString(errorMessage);
+      const safeErrorMessage: string = redactTelegramBotToken(
+        rawErrorMessage,
+        botTokenForRedaction,
+      );
+      const safeStack: string | undefined =
+        error instanceof Error && error.stack
+          ? redactTelegramBotToken(error.stack, botTokenForRedaction)
+          : undefined;
+
+      /*
+       * Never pass raw Axios error objects to logger.error — their config/request
+       * fields include the full Telegram Bot API URL containing config.botToken.
+       */
+      logger.error(`Failed to send Telegram message: ${safeErrorMessage}`);
+      if (safeStack) {
+        logger.error(safeStack);
+      }
+
       telegramLog.statusMessage = safeErrorMessage;
 
-      sendError =
-        error instanceof Error && safeErrorMessage === error.message
-          ? error
-          : new Error(safeErrorMessage);
+      if (hasReachedProvider) {
+        await ServerSendingOutcomes.recordFailed(
+          ServerExtendedSendingChannel.Telegram,
+          safeErrorMessage,
+        );
+      }
+
+      const hasHttpClientFields: boolean =
+        Boolean(error) &&
+        typeof error === "object" &&
+        ("config" in (error as Record<string, unknown>) ||
+          "request" in (error as Record<string, unknown>) ||
+          "response" in (error as Record<string, unknown>));
+
+      if (
+        error instanceof Error &&
+        !hasHttpClientFields &&
+        safeErrorMessage === error.message &&
+        (!error.stack || safeStack === error.stack)
+      ) {
+        sendError = error;
+      } else {
+        const sanitizedError: Error = new Error(safeErrorMessage);
+        if (safeStack) {
+          sanitizedError.stack = safeStack;
+        }
+        sendError = sanitizedError;
+      }
     }
 
     if (options.projectId) {
