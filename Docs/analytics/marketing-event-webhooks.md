@@ -37,24 +37,52 @@ not measured.
 
 ### Stripe webhook events (OneUptime Cloud)
 
-`first_payment` and `subscription_ended` are read from Stripe's webhook, and
-Stripe sends an endpoint only the event types ticked on it. A maintainer has to
-tick them in the Stripe dashboard (Developers > Webhooks > the endpoint for
-`https://oneuptime.com/api/billing/webhook` > Select events); nothing in this
-repository can do it, and until it is done neither event is ever sent.
+`first_payment`, `subscription_ended` and the renewal hold below are read from
+Stripe's webhook, and Stripe sends an endpoint only the event types ticked on it.
+A maintainer has to tick them in the Stripe dashboard (Developers > Webhooks >
+the endpoint for `https://oneuptime.com/api/billing/webhook` > Select events);
+nothing in this repository can do it, and until it is done none of these events
+is ever sent.
 
-| Stripe event                    | What OneUptime does with it                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------- |
-| `invoice.finalized`             | Already enabled: emails the invoice to customers who asked for invoice emails.  |
-| `invoice.paid`                  | `first_payment`, when the invoice is the first of a project that took money.    |
-| `customer.subscription.deleted` | `subscription_ended`, when a paid plan's subscription is cancelled.             |
-| `customer.subscription.updated` | `subscription_ended`, when Stripe marks it `unpaid` or `incomplete_expired`.   |
+| Stripe event                    | What OneUptime does with it                                                                                                                   |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invoice.finalized`             | Already enabled: emails the invoice to customers who asked for invoice emails.                                                                |
+| `invoice.created`               | Holds a renewal invoice far above what its subscription paid for the last period, for review ([renewal hold](#renewal-hold-oneuptime-cloud)). |
+| `invoice.paid`                  | `first_payment`, when the invoice is the first of a project that took money.                                                                  |
+| `customer.subscription.deleted` | `subscription_ended`, when a paid plan's subscription is cancelled.                                                                           |
+| `customer.subscription.updated` | `subscription_ended`, when Stripe marks it `unpaid` or `incomplete_expired`.                                                                  |
 
 The list is `MARKETING_STRIPE_WEBHOOK_EVENTS` in
 `ee/Server/Billing/BillingMarketingEvents.ts`, and a test fails if one named
 there is missing from this table. Whatever happens to these events, the webhook
 answers Stripe at once: they are reported in the background, and a failure costs
 one marketing event, never the webhook.
+
+### Renewal hold (OneUptime Cloud)
+
+`invoice.created` is not a marketing event. It is a safety net for renewals
+(`RENEWAL_HOLD_STRIPE_WEBHOOK_EVENTS` in `ee/Server/Billing/RenewalInvoiceHold.ts`,
+and a test fails if it is missing from the table above). When Stripe raises a
+subscription's renewal invoice (billing reason `subscription_cycle`, still a
+draft), OneUptime adds up what the subscription's paid invoices from the period
+that is ending came to: the renewal that opened it and anything invoiced since,
+such as seats added part-way through. The renewal is held when its total is
+**more than twice that, and at least $1,000 more**. Holding sets the draft's
+`auto_advance` to `false`, so Stripe neither finalizes nor charges it, and
+leaves a note in its metadata (`oneuptime_renewal_hold`). The OneUptime team is
+told with an error log carrying the Stripe customer, subscription, invoice and
+both amounts, and a message to `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`
+when it is set.
+
+A renewal whose subscription paid nothing for the period that is ending, such
+as the one that ends a free trial, is never held: there is nothing to compare
+it with. Every other invoice is left alone. If the hold fails, the team is told
+that the invoice could not be held, so that somebody stops it in Stripe before
+Stripe charges it about an hour after creating it. The webhook is answered
+either way.
+
+A held invoice stays a draft until somebody reviews it in Stripe, corrects it if
+it is wrong, and finalizes it or turns its automatic collection back on.
 
 ### Google Analytics Measurement Protocol (OneUptime Cloud)
 

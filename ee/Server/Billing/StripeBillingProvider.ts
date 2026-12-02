@@ -38,6 +38,7 @@ import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "Common/Server/Services/PayAsYouGoBillingService";
 import BillingMarketingEvents from "./BillingMarketingEvents";
+import RenewalInvoiceHold from "./RenewalInvoiceHold";
 
 /*
  * OneUptime Cloud's payment provider: Stripe. Core's BillingService hands it
@@ -166,6 +167,10 @@ export class StripeBillingProvider implements BillingProvider {
   });
 
   private marketingEvents: BillingMarketingEvents = new BillingMarketingEvents(
+    this.stripe,
+  );
+
+  private renewalInvoiceHold: RenewalInvoiceHold = new RenewalInvoiceHold(
     this.stripe,
   );
 
@@ -2915,6 +2920,27 @@ export class StripeBillingProvider implements BillingProvider {
      * hold up the webhook, or Stripe would send it again.
      */
     this.marketingEvents.reportInBackground(event);
+
+    /*
+     * A renewal invoice that comes to far more than its subscription paid
+     * for the period that is ending is held as a draft, for a person to
+     * review before Stripe charges it (RenewalInvoiceHold). Waited for:
+     * Stripe finalizes a renewal draft about an hour after this webhook is
+     * answered, so the hold is in place before the answer goes. It never
+     * throws, and is kept from throwing here too: a failure is logged and
+     * the webhook is still answered.
+     */
+    if (event.type === "invoice.created") {
+      try {
+        await this.renewalInvoiceHold.review(event);
+      } catch (err) {
+        logger.error(
+          `[Renewal Hold] Could not review Stripe event ${event.id} (${event.type}): ${err}`,
+        );
+      }
+
+      return;
+    }
 
     // Handle invoice.finalized event to send invoice by email if customer has opted in
     if (event.type === "invoice.finalized") {

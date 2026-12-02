@@ -43,6 +43,10 @@ const AD_PLATFORM_BY_CLICK_ID: Record<string, string> = {
  *   ProjectService.reactiveSubscription);
  * - its balance for SMS and calls, or its AI balance, refilled - by Auto
  *   Recharge or the Recharge button (NotificationService, AIBillingService);
+ * - a Stripe renewal invoice held for review before it is charged, because
+ *   it came to far more than its subscription paid for the period that is
+ *   ending - or one that should have been held and could not be
+ *   (ee/Server/Billing/RenewalInvoiceHold.ts, OneUptime Cloud only);
  * - either balance adjusted by a master admin (ProjectService.adjustBalance);
  * - the project deleted, with the feedback its owner gave for deleting it
  *   (ProjectService.onDeleteSuccess, NOTIFICATION_SLACK_WEBHOOK_ON_DELETED
@@ -52,8 +56,8 @@ const AD_PLATFORM_BY_CLICK_ID: Record<string, string> = {
  *   NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK) - reports of answers that
  *   are wrong or inappropriate, which the operator acts on.
  *
- * Plan changes and both balances post to NOTIFICATION_SLACK_WEBHOOK_ON
- * _SUBSCRIPTION_UPDATE. Both balances use the same words, so a refill or an
+ * Plan changes, both balances and held renewal invoices post to
+ * NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE. Both balances use the same words, so a refill or an
  * adjustment of AI credits reads exactly as one of SMS and call balance does.
  *
  * A user's name and company, a project's name, its creator's name and the
@@ -162,6 +166,29 @@ export interface SubscriptionsPendingCancellationNotice {
   projectId: ObjectID;
   // Replaced by a plan change, not cancelled, and recorded nowhere else.
   subscriptionIds: Array<string>;
+}
+
+export interface RenewalInvoiceHoldNotice {
+  /*
+   * Whether the invoice is held. False when holding it failed: Stripe will
+   * then finalize and charge it unless somebody stops it by hand.
+   */
+  isHeld: boolean;
+  // The payment provider's customer, and the name it has there when known.
+  customerId: string;
+  customerName?: string | null | undefined;
+  // The project billed through that customer, when it was found.
+  project?: Project | null | undefined;
+  subscriptionId: string;
+  invoiceId: string;
+  // As the payment provider names it: "usd".
+  currency: string;
+  // What the renewal comes to, in the currency's main unit: 76800 for $76,800.
+  renewalTotal: number;
+  // What the subscription paid for the period that is ending, likewise.
+  paidForEndingPeriod: number;
+  // Why the invoice could not be held, when it could not.
+  holdError?: string | undefined;
 }
 
 export default class OperatorSlackNotice {
@@ -458,6 +485,52 @@ export default class OperatorSlackNotice {
   }
 
   /*
+   * A renewal invoice that came to far more than its subscription paid for
+   * the period that is ending: who it is for, the subscription and the
+   * invoice to find it by, both amounts, and what somebody has to do now -
+   * review the draft that is held, or, when it could not be held, stop it
+   * before the payment provider charges it.
+   */
+  public static getRenewalInvoiceHoldText(
+    data: RenewalInvoiceHoldNotice,
+  ): string {
+    const customerName: string = data.customerName?.trim() || "";
+
+    const lines: Array<MarkdownText> = [
+      data.isHeld
+        ? mdText`**Renewal Invoice Held for Review:**`
+        : mdText`**Renewal Invoice Could Not Be Held for Review:**`,
+      customerName
+        ? mdText`**Customer:** ${customerName} (${data.customerId})`
+        : mdText`**Customer:** ${data.customerId}`,
+      ...this.getProjectLines({ project: data.project }),
+      mdText`**Subscription:** ${data.subscriptionId}`,
+      mdText`**Invoice:** ${data.invoiceId}`,
+      mdText`**Renewal Total:** ${this.formatAmount(
+        data.renewalTotal,
+        data.currency,
+      )}`,
+      mdText`**Paid for the Period Now Ending:** ${this.formatAmount(
+        data.paidForEndingPeriod,
+        data.currency,
+      )}`,
+    ];
+
+    if (data.isHeld) {
+      lines.push(
+        mdText`Stripe will not finalize or charge this invoice. It stays a draft until somebody reviews it in Stripe, corrects it if it is wrong, and then finalizes it or turns its automatic collection back on.`,
+      );
+    } else {
+      lines.push(
+        mdText`**Error:** ${data.holdError?.trim() || "Unknown"}`,
+        mdText`Stripe will finalize and charge this invoice about an hour after it was created. Hold or correct it in Stripe by hand before then.`,
+      );
+    }
+
+    return this.toSlackText(lines);
+  }
+
+  /*
    * Posts a message to an operator's incoming webhook. Never throws: the
    * message is a notice to the operator, and what it is about - a signup, a
    * plan change, a recharge, a deletion - has happened already. A message
@@ -522,6 +595,29 @@ export default class OperatorSlackNotice {
         project.paymentProviderSubscriptionStatus || "N/A"
       }`,
     ];
+  }
+
+  /*
+   * An amount in a currency's main unit as the messages show it: US dollars
+   * as formatUsd writes them, "$76800 USD", and any other currency by its
+   * code, "76800 EUR".
+   */
+  private static formatAmount(amount: number, currency: string): string {
+    const code: string = (currency || "").trim().toUpperCase();
+
+    if (!code || code === "USD") {
+      return this.formatUsd(amount);
+    }
+
+    if (typeof amount !== "number" || !Number.isFinite(amount)) {
+      return "N/A";
+    }
+
+    const digits: string = Number.isInteger(amount)
+      ? amount.toString()
+      : amount.toFixed(2);
+
+    return `${digits} ${code}`;
   }
 
   // "Added $10 USD", "Deducted $10 USD" or "Set to $10 USD".

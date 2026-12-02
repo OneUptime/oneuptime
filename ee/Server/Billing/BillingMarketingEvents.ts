@@ -26,9 +26,10 @@ import Stripe from "stripe";
 /*
  * The Stripe webhook events these marketing events are read from. Each has
  * to be ticked on OneUptime Cloud's webhook endpoint in the Stripe
- * dashboard (Developers > Webhooks), next to invoice.finalized: Stripe sends
- * an endpoint only the events it was set up with, and nothing in this
- * repository can change that.
+ * dashboard (Developers > Webhooks), next to invoice.finalized (invoice
+ * emails) and invoice.created (the renewal hold, RENEWAL_HOLD_STRIPE_WEBHOOK
+ * _EVENTS in RenewalInvoiceHold.ts): Stripe sends an endpoint only the
+ * events it was set up with, and nothing in this repository can change that.
  */
 export const MARKETING_STRIPE_WEBHOOK_EVENTS: ReadonlyArray<string> = [
   "invoice.paid",
