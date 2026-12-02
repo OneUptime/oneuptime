@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "Wrong or out of date",
     "feedbackReasonNotFound": "Not what I was looking for",
     "feedbackTellUs": "Thanks. Tell us what to fix, and we will improve the page.",
-    "feedbackTellUsOnGithub": "Tell us on GitHub"
+    "feedbackTellUsOnGithub": "Tell us on GitHub",
+    "breadcrumbAria": "Breadcrumb",
+    "clearSearch": "Clear search",
+    "closeSearch": "Close search"
   },
   "navSections": {
     "Get Started": "Get Started",

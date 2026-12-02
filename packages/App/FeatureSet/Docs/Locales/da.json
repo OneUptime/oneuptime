@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "Forkert eller forældet",
     "feedbackReasonNotFound": "Ikke det, jeg ledte efter",
     "feedbackTellUs": "Tak. Fortæl os, hvad vi skal rette, så forbedrer vi siden.",
-    "feedbackTellUsOnGithub": "Fortæl os det på GitHub"
+    "feedbackTellUsOnGithub": "Fortæl os det på GitHub",
+    "breadcrumbAria": "Brødkrumme",
+    "clearSearch": "Ryd søgning",
+    "closeSearch": "Luk søgning"
   },
   "navSections": {
     "Get Started": "Kom i gang",

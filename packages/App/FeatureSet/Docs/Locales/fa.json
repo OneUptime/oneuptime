@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "نادرست یا قدیمی است",
     "feedbackReasonNotFound": "آن چیزی نبود که دنبالش بودم",
     "feedbackTellUs": "سپاس. به ما بگویید چه چیزی را درست کنیم تا صفحه را بهتر کنیم.",
-    "feedbackTellUsOnGithub": "در GitHub به ما بگویید"
+    "feedbackTellUsOnGithub": "در GitHub به ما بگویید",
+    "breadcrumbAria": "مسیر صفحه",
+    "clearSearch": "پاک کردن جستجو",
+    "closeSearch": "بستن جستجو"
   },
   "navSections": {
     "Get Started": "شروع کار",

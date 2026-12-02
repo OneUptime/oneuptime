@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "Ошибка или устарело",
     "feedbackReasonNotFound": "Не то, что я искал",
     "feedbackTellUs": "Спасибо. Напишите, что исправить, и мы улучшим страницу.",
-    "feedbackTellUsOnGithub": "Написать на GitHub"
+    "feedbackTellUsOnGithub": "Написать на GitHub",
+    "breadcrumbAria": "Навигационная цепочка",
+    "clearSearch": "Очистить поиск",
+    "closeSearch": "Закрыть поиск"
   },
   "navSections": {
     "Get Started": "Начало работы",

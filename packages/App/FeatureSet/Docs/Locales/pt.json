@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "Errada ou desatualizada",
     "feedbackReasonNotFound": "Não era o que eu procurava",
     "feedbackTellUs": "Obrigado. Diga-nos o que corrigir e vamos melhorar a página.",
-    "feedbackTellUsOnGithub": "Diga-nos no GitHub"
+    "feedbackTellUsOnGithub": "Diga-nos no GitHub",
+    "breadcrumbAria": "Navegação estrutural",
+    "clearSearch": "Limpar pesquisa",
+    "closeSearch": "Fechar pesquisa"
   },
   "navSections": {
     "Get Started": "Primeiros passos",

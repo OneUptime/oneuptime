@@ -76,7 +76,10 @@
     "feedbackReasonWrong": "गलत या पुराना",
     "feedbackReasonNotFound": "जो ढूँढ रहा था वह नहीं",
     "feedbackTellUs": "धन्यवाद। बताइए क्या ठीक करना है, हम पेज को बेहतर बनाएँगे।",
-    "feedbackTellUsOnGithub": "GitHub पर बताएँ"
+    "feedbackTellUsOnGithub": "GitHub पर बताएँ",
+    "breadcrumbAria": "ब्रेडक्रंब",
+    "clearSearch": "खोज साफ़ करें",
+    "closeSearch": "खोज बंद करें"
   },
   "navSections": {
     "Get Started": "शुरुआत करें",
