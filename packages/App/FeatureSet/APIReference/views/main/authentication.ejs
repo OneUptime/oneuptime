@@ -1,35 +1,41 @@
-<div class="py-12">
+<div class="py-8">
    <article class="prose">
       <!-- Hero Section -->
-      <div class="mb-10">
-         <div class="mb-4 flex items-center gap-3">
-            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-accent shadow-lg shadow-accent/25">
-               <svg aria-hidden="true" class="h-5 w-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div class="mb-7">
+         <div class="mb-3.5 flex items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
                </svg>
-            </div>
-            <span class="text-xs font-semibold uppercase tracking-wider text-accent"><%= t('pages.authentication.badge') %></span>
+               <span><%= t('pages.authentication.badge') %></span>
+            </span>
          </div>
-         <h1 class="mb-3 text-3xl font-bold tracking-tight text-ink"><%= t('pages.authentication.title') %></h1>
-         <p class="max-w-2xl text-lg leading-relaxed text-ink-muted"><%= t('pages.authentication.intro') %></p>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.authentication.title') %></h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><%= t('pages.authentication.intro') %></p>
       </div>
 
       <!-- 3-Step Visual Setup Strip -->
-      <div class="not-prose mb-10 grid grid-cols-1 gap-4 sm:grid-cols-3">
-         <div class="rounded-xl border border-line bg-surface p-4">
-            <div class="mb-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">1</div>
-            <div class="text-sm font-semibold text-ink"><%= t('pages.authentication.step1Title') %></div>
-            <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.step1Body') %></p>
+      <div class="not-prose mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+         <div class="ref-bento-card p-4">
+            <div class="mb-2 flex items-start gap-2">
+               <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface-soft font-mono text-[0.6875rem] font-bold text-ink">01</span>
+               <div class="text-sm font-semibold leading-snug text-ink"><%= t('pages.authentication.step1Title') %></div>
+            </div>
+            <p class="m-0 text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.step1Body') %></p>
          </div>
-         <div class="rounded-xl border border-line bg-surface p-4">
-            <div class="mb-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">2</div>
-            <div class="text-sm font-semibold text-ink"><%= t('pages.authentication.step2Title') %></div>
-            <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.step2Body') %></p>
+         <div class="ref-bento-card p-4">
+            <div class="mb-2 flex items-start gap-2">
+               <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface-soft font-mono text-[0.6875rem] font-bold text-ink">02</span>
+               <div class="text-sm font-semibold leading-snug text-ink"><%= t('pages.authentication.step2Title') %></div>
+            </div>
+            <p class="m-0 text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.step2Body') %></p>
          </div>
-         <div class="rounded-xl border border-line bg-surface p-4">
-            <div class="mb-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-accent-soft text-xs font-bold text-accent">3</div>
-            <div class="text-sm font-semibold text-ink"><%= t('pages.authentication.step3Title') %></div>
-            <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.step3Body') %></p>
+         <div class="ref-bento-card p-4">
+            <div class="mb-2 flex items-start gap-2">
+               <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface-soft font-mono text-[0.6875rem] font-bold text-ink">03</span>
+               <div class="text-sm font-semibold leading-snug text-ink"><%= t('pages.authentication.step3Title') %></div>
+            </div>
+            <p class="m-0 text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.step3Body') %></p>
          </div>
       </div>
 

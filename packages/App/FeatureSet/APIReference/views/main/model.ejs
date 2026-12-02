@@ -40,21 +40,21 @@
    });
 %>
 
-<div class="py-10">
+<div class="py-8">
    <article class="prose">
       <!-- Hero + Endpoints Overview Card -->
-      <div class="mb-10 grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
+      <div class="mb-8 grid grid-cols-1 gap-6 2xl:grid-cols-12 2xl:items-start">
          <div class="min-w-0 2xl:col-span-6">
-            <div class="mb-4 flex items-center gap-3">
-               <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-accent shadow-lg shadow-accent/25">
-                  <svg aria-hidden="true" class="h-5 w-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <div class="mb-3.5 flex flex-wrap items-center gap-2">
+               <span class="ref-eyebrow-pill">
+                  <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
                   </svg>
-               </div>
-               <span class="text-xs font-semibold uppercase tracking-wider text-accent"><%= t('pages.model.badge') %></span>
-               <code class="rounded-md border border-line bg-surface-soft px-2 py-0.5 font-mono text-xs text-ink-subtle" dir="ltr"><%= pageData.apiPath -%></code>
+                  <span><%= t('pages.model.badge') %></span>
+               </span>
+               <code class="rounded-full border border-line bg-surface-soft px-2.5 py-0.5 font-mono text-xs text-ink-subtle" dir="ltr"><%= pageData.apiPath -%></code>
             </div>
-            <h1 class="mb-3 text-3xl font-bold tracking-tight text-ink">
+            <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">
                <%= pageData.title -%>
             </h1>
             <%#
@@ -62,13 +62,13 @@
                is isolated, so on a right-to-left page its full stop stays at its
                end instead of being carried to the start of the line.
             -%>
-            <p class="max-w-2xl text-lg leading-relaxed text-ink-muted">
+            <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]">
                <bdi><%= pageData.description -%></bdi>
             </p>
          </div>
 
          <!-- Endpoints Overview Card -->
-         <div class="not-prose min-w-0 overflow-hidden rounded-xl border border-line bg-surface shadow-sm 2xl:col-span-6">
+         <div class="not-prose min-w-0 overflow-hidden rounded-2xl border border-line bg-surface shadow-sm 2xl:col-span-6">
             <div class="flex items-center justify-between gap-2 border-b border-line bg-surface-soft px-4 py-2.5">
                <span class="text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('pages.model.endpointsOverviewTitle') %></span>
                <span class="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-medium text-ink-subtle"><%= overviewEndpoints.length %></span>
