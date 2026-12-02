@@ -23,6 +23,11 @@ import {
   AttributesView,
   useAttributesView,
 } from "../../AttributesJSON/AttributesJSONPreferences";
+import {
+  JSON_TOKEN_CLASS_NAMES,
+  JSONToken,
+  tokenizeJSONLine,
+} from "../../AttributesJSON/JSONHighlight";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
 import Link from "../../Link/Link";
@@ -114,6 +119,11 @@ export interface LogDetailsPanelProps {
    */
   onFilterByAttribute?: ((key: string, value: string) => void) | undefined;
   /*
+   * Called when the user clicks Exclude (`-`) on an attribute row. Wires
+   * directly into the parent explorer's `handleFacetExclude`.
+   */
+  onExcludeByAttribute?: ((key: string, value: string) => void) | undefined;
+  /*
    * A section the app adds about this line, above its attributes - the
    * Dashboard says there which security events the line, or the request it
    * was written in, is part of. Rendering nothing is fine.
@@ -192,6 +202,11 @@ function parseContextRow(row: JSONObject): ContextLog {
 
 // Whole-trace context is one bounded fetch, not a paginated view.
 const TRACE_CONTEXT_LIMIT: number = 100;
+
+// Show the inline attribute filter input once a log has more than 8 attributes (matches TraceSpanPanel).
+const ATTRIBUTE_FILTER_THRESHOLD: number = 8;
+
+type JsonBodyFormat = "pretty" | "raw";
 
 // An attribute's key, in the list: two fifths of a phone's line, 14rem from sm up.
 export const LOG_ATTRIBUTE_KEY_CLASS_NAME: string =
@@ -327,6 +342,20 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
     return prepareBody(props.log.body?.toString());
   }, [props.log.body]);
 
+  const [jsonBodyFormat, setJsonBodyFormat] =
+    useState<JsonBodyFormat>("pretty");
+  const [attributeFilter, setAttributeFilter] = useState<string>("");
+
+  const highlightedJsonBodyLines: Array<Array<JSONToken>> = useMemo(() => {
+    if (!bodyDetails.isJson || jsonBodyFormat !== "pretty") {
+      return [];
+    }
+
+    return bodyDetails.pretty.split("\n").map((line: string) => {
+      return tokenizeJSONLine(line);
+    });
+  }, [bodyDetails.isJson, bodyDetails.pretty, jsonBodyFormat]);
+
   const attributeEntries: Array<AttributeEntry> = useMemo(() => {
     const raw: Record<string, unknown> | undefined = props.log.attributes as
       | Record<string, unknown>
@@ -351,6 +380,20 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
         return { key, value };
       });
   }, [props.log.attributes]);
+
+  const filteredAttributeEntries: Array<AttributeEntry> = useMemo(() => {
+    const query: string = attributeFilter.trim().toLowerCase();
+    if (!query) {
+      return attributeEntries;
+    }
+
+    return attributeEntries.filter((entry: AttributeEntry): boolean => {
+      return (
+        entry.key.toLowerCase().includes(query) ||
+        entry.value.toLowerCase().includes(query)
+      );
+    });
+  }, [attributeEntries, attributeFilter]);
 
   const [attributesView, setAttributesView] = useAttributesView();
 
@@ -607,7 +650,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
     loadTraceContext,
   ]);
 
-  // Reset context when log changes
+  // Reset context and inline panel state when log changes
   useEffect(() => {
     contextEpochRef.current += 1;
     setContextLoaded(false);
@@ -616,6 +659,8 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
     setContextError("");
     setContextScope("nearby");
     setActiveTab("details");
+    setJsonBodyFormat("pretty");
+    setAttributeFilter("");
   }, [props.log]);
 
   const handleContextScopeChange: (nextScope: LogContextScope) => void =
@@ -809,22 +854,106 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
       {activeTab === "details" && (
         <div className="mt-4 space-y-5 text-sm text-gray-700">
           <section className="space-y-3">
-            <header className="flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-500">
+            <header className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-wide text-gray-500">
               <span>{translator.translateText("Log Body")}</span>
-              <CopyTextButton
-                textToBeCopied={bodyDetails.raw}
-                size="xs"
-                variant="ghost"
-                iconOnly={false}
-                title="Copy log body"
-              />
+              <div className="flex items-center gap-1.5">
+                {bodyDetails.isJson && (
+                  <div
+                    role="group"
+                    aria-label={translator.translateText("Log body format")}
+                    data-testid="log-body-format-toggle"
+                    className="inline-flex items-center rounded-md border border-gray-200 bg-white p-0.5 normal-case tracking-normal"
+                  >
+                    {(["pretty", "raw"] as Array<JsonBodyFormat>).map(
+                      (formatOption: JsonBodyFormat): ReactElement => {
+                        const isActive: boolean =
+                          jsonBodyFormat === formatOption;
+                        const formatLabel: string =
+                          formatOption === "pretty" ? "Pretty" : "Raw";
+
+                        return (
+                          <button
+                            key={formatOption}
+                            type="button"
+                            aria-pressed={isActive}
+                            className={`rounded px-2 py-0.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                              isActive
+                                ? "bg-indigo-50 text-indigo-700"
+                                : "text-gray-600 hover:text-gray-900"
+                            }`}
+                            onClick={() => {
+                              setJsonBodyFormat(formatOption);
+                            }}
+                          >
+                            {translator.translateText(formatLabel)}
+                          </button>
+                        );
+                      },
+                    )}
+                  </div>
+                )}
+                <CopyTextButton
+                  textToBeCopied={
+                    bodyDetails.isJson && jsonBodyFormat === "pretty"
+                      ? bodyDetails.pretty
+                      : bodyDetails.raw
+                  }
+                  size="xs"
+                  variant="ghost"
+                  iconOnly={false}
+                  title="Copy log body"
+                />
+              </div>
             </header>
 
             <div className={`rounded-lg border ${surfaceCardClass} p-4`}>
               {bodyDetails.isJson ? (
-                <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[13px] leading-6 text-gray-800">
-                  {bodyDetails.pretty}
-                </pre>
+                jsonBodyFormat === "pretty" ? (
+                  <pre
+                    data-testid="log-body-json"
+                    data-body-format="pretty"
+                    className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[13px] leading-6 text-gray-800"
+                  >
+                    <code className="block">
+                      {highlightedJsonBodyLines.map(
+                        (
+                          tokens: Array<JSONToken>,
+                          lineIndex: number,
+                        ): ReactElement => {
+                          return (
+                            <div key={lineIndex} className="min-w-0">
+                              {tokens.map(
+                                (
+                                  token: JSONToken,
+                                  tokenIndex: number,
+                                ): ReactElement => {
+                                  return (
+                                    <span
+                                      key={tokenIndex}
+                                      className={
+                                        JSON_TOKEN_CLASS_NAMES[token.kind]
+                                      }
+                                    >
+                                      {token.text}
+                                    </span>
+                                  );
+                                },
+                              )}
+                            </div>
+                          );
+                        },
+                      )}
+                    </code>
+                  </pre>
+                ) : (
+                  <pre
+                    data-testid="log-body-json"
+                    data-body-format="raw"
+                    className="max-h-80 overflow-auto whitespace-pre-wrap break-all font-mono text-[13px] leading-6 text-gray-800"
+                  >
+                    {bodyDetails.raw}
+                  </pre>
+                )
               ) : (
                 /*
                  * Laid out the way it is written: an English log reads left
@@ -1002,17 +1131,50 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                   />
                 </div>
               </header>
+              {attributesView === "list" &&
+                attributeEntries.length > ATTRIBUTE_FILTER_THRESHOLD && (
+                  <div className="relative">
+                    <Icon
+                      icon={IconProp.Search}
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
+                    />
+                    <input
+                      data-unsaved-changes-ignore
+                      data-testid="log-attributes-filter-input"
+                      type="search"
+                      value={attributeFilter}
+                      placeholder={translator.translatePlural(
+                        {
+                          one: "Filter {{count}} attribute",
+                          other: "Filter {{count}} attributes",
+                        },
+                        attributeEntries.length,
+                      )}
+                      aria-label={translator.translateText("Filter attributes")}
+                      className="w-full rounded-md border border-gray-200 bg-white py-1.5 pl-8 pr-2 text-xs text-gray-800 placeholder-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                      onChange={(
+                        event: React.ChangeEvent<HTMLInputElement>,
+                      ) => {
+                        setAttributeFilter(event.target.value);
+                      }}
+                    />
+                  </div>
+                )}
               {attributesView === "json" ? (
                 <AttributesJSONView
                   attributes={props.log.attributes}
                   dataTestId="log-attributes-json"
                 />
+              ) : filteredAttributeEntries.length === 0 ? (
+                <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
+                  {translator.translateText("No attributes match this filter.")}
+                </div>
               ) : (
                 <div
                   className={`max-h-80 overflow-auto rounded-lg border ${surfaceCardClass}`}
                 >
                   <ul className="divide-y divide-gray-200">
-                    {attributeEntries.map((entry: AttributeEntry) => {
+                    {filteredAttributeEntries.map((entry: AttributeEntry) => {
                       return (
                         <li
                           key={entry.key}
@@ -1059,8 +1221,12 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                             {props.onFilterByAttribute && entry.value && (
                               <button
                                 type="button"
-                                className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-indigo-600"
+                                className="rounded p-1 text-gray-500 hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                                 title={translator.translateTemplate(
+                                  "Filter by {{key}}: {{value}}",
+                                  { key: entry.key, value: entry.value },
+                                )}
+                                aria-label={translator.translateTemplate(
                                   "Filter by {{key}}: {{value}}",
                                   { key: entry.key, value: entry.value },
                                 )}
@@ -1072,7 +1238,32 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                                 }}
                               >
                                 <Icon
-                                  icon={IconProp.Filter}
+                                  icon={IconProp.PlusCircle}
+                                  className="h-3.5 w-3.5"
+                                />
+                              </button>
+                            )}
+                            {props.onExcludeByAttribute && entry.value && (
+                              <button
+                                type="button"
+                                className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                                title={translator.translateTemplate(
+                                  "Exclude {{key}}: {{value}}",
+                                  { key: entry.key, value: entry.value },
+                                )}
+                                aria-label={translator.translateTemplate(
+                                  "Exclude {{key}}: {{value}}",
+                                  { key: entry.key, value: entry.value },
+                                )}
+                                onClick={() => {
+                                  props.onExcludeByAttribute!(
+                                    entry.key,
+                                    entry.value,
+                                  );
+                                }}
+                              >
+                                <Icon
+                                  icon={IconProp.MinusCircle}
                                   className="h-3.5 w-3.5"
                                 />
                               </button>
