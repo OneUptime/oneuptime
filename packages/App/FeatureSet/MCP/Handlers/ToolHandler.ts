@@ -45,6 +45,7 @@ import {
   WritePolicy,
 } from "../Tools/ToolGenerator";
 import { sanitizeToolName } from "../Tools/SchemaConverter";
+import { getListedToolAnnotations } from "../Tools/ToolAnnotations";
 import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
 import McpCredentialUtil, {
   McpCredential,
@@ -132,12 +133,16 @@ function handleListTools(tools: McpToolInfo[]): {
   tools: ListedTool[];
 } {
   const mcpTools: ListedTool[] = tools.map((tool: McpToolInfo): ListedTool => {
+    // Its hints, and its title again, for the Claude Connectors Directory.
+    const annotations: ToolAnnotations | undefined =
+      getListedToolAnnotations(tool);
+
     return {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
       ...(tool.title ? { title: tool.title } : {}),
-      ...(tool.annotations ? { annotations: tool.annotations } : {}),
+      ...(annotations ? { annotations } : {}),
     };
   });
 
