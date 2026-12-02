@@ -263,7 +263,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
       <NavBarOfItems
         ariaLabel={t("a11y.navigation")}
         isAriaLabelTranslated={true}
-        className="status-page-nav-strip -mx-4 flex items-center gap-1 overflow-x-auto px-4 sm:mx-0 sm:gap-2 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="status-page-nav-strip -mx-4 flex items-center gap-0.5 overflow-x-auto px-4 sm:-mx-3 sm:gap-1 sm:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {navItems.map((item: NavItem) => {
           return (

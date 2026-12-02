@@ -31,7 +31,7 @@ import { useTranslation } from "react-i18next";
 export const THEME_SWITCH_TEST_ID: string = "status-page-theme-switch";
 
 export const THEME_SWITCH_CLASS_NAME: string =
-  "-my-1.5 inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-gray-500 transition-colors duration-200 hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500";
+  "status-page-theme-switch -my-1.5 inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-gray-500 transition-colors duration-200 hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500";
 
 const ThemeSwitch: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
