@@ -33,9 +33,11 @@ import {
 import LayeredPopover from "../Tooltip/LayeredPopover";
 import moment from "moment-timezone";
 import React, {
+  createContext,
   FunctionComponent,
   ReactElement,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -807,6 +809,37 @@ export const CalendarEventWrapper: FunctionComponent<
   return <>{child}</>;
 };
 
+/*
+ * A page's own drawing of an event's block (renderEventContent), handed to
+ * the block through a context rather than through a new component, as the
+ * toolbar's status is: react-big-calendar remounts every block whose
+ * component changed. The maintenance calendar draws with a new function
+ * whenever the event it has open changes (its button's aria-expanded), so
+ * each press on an event remounted every block, and the summary it opened
+ * was anchored to a button that had left the page: drawn, but hidden
+ * (#12093).
+ */
+export const CalendarEventContentContext: React.Context<
+  ((event: CalendarEvent) => ReactElement) | undefined
+> = createContext<((event: CalendarEvent) => ReactElement) | undefined>(
+  undefined,
+);
+
+// The content react-big-calendar draws in an event's block: the same component for good.
+export const ConnectedCalendarEventContent: FunctionComponent<
+  EventProps<CalendarEvent>
+> = (eventProps: EventProps<CalendarEvent>): ReactElement => {
+  const renderEventContent:
+    | ((event: CalendarEvent) => ReactElement)
+    | undefined = useContext(CalendarEventContentContext);
+
+  if (!renderEventContent) {
+    return <>{eventProps.title}</>;
+  }
+
+  return renderEventContent(eventProps.event);
+};
+
 const CalendarElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -841,10 +874,14 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
   const isRightToLeft: boolean =
     getReadingDirection(translator.language) === RIGHT_TO_LEFT;
 
+  const drawsEventContent: boolean = Boolean(props.renderEventContent);
+
   /*
    * The pieces a caller replaces: an event's content, and the header of a
    * month view's day. Rebuilt only when the caller's renderers change, so
-   * react-big-calendar does not remount every cell on each render.
+   * react-big-calendar does not remount every cell on each render. An
+   * event's content is one component for good, whatever the caller's
+   * renderer (ConnectedCalendarEventContent).
    */
   const components: Components<CalendarEvent> = useMemo(() => {
     /*
@@ -859,14 +896,8 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       eventWrapper: CalendarEventWrapper,
     };
 
-    const renderEventContent:
-      | ((event: CalendarEvent) => ReactElement)
-      | undefined = props.renderEventContent;
-
-    if (renderEventContent) {
-      replaced.event = (eventProps: EventProps<CalendarEvent>) => {
-        return renderEventContent(eventProps.event);
-      };
+    if (drawsEventContent) {
+      replaced.event = ConnectedCalendarEventContent;
     }
 
     const renderDayAction: ((date: Date) => ReactElement | null) | undefined =
@@ -940,7 +971,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
 
     return replaced;
   }, [
-    props.renderEventContent,
+    drawsEventContent,
     props.renderDayAction,
     hasShortDayNames,
     translator.language,
@@ -1286,56 +1317,58 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       }}
     >
       <CalendarToolbarStatusContext.Provider value={props.toolbarStatus}>
-        <Calendar
-          defaultDate={defaultDate}
-          events={props.events}
-          backgroundEvents={props.backgroundEvents || []}
-          localizer={localizer}
-          formats={formats}
-          rtl={isRightToLeft}
-          dayLayoutAlgorithm={dayLayoutAlgorithm}
-          {...(props.getNow ? { getNow: props.getNow } : {})}
-          {...(props.onEventClick
-            ? {
-                onSelectEvent: (event: CalendarEvent): void => {
-                  props.onEventClick?.(event);
-                },
+        <CalendarEventContentContext.Provider value={props.renderEventContent}>
+          <Calendar
+            defaultDate={defaultDate}
+            events={props.events}
+            backgroundEvents={props.backgroundEvents || []}
+            localizer={localizer}
+            formats={formats}
+            rtl={isRightToLeft}
+            dayLayoutAlgorithm={dayLayoutAlgorithm}
+            {...(props.getNow ? { getNow: props.getNow } : {})}
+            {...(props.onEventClick
+              ? {
+                  onSelectEvent: (event: CalendarEvent): void => {
+                    props.onEventClick?.(event);
+                  },
+                }
+              : {})}
+            components={components}
+            messages={messages}
+            showMultiDayTimes
+            views={views}
+            defaultView={props.defaultCalendarView || "week"}
+            eventPropGetter={eventStyleGetter}
+            tooltipAccessor={eventTooltipGetter}
+            /*
+             * The "+N more" list is the calendar's own, on the tooltip layer
+             * (renderBusyDayList): react-big-calendar neither draws its own
+             * nor opens the day instead.
+             */
+            popup={false}
+            doShowMoreDrillDown={false}
+            onShowMore={onShowMore}
+            onRangeChange={(range: Date[] | { start: Date; end: Date }) => {
+              // Another period, or another view: the day's list goes.
+              setBusyDayList(null);
+
+              if (Array.isArray(range)) {
+                return props.onRangeChange({
+                  startTime: range[0] as Date,
+                  endTime: OneUptimeDate.getEndOfDay(
+                    range[range.length - 1] as Date,
+                  ),
+                });
               }
-            : {})}
-          components={components}
-          messages={messages}
-          showMultiDayTimes
-          views={views}
-          defaultView={props.defaultCalendarView || "week"}
-          eventPropGetter={eventStyleGetter}
-          tooltipAccessor={eventTooltipGetter}
-          /*
-           * The "+N more" list is the calendar's own, on the tooltip layer
-           * (renderBusyDayList): react-big-calendar neither draws its own
-           * nor opens the day instead.
-           */
-          popup={false}
-          doShowMoreDrillDown={false}
-          onShowMore={onShowMore}
-          onRangeChange={(range: Date[] | { start: Date; end: Date }) => {
-            // Another period, or another view: the day's list goes.
-            setBusyDayList(null);
 
-            if (Array.isArray(range)) {
-              return props.onRangeChange({
-                startTime: range[0] as Date,
-                endTime: OneUptimeDate.getEndOfDay(
-                  range[range.length - 1] as Date,
-                ),
+              props.onRangeChange({
+                startTime: range.start,
+                endTime: range.end,
               });
-            }
-
-            props.onRangeChange({
-              startTime: range.start,
-              endTime: range.end,
-            });
-          }}
-        />
+            }}
+          />
+        </CalendarEventContentContext.Provider>
       </CalendarToolbarStatusContext.Provider>
       {renderBusyDayList()}
     </div>
