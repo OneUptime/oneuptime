@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "Capacidade de armazenamento do ClickHouse: tamanho total dos dados, uso de disco por nó, as maiores tabelas e os tamanhos das tabelas locais por shard.",
       "clickhouseClusterDesc": "Saúde do cluster ClickHouse: acessibilidade dos shards, a fila de DDL distribuído, o estado das réplicas e da fila de replicação, e a conexão com o Keeper. É isso que revela uma sincronização de esquema ON CLUSTER travada.",
       "clickhouseTelemetryIngestionDesc": "Taxa de ingestão de telemetria — quantas linhas de log, métrica e trace chegaram ao ClickHouse no último minuto, hora e dia. Útil para identificar um pipeline paralisado ou sobrecarregado.",
+      "clickhouseTelemetryIngestionByProjectDesc": "Taxa de ingestão de telemetria detalhada por projeto — quantas linhas de log, métrica e trace cada projeto gravou no ClickHouse. Útil para identificar tenants com alto volume ou picos inesperados de ingestão.",
       "postgresClusterDesc": "Saúde do cluster Postgres: atraso de replicação, saúde dos slots, saturação de conexões, pressão de locks e bloqueios, taxa de acerto de cache e margem até o wraparound de ID de transação.",
       "redisDesc": "Estado da conexão com o Valkey e memória usada / máxima.",
       "instanceHealthLogsDesc": "Os 50 eventos de saúde da instância mais recentes, do mais novo para o mais antigo — por exemplo, execuções de avaliação e recuperação de capacidade do ClickHouse.",

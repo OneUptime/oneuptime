@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouse 存储容量:数据总大小、每个节点的磁盘使用情况、最大的表,以及每个分片的本地表大小。",
       "clickhouseClusterDesc": "ClickHouse 集群健康状况:分片可访问性、分布式 DDL 队列、副本和复制队列状态,以及 Keeper 连接。它可以揭示卡住的 ON CLUSTER 架构同步。",
       "clickhouseTelemetryIngestionDesc": "遥测数据摄取吞吐量 — 在过去一分钟、一小时和一天内有多少日志、指标和追踪行写入了 ClickHouse。有助于发现停滞或过载的管道。",
+      "clickhouseTelemetryIngestionByProjectDesc": "按项目拆分的遥测数据摄取吞吐量 — 每个项目写入 ClickHouse 的日志、指标和追踪行数。有助于识别高流量租户或意外的摄取峰值。",
       "postgresClusterDesc": "Postgres 集群健康状况:复制延迟、复制槽健康状况、连接饱和度、锁和阻塞压力、缓存命中率,以及事务 ID 回卷的剩余空间。",
       "redisDesc": "Valkey 连接状态以及已用内存 / 最大内存。",
       "instanceHealthLogsDesc": "最近 50 条实例健康事件,最新的排在前面 — 例如 ClickHouse 容量评估和回收运行。",
