@@ -2592,6 +2592,33 @@ describe("MCP Server", () => {
     );
   });
 
+  it("names the read-only cross-domain tool by the server's own name, with the arguments it takes", () => {
+    const callRead: string = readRepoFile(
+      "App/FeatureSet/MCP/Tools/CallReadTool.ts",
+    );
+    const paragraph: string =
+      englishSection(MCP_SERVER, "## Tools for incident response")
+        .split("\n")
+        .find((line: string): boolean => {
+          return line.includes("**`oneuptime_call_read_tool`**");
+        }) || "";
+
+    expect(callRead).toContain(
+      'CALL_READ_TOOL_NAME: string = "oneuptime_call_read_tool"',
+    );
+    expect(callRead).toContain('required: ["tool"]');
+    expect(callRead).toContain("readOnly: true");
+
+    for (const argument of ["`tool`", "`arguments`"]) {
+      expect({ argument, named: paragraph.includes(argument) }).toEqual({
+        argument,
+        named: true,
+      });
+    }
+
+    expect(paragraph).toContain("refuses write tools");
+  });
+
   it("pages lists with the server's default and largest limit", () => {
     const config: string = readRepoFile(
       "App/FeatureSet/MCP/Config/ServerConfig.ts",
