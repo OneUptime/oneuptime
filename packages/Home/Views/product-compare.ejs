@@ -344,16 +344,16 @@
                     <p class="mt-0.5 text-xs leading-snug <%= row.competitorStatus === 'missing' ? 'text-gray-400' : row.competitorStatus === 'core' ? 'text-gray-200' : 'text-amber-300' %>"><%= row.competitorLabel %></p>
                   </div>
                   <% if (row.competitorStatus === 'missing') { %>
-                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-white/10 text-gray-400" aria-label="Missing">
+                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-white/10 text-gray-400" role="img" aria-label="Missing">
                     <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>
                   </span>
                   <% } else if (row.competitorStatus === 'core') { %>
-                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-sky-500/20 text-sky-300" aria-label="Core">
-                    <span class="h-1.5 w-1.5 rounded-full bg-sky-400"></span>
+                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-sky-500/20 text-sky-300" role="img" aria-label="Core">
+                    <span class="h-1.5 w-1.5 rounded-full bg-sky-400" aria-hidden="true"></span>
                   </span>
                   <% } else { %>
-                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-amber-500/20 text-amber-300" aria-label="Partial or add-on">
-                    <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-amber-500/20 text-amber-300" role="img" aria-label="Partial or add-on">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true"></span>
                   </span>
                   <% } %>
                 </div>
@@ -364,7 +364,7 @@
                     <p class="font-mono text-[9.5px] font-semibold uppercase tracking-wider text-emerald-300">OneUptime</p>
                     <p class="mt-0.5 text-xs font-medium leading-snug text-white"><%= row.oneuptimeLabel %></p>
                   </div>
-                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-emerald-500/25 text-emerald-300" aria-label="Built in">
+                  <span class="mt-1 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-emerald-500/25 text-emerald-300" role="img" aria-label="Built in">
                     <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
                   </span>
                 </div>
@@ -1332,11 +1332,11 @@
               </td>
               <td class="px-6 py-4 text-center align-middle">
                 <% if (row.productColumn === 'tick') { %>
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-100 text-gray-600" aria-label="Included">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-100 text-gray-600" role="img" aria-label="Included">
                   <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
                 </span>
                 <% } else if (row.productColumn === '') { %>
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-50 text-gray-300" aria-label="Not included">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-50 text-gray-300" role="img" aria-label="Not included">
                   <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M4 10a.75.75 0 01.75-.75h10.5a.75.75 0 010 1.5H4.75A.75.75 0 014 10z" clip-rule="evenodd" /></svg>
                 </span>
                 <% } else { %>
@@ -1345,11 +1345,11 @@
               </td>
               <td class="bg-emerald-50/35 px-6 py-4 text-center align-middle">
                 <% if (row.oneuptimeColumn === 'tick') { %>
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700" aria-label="Included in OneUptime">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700" role="img" aria-label="Included in OneUptime">
                   <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
                 </span>
                 <% } else if (row.oneuptimeColumn === '') { %>
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-50 text-gray-300" aria-label="Not included">&ndash;</span>
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-50 text-gray-300" role="img" aria-label="Not included"><span aria-hidden="true">&ndash;</span></span>
                 <% } else { %>
                 <span class="inline-flex items-center rounded-full bg-gray-950 px-2.5 py-1 text-xs font-semibold text-white"><%= row.oneuptimeColumn %></span>
                 <% } %>
