@@ -56,6 +56,10 @@ import {
 } from "Common/Utils/PromQL/PrometheusResponse";
 import MetricCharts from "../MetricCharts";
 import PromQLQueryUtil from "../../../Utils/PromQLQuery";
+import {
+  buildTimeRangeUrlParams,
+  readTimeRangeFromUrlParams,
+} from "../../../Utils/TelemetryViewerUrlState";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
 import URL from "Common/Types/API/URL";
@@ -157,21 +161,71 @@ export interface ComponentProps {
   initialQuery?: string | undefined;
 }
 
+function readInitialPromQLUrlState(initialQueryProp: string | undefined): {
+  query: string;
+  timeRange: RangeStartAndEndDateTime;
+  view: PromQLResultView;
+} {
+  const params: URLSearchParams = new URLSearchParams(
+    typeof window !== "undefined" ? window.location.search : "",
+  );
+  const query: string =
+    initialQueryProp !== undefined && initialQueryProp.length > 0
+      ? initialQueryProp
+      : params.get("query") || Navigation.getQueryStringByName("query") || "";
+  const { timeRange } = readTimeRangeFromUrlParams(
+    params,
+    TimeRange.PAST_ONE_HOUR,
+  );
+  const rawView: string | null = params.get("view");
+  const view: PromQLResultView =
+    rawView === PromQLResultView.Table
+      ? PromQLResultView.Table
+      : PromQLResultView.Graph;
+
+  return { query, timeRange, view };
+}
+
 const PromQLQueryView: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [query, setQuery] = useState<string>(
-    props.initialQuery ?? (Navigation.getQueryStringByName("query") || ""),
+  const initialUrlState: {
+    query: string;
+    timeRange: RangeStartAndEndDateTime;
+    view: PromQLResultView;
+  } = useMemo(() => {
+    return readInitialPromQLUrlState(props.initialQuery);
+  }, []);
+  const [query, setQuery] = useState<string>(initialUrlState.query);
+  const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>(
+    initialUrlState.timeRange,
   );
-  const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>({
-    range: TimeRange.PAST_ONE_HOUR,
-  });
-  const [view, setView] = useState<PromQLResultView>(PromQLResultView.Graph);
+  const [view, setView] = useState<PromQLResultView>(initialUrlState.view);
   const [runState, setRunState] = useState<RunState>({ kind: "idle" });
   const [metricNames, setMetricNames] = useState<Array<string>>([]);
   const [showAddToDashboardModal, setShowAddToDashboardModal] =
     useState<boolean>(false);
+  const hasMountedUrlSyncRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  /*
+   * Keep query, range/start/end, and view mirrored in the URL so pasting a
+   * PromQL link reproduces the exact expression, time window, and result view.
+   */
+  useEffect(() => {
+    if (!hasMountedUrlSyncRef.current) {
+      hasMountedUrlSyncRef.current = true;
+      return;
+    }
+
+    const trimmedQuery: string = query.trim();
+    Navigation.setQueryString({
+      query: trimmedQuery.length > 0 ? trimmedQuery : null,
+      ...buildTimeRangeUrlParams(timeRange),
+      view: view === PromQLResultView.Graph ? null : view,
+    });
+  }, [query, timeRange, view]);
 
   const canCreateMonitor: boolean = useMemo(() => {
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
@@ -351,6 +405,16 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
     if (activePromQLQuery) {
       explorerUrl.addQueryParam("query", activePromQLQuery, true);
     }
+    const timeParams: Record<string, string | null> =
+      buildTimeRangeUrlParams(timeRange);
+    for (const [paramKey, paramValue] of Object.entries(timeParams)) {
+      if (paramValue) {
+        explorerUrl.addQueryParam(paramKey, paramValue, true);
+      }
+    }
+    if (view !== PromQLResultView.Graph) {
+      explorerUrl.addQueryParam("view", view, true);
+    }
 
     const summaryLines: Array<string> = [];
     if (activePromQLQuery) {
@@ -371,7 +435,7 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
       currentUrl,
     });
     Navigation.navigate(targetUrl);
-  }, [activePromQLQuery]);
+  }, [activePromQLQuery, timeRange, view]);
 
   const buildPromQLDashboardComponent: () => DashboardBaseComponent | null =
     useCallback((): DashboardBaseComponent | null => {

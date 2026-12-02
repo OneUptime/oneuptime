@@ -135,6 +135,47 @@ const MAX_SPAN_FETCH_BATCH: number = LIMIT_PER_PROJECT;
 
 const EMPTY_ID_SET: Set<string> = new Set();
 
+const VALID_TRACE_VIEW_MODES: ReadonlyArray<TraceViewMode> = [
+  "waterfall",
+  "flamegraph",
+  "servicemap",
+  "operations",
+];
+
+function readInitialTraceUrlState(): {
+  viewMode: TraceViewMode;
+  errorsOnly: boolean;
+  showCriticalPath: boolean;
+  spanIds: Array<string>;
+} {
+  const params: URLSearchParams = new URLSearchParams(
+    typeof window !== "undefined" ? window.location.search : "",
+  );
+  const rawView: string | null = params.get("view");
+  const viewMode: TraceViewMode =
+    rawView && VALID_TRACE_VIEW_MODES.includes(rawView as TraceViewMode)
+      ? (rawView as TraceViewMode)
+      : "waterfall";
+  const errorsRaw: string | null = params.get("errors");
+  const errorsOnly: boolean = errorsRaw === "true" || errorsRaw === "1";
+  const criticalRaw: string | null = params.get("criticalPath");
+  const showCriticalPath: boolean =
+    criticalRaw === "true" || criticalRaw === "1";
+  const rawSpanId: string | null = params.get("spanId");
+  const spanIds: Array<string> = rawSpanId
+    ? rawSpanId
+        .split(",")
+        .map((id: string): string => {
+          return id.trim();
+        })
+        .filter((id: string): boolean => {
+          return id.length > 0;
+        })
+    : [];
+
+  return { viewMode, errorsOnly, showCriticalPath, spanIds };
+}
+
 // The ids of the services a page of spans is attributed to.
 const getSpanServiceIds: (spans: Array<Span>) => Array<string> = (
   spans: Array<Span>,
@@ -235,13 +276,28 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
   const [isLoadingMoreSpans, setIsLoadingMoreSpans] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [viewMode, setViewMode] = useState<TraceViewMode>("waterfall");
+  const initialUrlState: {
+    viewMode: TraceViewMode;
+    errorsOnly: boolean;
+    showCriticalPath: boolean;
+    spanIds: Array<string>;
+  } = useMemo(() => {
+    return readInitialTraceUrlState();
+  }, []);
+
+  const [viewMode, setViewMode] = useState<TraceViewMode>(
+    initialUrlState.viewMode,
+  );
   const [searchText, setSearchText] = useState<string>("");
-  const [errorsOnly, setErrorsOnly] = useState<boolean>(false);
+  const [errorsOnly, setErrorsOnly] = useState<boolean>(
+    initialUrlState.errorsOnly,
+  );
   const [selectedServiceIds, setSelectedServiceIds] = useState<Array<string>>(
     [],
   );
-  const [showCriticalPath, setShowCriticalPath] = useState<boolean>(false);
+  const [showCriticalPath, setShowCriticalPath] = useState<boolean>(
+    initialUrlState.showCriticalPath,
+  );
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(EMPTY_ID_SET);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [viewport, setViewport] = useState<TimeViewport>(FULL_VIEWPORT);
@@ -273,6 +329,10 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
   // Responses from a previous trace (or an older refresh) never land.
   const loadGenerationRef: React.MutableRefObject<number> = useRef<number>(0);
   const appliedLinkRef: React.MutableRefObject<string> = useRef<string>("");
+  const previousTraceIdRef: React.MutableRefObject<string> =
+    useRef<string>(traceId);
+  const hasUserClearedSpanRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
   const loadedSpanCountRef: React.MutableRefObject<number> = useRef<number>(0);
   const searchInputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
@@ -463,18 +523,23 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     [fetchSpanPage, countTraceSpans, loadPerfFixSuggestion, readServicesOf],
   );
 
-  // A new trace starts from a clean slate.
+  // A new trace starts from a clean slate (initial mount keeps URL-hydrated view state).
   useEffect(() => {
+    const isTraceSwitch: boolean = previousTraceIdRef.current !== traceId;
+    previousTraceIdRef.current = traceId;
+
     setServices([]);
     setSpans([]);
     setTotalSpanCount(null);
     setHasMoreSpans(false);
     setError(null);
-    setViewMode("waterfall");
+    if (isTraceSwitch) {
+      setViewMode("waterfall");
+      setErrorsOnly(false);
+      setShowCriticalPath(false);
+    }
     setSearchText("");
-    setErrorsOnly(false);
     setSelectedServiceIds([]);
-    setShowCriticalPath(false);
     setCollapsedIds(EMPTY_ID_SET);
     setSelectedSpanId(null);
     setViewport(FULL_VIEWPORT);
@@ -483,6 +548,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     setPerfFixRunId(null);
     setPerfFixError(null);
     appliedLinkRef.current = "";
+    hasUserClearedSpanRef.current = false;
     loadedSpanCountRef.current = 0;
 
     void loadTrace("initial");
@@ -799,26 +865,28 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
   }, [waterfallSpans, visibility, selfTimes]);
 
   const linkedSpanIds: Set<string> = useMemo(() => {
-    return new Set(
-      (props.highlightSpanIds || [])
-        .map((spanId: string) => {
-          return spanId.trim();
-        })
-        .filter((spanId: string) => {
-          return spanId.length > 0;
-        }),
-    );
-  }, [props.highlightSpanIds]);
+    const propIds: Array<string> = (props.highlightSpanIds || [])
+      .map((spanId: string) => {
+        return spanId.trim();
+      })
+      .filter((spanId: string) => {
+        return spanId.length > 0;
+      });
+    return new Set(propIds.length > 0 ? propIds : initialUrlState.spanIds);
+  }, [props.highlightSpanIds, initialUrlState.spanIds]);
 
   const selectSpan: (spanId: string | null) => void = useCallback(
     (spanId: string | null): void => {
       if (spanId) {
+        hasUserClearedSpanRef.current = false;
         setCollapsedIds((previous: Set<string>) => {
           return revealSpans(tree, previous, [spanId]);
         });
         setRevealRequest((request: number) => {
           return request + 1;
         });
+      } else {
+        hasUserClearedSpanRef.current = true;
       }
       setSelectedSpanId(spanId);
     },
@@ -862,6 +930,63 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
       setSelectedSpanId(null);
     }
   }, [tree, selectedSpanId, isLoading]);
+
+  /*
+   * Mirror active view state (selected span, view tab, errors-only, critical
+   * path) into the URL so reload and Copy link reproduce the exact view.
+   * While initial deep-linked spanIds are still waiting for spans to arrive,
+   * leave `spanId` untouched so it is not stripped before matching.
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    const isWaitingForLinkedSpan: boolean =
+      linkedSpanIds.size > 0 &&
+      !selectedSpanId &&
+      !hasUserClearedSpanRef.current &&
+      (isLoading || (spans.length === 0 && !error));
+
+    const desiredSpanId: string | null = selectedSpanId
+      ? selectedSpanId
+      : isWaitingForLinkedSpan
+        ? Array.from(linkedSpanIds).join(",")
+        : null;
+    const desiredView: string | null =
+      viewMode === "waterfall" ? null : viewMode;
+    const desiredErrors: string | null = errorsOnly ? "true" : null;
+    const desiredCriticalPath: string | null = showCriticalPath ? "true" : null;
+
+    const currentParams: URLSearchParams = new URLSearchParams(
+      window.location.search,
+    );
+    const matchesCurrent: boolean =
+      (currentParams.get("spanId") || null) === desiredSpanId &&
+      (currentParams.get("view") || null) === desiredView &&
+      (currentParams.get("errors") || null) === desiredErrors &&
+      (currentParams.get("criticalPath") || null) === desiredCriticalPath;
+
+    if (matchesCurrent) {
+      return;
+    }
+
+    Navigation.setQueryString({
+      spanId: desiredSpanId,
+      view: desiredView,
+      errors: desiredErrors,
+      criticalPath: desiredCriticalPath,
+    });
+  }, [
+    selectedSpanId,
+    viewMode,
+    errorsOnly,
+    showCriticalPath,
+    linkedSpanIds,
+    isLoading,
+    spans.length,
+    error,
+  ]);
 
   // "/" focuses the span search from anywhere on the page.
   useEffect(() => {
@@ -929,12 +1054,31 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     }
     try {
       const url: globalThis.URL = new globalThis.URL(window.location.href);
-      url.searchParams.delete("spanId");
+      if (selectedSpanId) {
+        url.searchParams.set("spanId", selectedSpanId);
+      } else {
+        url.searchParams.delete("spanId");
+      }
+      if (viewMode !== "waterfall") {
+        url.searchParams.set("view", viewMode);
+      } else {
+        url.searchParams.delete("view");
+      }
+      if (errorsOnly) {
+        url.searchParams.set("errors", "true");
+      } else {
+        url.searchParams.delete("errors");
+      }
+      if (showCriticalPath) {
+        url.searchParams.set("criticalPath", "true");
+      } else {
+        url.searchParams.delete("criticalPath");
+      }
       return url.toString();
     } catch {
       return window.location.href;
     }
-  }, [traceId]);
+  }, [traceId, selectedSpanId, viewMode, errorsOnly, showCriticalPath]);
 
   const traceWindow: { startTime: Date; endTime: Date } | null = useMemo(() => {
     if (tree.spanCount === 0) {
@@ -1719,7 +1863,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
                   className={`fixed inset-0 ${PAGE_DOCK_END_CLASS_NAME} z-40 bg-gray-900/30 xl:hidden`}
                   aria-hidden="true"
                   onClick={() => {
-                    setSelectedSpanId(null);
+                    selectSpan(null);
                   }}
                 />
                 <div
@@ -1759,7 +1903,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
                       criticalPathSpanIds?.has(selectedNode.span.spanId),
                     )}
                     onClose={() => {
-                      setSelectedSpanId(null);
+                      selectSpan(null);
                     }}
                     onSelectSpan={(spanId: string) => {
                       selectSpan(spanId);
