@@ -71304,5 +71304,6 @@
   "Please enter at least one email address.": "請至少輸入一個電子郵件地址。",
   "Please enter a valid email address: {{email}}.": "請輸入有效的電子郵件地址：{{email}}。",
   "Hide comments": "隱藏評論",
-  "Show comments": "顯示評論"
+  "Show comments": "顯示評論",
+  "Bold (text formatting)": "粗體"
 }

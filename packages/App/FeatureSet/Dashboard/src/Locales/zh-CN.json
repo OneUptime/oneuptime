@@ -71304,5 +71304,6 @@
   "Please enter at least one email address.": "请至少输入一个电子邮箱地址。",
   "Please enter a valid email address: {{email}}.": "请输入有效的电子邮箱地址：{{email}}。",
   "Hide comments": "隐藏评论",
-  "Show comments": "显示评论"
+  "Show comments": "显示评论",
+  "Bold (text formatting)": "粗体"
 }

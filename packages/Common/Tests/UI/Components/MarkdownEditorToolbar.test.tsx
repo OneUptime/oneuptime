@@ -691,7 +691,8 @@ describe("the Markdown editor's toolbar in the page's language", () => {
         de: {
           translation: {
             "More formatting": "Weitere Formatierungen",
-            Bold: "Fett",
+            // Bold text's own key, not the status page's Bold theme.
+            "Bold (text formatting)": "Fett",
             Table: "Tabelle",
             "Code Block": "Codeblock",
             "Switch to markdown source": "Zur Markdown-Quelle wechseln",

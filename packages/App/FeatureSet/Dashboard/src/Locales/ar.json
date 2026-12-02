@@ -71304,5 +71304,6 @@
   "Please enter at least one email address.": "يرجى إدخال عنوان بريد إلكتروني واحد على الأقل.",
   "Please enter a valid email address: {{email}}.": "يرجى إدخال عنوان بريد إلكتروني صالح: {{email}}.",
   "Hide comments": "إخفاء التعليقات",
-  "Show comments": "إظهار التعليقات"
+  "Show comments": "إظهار التعليقات",
+  "Bold (text formatting)": "غامق"
 }

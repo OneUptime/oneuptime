@@ -65,7 +65,8 @@ export const getSelectionActions: () => Array<SelectionMenuAction> =
     return [
       {
         id: "bold",
-        label: "Bold",
+        // Bold text, not the status page's Bold theme (MeaningKeys).
+        label: "Bold (text formatting)",
         icon: IconProp.Bold,
         shortcut: KeyboardKeyUtil.getDisplayLabel([KeyboardKey.Mod, "B"]),
         isActive: isMarkActive("bold"),

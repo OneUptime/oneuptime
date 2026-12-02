@@ -71304,5 +71304,6 @@
   "Please enter at least one email address.": "이메일 주소를 하나 이상 입력하세요.",
   "Please enter a valid email address: {{email}}.": "유효한 이메일 주소를 입력하세요: {{email}}.",
   "Hide comments": "댓글 숨기기",
-  "Show comments": "댓글 보기"
+  "Show comments": "댓글 보기",
+  "Bold (text formatting)": "굵게"
 }

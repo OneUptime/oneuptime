@@ -71304,5 +71304,6 @@
   "Please enter at least one email address.": "Введите хотя бы один адрес электронной почты.",
   "Please enter a valid email address: {{email}}.": "Введите корректный адрес электронной почты: {{email}}.",
   "Hide comments": "Скрыть комментарии",
-  "Show comments": "Показать комментарии"
+  "Show comments": "Показать комментарии",
+  "Bold (text formatting)": "Полужирный"
 }

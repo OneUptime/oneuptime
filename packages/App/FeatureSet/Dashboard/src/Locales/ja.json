@@ -71304,5 +71304,6 @@
   "Please enter at least one email address.": "メールアドレスを1つ以上入力してください。",
   "Please enter a valid email address: {{email}}.": "有効なメールアドレスを入力してください: {{email}}。",
   "Hide comments": "コメントを非表示",
-  "Show comments": "コメントを表示"
+  "Show comments": "コメントを表示",
+  "Bold (text formatting)": "太字"
 }
