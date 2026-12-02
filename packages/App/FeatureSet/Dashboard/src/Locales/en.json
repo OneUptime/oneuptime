@@ -63165,7 +63165,10 @@
       "systemTheme": "Switch to system theme",
       "signOut": "Sign Out",
       "myOnCallPolicies": "My On-Call Policies",
-      "projectInvitations": "Project Invitations"
+      "projectInvitations": "Project Invitations",
+      "themeLight": "Theme: Light",
+      "themeDark": "Theme: Dark",
+      "themeSystem": "Theme: System"
     },
     "categories": {
       "account": "Account",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "View unresolved exceptions",
     "aiInsightsNewOne": "{{count}} New AI Insight",
     "aiInsightsNewOther": "{{count}} New AI Insights",
-    "aiInsightsTooltip": "View new AI insights"
+    "aiInsightsTooltip": "View new AI insights",
+    "quickCreate": "Quick Create"
   },
   "health insurance numbers": "health insurance numbers",
   "healthy": "healthy",
@@ -70882,5 +70886,12 @@
   "Test progress": "Test progress",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Waiting for the probe to run the check and report back. Results appear here automatically.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.",
+  "Switch language: {{language}}": "Switch language: {{language}}",
+  "Invite Team Member": "Invite Team Member",
+  "to open in new tab": "to open in new tab",
+  "Search projects…": "Search projects…",
+  "You're all caught up": "You're all caught up",
+  "No active incidents, alerts, or pending items.": "No active incidents, alerts, or pending items.",
+  "Notification settings": "Notification settings"
 }

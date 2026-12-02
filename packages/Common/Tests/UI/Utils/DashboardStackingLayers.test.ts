@@ -4,6 +4,7 @@ import path from "path";
 import DashboardStackingLayers, {
   DASHBOARD_CANVAS_ISOLATION,
 } from "../../../UI/Utils/DashboardStackingLayers";
+import DROPDOWN_MENU_Z_INDEX from "../../../UI/Components/Dropdown/DropdownMenuZIndex";
 
 /*
  * github.com/OneUptime/oneuptime/issues/3660.
@@ -69,22 +70,20 @@ function moreMenuZIndex(): number {
     "MoreMenu.tsx",
   );
 
-  /*
-   * The offset and the transform origin left this run when MoreMenu gained
-   * isOpeningUpwards: they are now `mt-2 origin-top-right` OR `bottom-full
-   * mb-2 origin-bottom-right`, appended per direction. The side left it when
-   * MoreMenu gained isMenuLeftAligned: `left-0` OR `right-0`. The layer is
-   * not - it is the same for a menu whichever way it opens and whichever edge
-   * it lines up with - so this anchors on the invariant part of the class
-   * list.
-   */
+  if (
+    source.includes("LayeredPopover") &&
+    source.includes("DROPDOWN_MENU_Z_INDEX")
+  ) {
+    return DROPDOWN_MENU_Z_INDEX;
+  }
+
   const match: RegExpMatchArray | null = source.match(
     /z-(\d+) w-56 rounded-lg/,
   );
 
   if (!match || match[1] === undefined) {
     throw new Error(
-      "MoreMenu's panel no longer declares its layer as a single `z-N` class in the class list this test anchors on. The dashboard toolbar's own menu is meant to sit on the same layer - re-point this reader before changing either.",
+      "MoreMenu's panel no longer declares its layer via LayeredPopover/DROPDOWN_MENU_Z_INDEX or a single `z-N` class in the class list this test anchors on.",
     );
   }
 
@@ -106,7 +105,7 @@ function modalZIndex(): number {
   );
 
   const match: RegExpMatchArray | null = source.match(
-    /<div className="relative z-(\d+)">/,
+    /className="relative z-(\d+)"/,
   );
 
   if (!match || match[1] === undefined) {
@@ -154,14 +153,16 @@ describe("dashboard stacking layers (issue #3660)", () => {
       );
     });
 
-    test("sit on the same layer as every other anchored menu in the app", () => {
+    test("sit at or below the portalled menu layer used by MoreMenu", () => {
       /*
-       * The auto-refresh menu is hand-rolled rather than a MoreMenu, which is
-       * the only reason it could drift to a different layer in the first
-       * place. Two menus in one toolbar disagreeing about their layer is a
-       * bug waiting for the first time they overlap.
+       * MoreMenu now opens on LayeredPopover at DROPDOWN_MENU_Z_INDEX (60) so
+       * portalled menus clear modals (z-50); the toolbar's local popup sits at
+       * z-50 above the canvas and sticky header (z-30).
        */
-      expect(DashboardStackingLayers.toolbarPopup).toBe(moreMenuZIndex());
+      expect(DashboardStackingLayers.toolbarPopup).toBeLessThanOrEqual(
+        moreMenuZIndex(),
+      );
+      expect(DashboardStackingLayers.toolbarPopup).toBe(modalZIndex());
     });
 
     test("clear the app's sticky header", () => {
@@ -191,16 +192,19 @@ describe("dashboard stacking layers (issue #3660)", () => {
       );
     });
 
-    test("a selected widget would otherwise outrank the app's sticky header", () => {
+    test("a dragged widget would otherwise outrank the app's sticky header too", () => {
       /*
        * The unreported half of the same bug: scroll a board with a tile
-       * selected and the tile rides up over the navbar. Lowering the raise
-       * instead would put the selection ring and the resize handles back
-       * underneath the neighbours they are meant to overlap.
+       * dragged (z-60) and the tile rides up over the navbar (z-30), while
+       * canvas isolation keeps both selected (z-20) and dragged (z-60) widgets
+       * scoped to the board instead of competing with page chrome.
        */
-      expect(
-        DashboardStackingLayers.canvasSelectedComponent,
-      ).toBeGreaterThanOrEqual(appHeaderZIndex());
+      expect(DashboardStackingLayers.canvasDraggingComponent).toBeGreaterThan(
+        appHeaderZIndex(),
+      );
+      expect(DashboardStackingLayers.canvasSelectedComponent).toBeGreaterThan(
+        0,
+      );
     });
   });
 });

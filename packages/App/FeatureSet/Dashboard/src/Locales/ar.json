@@ -63165,7 +63165,10 @@
       "systemTheme": "التبديل إلى سمة النظام",
       "signOut": "تسجيل الخروج",
       "myOnCallPolicies": "سياسات المناوبة الخاصة بي",
-      "projectInvitations": "دعوات المشروع"
+      "projectInvitations": "دعوات المشروع",
+      "themeLight": "المظهر: فاتح",
+      "themeDark": "المظهر: داكن",
+      "themeSystem": "المظهر: النظام"
     },
     "categories": {
       "account": "الحساب",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "عرض الاستثناءات غير المحلولة",
     "aiInsightsNewOne": "{{count}} رؤية جديدة من الذكاء الاصطناعي",
     "aiInsightsNewOther": "{{count}} رؤى جديدة من الذكاء الاصطناعي",
-    "aiInsightsTooltip": "عرض رؤى الذكاء الاصطناعي الجديدة"
+    "aiInsightsTooltip": "عرض رؤى الذكاء الاصطناعي الجديدة",
+    "quickCreate": "إنشاء سريع"
   },
   "health insurance numbers": "أرقام التأمين الصحي",
   "healthy": "سليم",
@@ -70882,5 +70886,12 @@
   "Test progress": "تقدّم الاختبار",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "بانتظار قيام المسبار بتشغيل الفحص وإرسال النتيجة. تظهر النتائج هنا تلقائيًا.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. فعّل لتصفية قائمة المراقبات أدناه إلى هذه المراقبات.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. قائمة المراقبات أدناه مُصفّاة - فعّل لإزالة عامل التصفية هذا."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. قائمة المراقبات أدناه مُصفّاة - فعّل لإزالة عامل التصفية هذا.",
+  "Switch language: {{language}}": "تغيير اللغة: {{language}}",
+  "Invite Team Member": "دعوة عضو في الفريق",
+  "to open in new tab": "للفتح في علامة تبويب جديدة",
+  "Search projects…": "البحث في المشاريع…",
+  "You're all caught up": "لقد اطلعت على كل شيء",
+  "No active incidents, alerts, or pending items.": "لا توجد حوادث أو تنبيهات نشطة أو عناصر معلّقة.",
+  "Notification settings": "إعدادات الإشعارات"
 }

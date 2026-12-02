@@ -63165,7 +63165,10 @@
       "systemTheme": "Passer au thème du système",
       "signOut": "Se déconnecter",
       "myOnCallPolicies": "Mes politiques d'astreinte",
-      "projectInvitations": "Invitations au projet"
+      "projectInvitations": "Invitations au projet",
+      "themeLight": "Thème : Clair",
+      "themeDark": "Thème : Sombre",
+      "themeSystem": "Thème : Système"
     },
     "categories": {
       "account": "Compte",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Afficher les exceptions non résolues",
     "aiInsightsNewOne": "{{count}} Nouvelle analyse IA",
     "aiInsightsNewOther": "{{count}} Nouvelles analyses IA",
-    "aiInsightsTooltip": "Afficher les nouvelles analyses IA"
+    "aiInsightsTooltip": "Afficher les nouvelles analyses IA",
+    "quickCreate": "Création rapide"
   },
   "health insurance numbers": "numéros d'assurance maladie",
   "healthy": "sain",
@@ -70882,5 +70886,12 @@
   "Test progress": "Progression du test",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "En attente que la sonde exécute la vérification et renvoie le résultat. Les résultats apparaissent ici automatiquement.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}} : {{count}}. Activez pour filtrer la liste des moniteurs ci-dessous sur ces moniteurs.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}} : {{count}}. La liste des moniteurs ci-dessous est filtrée — activez pour retirer ce filtre."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}} : {{count}}. La liste des moniteurs ci-dessous est filtrée — activez pour retirer ce filtre.",
+  "Switch language: {{language}}": "Changer de langue : {{language}}",
+  "Invite Team Member": "Inviter un membre de l’équipe",
+  "to open in new tab": "pour ouvrir dans un nouvel onglet",
+  "Search projects…": "Rechercher des projets…",
+  "You're all caught up": "Vous êtes à jour",
+  "No active incidents, alerts, or pending items.": "Aucun incident actif, aucune alerte ni aucun élément en attente.",
+  "Notification settings": "Paramètres de notification"
 }

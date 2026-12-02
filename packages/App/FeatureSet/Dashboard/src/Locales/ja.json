@@ -63165,7 +63165,10 @@
       "systemTheme": "システムテーマに切り替え",
       "signOut": "サインアウト",
       "myOnCallPolicies": "自分のオンコールポリシー",
-      "projectInvitations": "プロジェクトへの招待"
+      "projectInvitations": "プロジェクトへの招待",
+      "themeLight": "テーマ：ライト",
+      "themeDark": "テーマ：ダーク",
+      "themeSystem": "テーマ：システム"
     },
     "categories": {
       "account": "アカウント",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "未解決の例外を表示",
     "aiInsightsNewOne": "{{count}} 件の新しい AI インサイト",
     "aiInsightsNewOther": "{{count}} 件の新しい AI インサイト",
-    "aiInsightsTooltip": "新しい AI インサイトを表示"
+    "aiInsightsTooltip": "新しい AI インサイトを表示",
+    "quickCreate": "クイック作成"
   },
   "health insurance numbers": "健康保険番号",
   "healthy": "正常",
@@ -70882,5 +70886,12 @@
   "Test progress": "テストの進行状況",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "プローブがチェックを実行して結果を返すのを待っています。結果はここに自動的に表示されます。",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}。下のモニター一覧をこれらのモニターに絞り込むには有効にしてください。",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}。下のモニター一覧を絞り込んでいます - このフィルターを解除するには有効にしてください。"
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}。下のモニター一覧を絞り込んでいます - このフィルターを解除するには有効にしてください。",
+  "Switch language: {{language}}": "言語を切り替える：{{language}}",
+  "Invite Team Member": "チームメンバーを招待",
+  "to open in new tab": "で新しいタブで開く",
+  "Search projects…": "プロジェクトを検索…",
+  "You're all caught up": "すべて確認済みです",
+  "No active incidents, alerts, or pending items.": "アクティブなインシデント、アラート、保留中の項目はありません。",
+  "Notification settings": "通知設定"
 }

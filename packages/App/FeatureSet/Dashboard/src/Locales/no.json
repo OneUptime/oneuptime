@@ -63165,7 +63165,10 @@
       "systemTheme": "Bytt til systemets tema",
       "signOut": "Logg ut",
       "myOnCallPolicies": "Mine vaktpolicyer",
-      "projectInvitations": "Prosjektinvitasjoner"
+      "projectInvitations": "Prosjektinvitasjoner",
+      "themeLight": "Tema: Lyst",
+      "themeDark": "Tema: Mørkt",
+      "themeSystem": "Tema: System"
     },
     "categories": {
       "account": "Konto",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Vis uløste unntak",
     "aiInsightsNewOne": "{{count}} Ny KI-innsikt",
     "aiInsightsNewOther": "{{count}} Ny KI-innsikt",
-    "aiInsightsTooltip": "Vis ny KI-innsikt"
+    "aiInsightsTooltip": "Vis ny KI-innsikt",
+    "quickCreate": "Hurtigopprettelse"
   },
   "health insurance numbers": "helseforsikringsnumre",
   "healthy": "sunn",
@@ -70882,5 +70886,12 @@
   "Test progress": "Testfremdrift",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Venter på at sonden skal kjøre kontrollen og rapportere tilbake. Resultatene vises her automatisk.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktiver for å filtrere monitorlisten nedenfor til disse monitorene.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlisten nedenfor filtreres — aktiver for å fjerne dette filteret."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlisten nedenfor filtreres — aktiver for å fjerne dette filteret.",
+  "Switch language: {{language}}": "Bytt språk: {{language}}",
+  "Invite Team Member": "Inviter teammedlem",
+  "to open in new tab": "for å åpne i ny fane",
+  "Search projects…": "Søk i prosjekter…",
+  "You're all caught up": "Du er helt ajour",
+  "No active incidents, alerts, or pending items.": "Ingen aktive hendelser, varsler eller ventende elementer.",
+  "Notification settings": "Varslingsinnstillinger"
 }

@@ -1,4 +1,4 @@
-import React, { ReactElement, useRef, useState } from "react";
+import React, { ReactElement, useCallback, useRef, useState } from "react";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
 import LayeredPopover from "../../Tooltip/LayeredPopover";
@@ -29,6 +29,8 @@ export interface ComponentProps {
    * bell could not check - who is on call - with Try again (#9120).
    */
   notice?: ReactElement | undefined;
+  /** Optional sticky footer link to the user's notification settings page. */
+  onNotificationSettingsClick?: (() => void) | undefined;
 }
 
 const NotificationBell: (props: ComponentProps) => ReactElement = (
@@ -36,8 +38,29 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [isComponentVisible, setIsComponentVisible] = useState<boolean>(false);
+  const [pendingFocus, setPendingFocus] = useState<"first" | "last" | null>(
+    null,
+  );
   const bellButtonRef: React.RefObject<HTMLButtonElement> =
     useRef<HTMLButtonElement>(null);
+
+  const handleInitialFocusHandled: () => void = useCallback((): void => {
+    setPendingFocus(null);
+  }, []);
+
+  const handleBellKeyDown: (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) => void = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+      return;
+    }
+
+    event.preventDefault();
+    setPendingFocus(event.key === "ArrowUp" ? "last" : "first");
+    if (!isComponentVisible) {
+      setIsComponentVisible(true);
+    }
+  };
 
   /*
    * The badge counts the most urgent kind of item there is, in its colour:
@@ -53,14 +76,16 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
     : BADGE_COLOR_CLASS_NAMES[HeaderAlertType.INFO];
 
   return (
-    <div className="relative ml-4 flex-shrink-0">
+    <div className="relative flex-shrink-0">
       <button
         ref={bellButtonRef}
         type="button"
-        className="flex items-center justify-center h-9 w-9 rounded-lg bg-gray-50 border border-gray-200 hover:bg-gray-100 hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 transition-all duration-150"
+        className="flex items-center justify-center h-9 w-9 rounded-lg bg-gray-50 border border-gray-200 hover:bg-gray-100 hover:border-gray-300 active:bg-gray-200/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 transition-all duration-150"
         onClick={() => {
+          setPendingFocus(null);
           setIsComponentVisible(!isComponentVisible);
         }}
+        onKeyDown={handleBellKeyDown}
         aria-expanded={isComponentVisible}
         aria-haspopup="true"
       >
@@ -72,7 +97,7 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
 
       {badgeCount > 0 && (
         <span
-          className={`absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full ${badgeColor} text-xs font-semibold text-white ring-2 ring-white`}
+          className={`absolute -top-1 -end-1 flex h-5 w-5 items-center justify-center rounded-full ${badgeColor} text-xs font-semibold text-white ring-2 ring-white`}
         >
           {badgeCount > 99 ? "99+" : badgeCount}
         </span>
@@ -84,16 +109,29 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
           align="end"
           gap={8}
           onClose={() => {
+            setPendingFocus(null);
             setIsComponentVisible(false);
           }}
         >
           <NotificationBellDropdown
             items={props.items}
             notice={props.notice}
+            initialFocus={pendingFocus}
+            onInitialFocusHandled={handleInitialFocusHandled}
             onItemClick={(item: NotificationItem) => {
+              setPendingFocus(null);
               setIsComponentVisible(false);
               props.onItemClick(item);
             }}
+            onNotificationSettingsClick={
+              props.onNotificationSettingsClick
+                ? () => {
+                    setPendingFocus(null);
+                    setIsComponentVisible(false);
+                    props.onNotificationSettingsClick?.();
+                  }
+                : undefined
+            }
           />
         </LayeredPopover>
       )}

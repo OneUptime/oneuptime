@@ -83,7 +83,7 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
 
   const focusClassName: string = props.isNeutral
     ? " focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500"
-    : "";
+    : " focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
   let classNames: string =
     "text-gray-600 hover:bg-gray-50 hover:text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors duration-150 ease-out" +
@@ -108,22 +108,25 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
     }
   } else {
     if (isActive) {
-      classNames = props.isNeutral
-        ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors duration-150 ease-out" +
-          focusClassName
-        : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors duration-150 ease-out";
+      classNames =
+        (props.isNeutral
+          ? "bg-gray-100 text-gray-900 rounded-md py-2 px-3 inline-flex items-center text-sm font-semibold transition-colors duration-150 ease-out"
+          : "bg-indigo-50 text-indigo-700 rounded-md py-2 px-3 inline-flex items-center text-sm font-medium transition-colors duration-150 ease-out") +
+        focusClassName;
     }
 
     if (props.isRenderedOnMobile) {
-      classNames = props.isNeutral
-        ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out" +
-          focusClassName
-        : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out";
+      classNames =
+        (props.isNeutral
+          ? "text-gray-700 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out"
+          : "text-gray-900 hover:bg-gray-50 hover:text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out") +
+        focusClassName;
       if (isActive) {
-        classNames = props.isNeutral
-          ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors duration-150 ease-out" +
-            focusClassName
-          : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out";
+        classNames =
+          (props.isNeutral
+            ? "bg-gray-100 text-gray-900 inline-flex items-center rounded-md py-2 px-3 text-base font-semibold transition-colors duration-150 ease-out"
+            : "bg-indigo-50 text-indigo-700 inline-flex items-center rounded-md py-2 px-3 text-base font-medium transition-colors duration-150 ease-out") +
+          focusClassName;
       }
     }
   }

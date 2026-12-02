@@ -63165,7 +63165,10 @@
       "systemTheme": "Cambiar al tema del sistema",
       "signOut": "Cerrar sesión",
       "myOnCallPolicies": "Mis políticas de guardia",
-      "projectInvitations": "Invitaciones a proyectos"
+      "projectInvitations": "Invitaciones a proyectos",
+      "themeLight": "Tema: Claro",
+      "themeDark": "Tema: Oscuro",
+      "themeSystem": "Tema: Sistema"
     },
     "categories": {
       "account": "Cuenta",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Ver excepciones sin resolver",
     "aiInsightsNewOne": "{{count}} nuevo hallazgo de IA",
     "aiInsightsNewOther": "{{count}} nuevos hallazgos de IA",
-    "aiInsightsTooltip": "Ver nuevos hallazgos de IA"
+    "aiInsightsTooltip": "Ver nuevos hallazgos de IA",
+    "quickCreate": "Creación rápida"
   },
   "health insurance numbers": "números de seguro médico",
   "healthy": "en buen estado",
@@ -70882,5 +70886,12 @@
   "Test progress": "Progreso de la prueba",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Esperando a que la sonda ejecute la comprobación y envíe el resultado. Los resultados aparecen aquí automáticamente.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Actívalo para filtrar la lista de monitores de abajo a estos monitores.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtrando la lista de monitores de abajo: actívalo para quitar este filtro."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtrando la lista de monitores de abajo: actívalo para quitar este filtro.",
+  "Switch language: {{language}}": "Cambiar idioma: {{language}}",
+  "Invite Team Member": "Invitar a un miembro del equipo",
+  "to open in new tab": "para abrir en una pestaña nueva",
+  "Search projects…": "Buscar proyectos…",
+  "You're all caught up": "Estás al día",
+  "No active incidents, alerts, or pending items.": "No hay incidentes activos, alertas ni elementos pendientes.",
+  "Notification settings": "Ajustes de notificaciones"
 }

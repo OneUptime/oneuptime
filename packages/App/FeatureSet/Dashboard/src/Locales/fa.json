@@ -63165,7 +63165,10 @@
       "systemTheme": "تغییر به پوسته سیستم",
       "signOut": "خروج از حساب",
       "myOnCallPolicies": "سیاست‌های آنکال من",
-      "projectInvitations": "دعوت‌های پروژه"
+      "projectInvitations": "دعوت‌های پروژه",
+      "themeLight": "پوسته: روشن",
+      "themeDark": "پوسته: تیره",
+      "themeSystem": "پوسته: سیستم"
     },
     "categories": {
       "account": "حساب",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "مشاهده استثناهای حل‌نشده",
     "aiInsightsNewOne": "{{count}} بینش جدید هوش مصنوعی",
     "aiInsightsNewOther": "{{count}} بینش جدید هوش مصنوعی",
-    "aiInsightsTooltip": "مشاهده بینش‌های جدید هوش مصنوعی"
+    "aiInsightsTooltip": "مشاهده بینش‌های جدید هوش مصنوعی",
+    "quickCreate": "ایجاد سریع"
   },
   "health insurance numbers": "شماره‌های بیمه درمانی",
   "healthy": "سالم",
@@ -70882,5 +70886,12 @@
   "Test progress": "پیشرفت آزمایش",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "در انتظار اجرای بررسی توسط پراب و ارسال نتیجه. نتایج به‌صورت خودکار اینجا نمایش داده می‌شوند.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. برای فیلتر کردن فهرست مانیتورهای زیر به این مانیتورها فعال کنید.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. فهرست مانیتورهای زیر فیلتر شده است — برای حذف این فیلتر فعال کنید."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. فهرست مانیتورهای زیر فیلتر شده است — برای حذف این فیلتر فعال کنید.",
+  "Switch language: {{language}}": "تغییر زبان: {{language}}",
+  "Invite Team Member": "دعوت از عضو تیم",
+  "to open in new tab": "برای باز کردن در تب جدید",
+  "Search projects…": "جستجوی پروژه‌ها…",
+  "You're all caught up": "همه موارد بررسی شده است",
+  "No active incidents, alerts, or pending items.": "هیچ حادثه یا هشدار فعال یا مورد در انتظاری وجود ندارد.",
+  "Notification settings": "تنظیمات اعلان"
 }

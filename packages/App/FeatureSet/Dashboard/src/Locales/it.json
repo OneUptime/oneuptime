@@ -63165,7 +63165,10 @@
       "systemTheme": "Passa al tema di sistema",
       "signOut": "Esci",
       "myOnCallPolicies": "I miei criteri di reperibilità",
-      "projectInvitations": "Inviti al progetto"
+      "projectInvitations": "Inviti al progetto",
+      "themeLight": "Tema: Chiaro",
+      "themeDark": "Tema: Scuro",
+      "themeSystem": "Tema: Sistema"
     },
     "categories": {
       "account": "Account",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Visualizza le eccezioni non risolte",
     "aiInsightsNewOne": "{{count}} Nuovo insight IA",
     "aiInsightsNewOther": "{{count}} Nuovi insight IA",
-    "aiInsightsTooltip": "Visualizza i nuovi insight IA"
+    "aiInsightsTooltip": "Visualizza i nuovi insight IA",
+    "quickCreate": "Creazione rapida"
   },
   "health insurance numbers": "numeri di assicurazione sanitaria",
   "healthy": "integro",
@@ -70882,5 +70886,12 @@
   "Test progress": "Avanzamento del test",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "In attesa che la sonda esegua il controllo e invii il risultato. I risultati compaiono qui automaticamente.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Attiva per filtrare l’elenco dei monitor qui sotto su questi monitor.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. L’elenco dei monitor qui sotto è filtrato: attiva per rimuovere questo filtro."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. L’elenco dei monitor qui sotto è filtrato: attiva per rimuovere questo filtro.",
+  "Switch language: {{language}}": "Cambia lingua: {{language}}",
+  "Invite Team Member": "Invita membro del team",
+  "to open in new tab": "per aprire in una nuova scheda",
+  "Search projects…": "Cerca progetti…",
+  "You're all caught up": "Sei in pari",
+  "No active incidents, alerts, or pending items.": "Nessun incidente attivo, avviso o elemento in sospeso.",
+  "Notification settings": "Impostazioni notifiche"
 }
