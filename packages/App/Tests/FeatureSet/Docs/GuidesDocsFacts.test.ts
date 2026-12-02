@@ -592,7 +592,7 @@ describe("Publish a Status Page, against the product", () => {
 
   it("says the Free plan has one status page", () => {
     expect(repoFile("packages/Common/Server/EnvironmentConfig.ts")).toMatch(
-      /ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN"\]\.toString\(\)\)\n\s+: 1;/,
+      /parseIntEnvVar\(\s*"ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN",\s*1,/,
     );
     expect(STATUS_PAGE).toContain(
       "The Free plan has one status page per project",
@@ -913,7 +913,7 @@ describe("Know When Your Website or API Is Down, against the product", () => {
 
   it("says the Free plan has 10 active monitors", () => {
     expect(repoFile("packages/Common/Server/EnvironmentConfig.ts")).toMatch(
-      /ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN"\]\.toString\(\),\n\s+\)\n\s+: 10;/,
+      /parseIntEnvVar\(\s*"ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",\s*10,/,
     );
     expect(WEBSITE_DOWN).toContain("The Free plan has 10 active monitors.");
   });
