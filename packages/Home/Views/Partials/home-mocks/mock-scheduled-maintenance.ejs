@@ -1,0 +1,196 @@
+<%#
+  OneUptime's Scheduled Maintenance view for SM-42 (PostgreSQL 16.4 minor
+  upgrade on orders-db-primary): the EventStatusPanel with state track and
+  facts strip, the 3-column maintenance window stat bar, chronological feed,
+  affected resources and subscriber notification summary.
+-%>
+<%
+  const stateSteps = [
+    { label: 'Scheduled', state: 'active' },
+    { label: 'Ongoing', state: 'upcoming' },
+    { label: 'Ended', state: 'upcoming' },
+    { label: 'Completed', state: 'upcoming' },
+  ];
+
+  const windowStats = [
+    { label: 'Starts', value: 'Thu, 02:00 UTC', note: 'in 2 hours' },
+    { label: 'Ends', value: 'Thu, 02:45 UTC', note: 'in 3 hours' },
+    { label: 'Duration', value: '45 minutes', note: 'Planned window' },
+  ];
+
+  const feedEntries = [
+    {
+      time: '00:00',
+      who: 'Maya Chen',
+      initials: 'MC',
+      avatar: 'bg-indigo-600',
+      text: 'Published notice to <span class="font-semibold text-gray-900">Acme Commerce Status</span> · <span class="font-medium text-emerald-700">1,420 subscribers notified</span>',
+    },
+    {
+      time: '23:55',
+      who: 'Maintenance Scheduler',
+      initials: null,
+      avatar: 'bg-indigo-50',
+      text: 'Automated reminder scheduled <span class="font-semibold text-gray-900">1 hour before start</span>',
+    },
+    {
+      time: '23:50',
+      who: 'Maya Chen',
+      initials: 'MC',
+      avatar: 'bg-indigo-600',
+      text: 'Attached runbook <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] text-gray-800">Database failover runbook</span>',
+    },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Scheduled Maintenance detail view for SM-42, PostgreSQL 16.4 minor upgrade on orders-db-primary: currently Scheduled on the 4-step track (Scheduled, Ongoing, Ended, Completed), starting in 2 hours 14 minutes, owned by Database Team on Acme Commerce Status, created by Maya Chen. Maintenance window runs Thursday 02:00 to 02:45 UTC (45 minutes). Feed shows notice published to 1,420 subscribers, an automated 1-hour reminder scheduled, and Database failover runbook attached. Affected Resources lists Checkout API monitor and orders-db-primary database with monitor status changing to Maintenance.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">
+        Project
+        <svg class="h-3 w-3 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        Scheduled Maintenance
+        <svg class="h-3 w-3 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="truncate text-gray-700">SM-42 PostgreSQL 16.4 minor upgrade</span>
+      </div>
+
+      <!-- EventStatusPanel -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="p-4">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <span class="rounded-md bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-gray-700">SM-42</span>
+              <span class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10.5px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                <span class="h-1.5 w-1.5 rounded-full bg-indigo-600"></span>
+                Scheduled
+              </span>
+            </div>
+            <div class="flex flex-none items-center gap-2">
+              <span class="inline-flex items-center rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm">Mark as Ongoing</span>
+              <span class="inline-flex items-center rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700">Mark as Ended</span>
+            </div>
+          </div>
+
+          <p class="mt-2 text-[16px] font-semibold text-gray-950">PostgreSQL 16.4 minor upgrade on orders-db-primary</p>
+
+          <!-- EventStateTrack -->
+          <div class="mt-3.5 flex items-center gap-2">
+            <% stateSteps.forEach(function (step, index) { -%>
+            <span class="inline-flex flex-none items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] <%= step.state === 'active' ? 'bg-indigo-50 font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200' : 'text-gray-400' %>">
+              <span class="h-2 w-2 rounded-full <%= step.state === 'active' ? 'bg-indigo-600' : 'bg-gray-300' %>"></span>
+              <%= step.label %>
+            </span>
+            <% if (index < stateSteps.length - 1) { -%>
+            <span class="h-px flex-1 bg-gray-200"></span>
+            <% } -%>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Facts Strip -->
+        <div class="grid grid-cols-4 gap-3 border-t border-gray-100 bg-gray-50/70 px-4 py-2.5 text-[11px]">
+          <div class="min-w-0">
+            <p class="text-[10px] text-gray-500">Starts in</p>
+            <p class="mt-0.5 truncate font-semibold text-indigo-700">2 hours 14 minutes</p>
+          </div>
+          <div class="min-w-0">
+            <p class="text-[10px] text-gray-500">Owners</p>
+            <p class="mt-0.5 truncate font-semibold text-gray-900">Database Team</p>
+          </div>
+          <div class="min-w-0">
+            <p class="text-[10px] text-gray-500">Status pages</p>
+            <p class="mt-0.5 truncate font-semibold text-gray-900">Acme Commerce Status</p>
+          </div>
+          <div class="min-w-0">
+            <p class="text-[10px] text-gray-500">Created by</p>
+            <p class="mt-0.5 flex items-center gap-1.5 font-semibold text-gray-900">
+              <span class="flex h-4 w-4 flex-none items-center justify-center rounded-full bg-indigo-600 text-[7.5px] font-semibold text-white">MC</span>
+              <span class="truncate">Maya Chen</span>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3-Column Maintenance Window EventStatBar -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="border-b border-gray-100 bg-gray-50/60 px-4 py-1.5">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-gray-500">Maintenance window</p>
+        </div>
+        <div class="grid grid-cols-3 divide-x divide-gray-100">
+          <% windowStats.forEach(function (stat) { -%>
+          <div class="px-4 py-2.5">
+            <p class="text-[10px] font-medium uppercase tracking-wider text-gray-400"><%= stat.label %></p>
+            <p class="mt-1 text-[15px] font-semibold tabular-nums text-gray-950"><%= stat.value %></p>
+            <p class="mt-0.5 text-[10.5px] text-gray-500"><%= stat.note %></p>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Bottom 2-col: Feed + Affected Resources / Notifications -->
+      <div class="mt-3 grid grid-cols-5 gap-3">
+        <!-- Left: Scheduled Maintenance Feed -->
+        <div class="col-span-3 rounded-xl border border-gray-200 bg-white p-4">
+          <p class="text-[13px] font-semibold text-gray-950">Scheduled Maintenance Feed</p>
+          <ol class="mt-3 space-y-3">
+            <% feedEntries.forEach(function (entry) { -%>
+            <li class="flex gap-2.5">
+              <% if (entry.initials) { -%>
+              <span class="flex h-6 w-6 flex-none items-center justify-center rounded-full text-[9px] font-semibold text-white <%= entry.avatar %>"><%= entry.initials %></span>
+              <% } else { -%>
+              <span class="flex h-6 w-6 flex-none items-center justify-center rounded-full ring-1 ring-inset ring-indigo-200 <%= entry.avatar %>">
+                <svg class="h-3.5 w-3.5 text-indigo-600" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              </span>
+              <% } -%>
+              <div class="min-w-0 text-[11.5px] leading-[1.45] text-gray-600">
+                <p><span class="font-semibold text-gray-900"><%= entry.who %></span> <span class="font-mono text-[10px] text-gray-400"><%= entry.time %></span></p>
+                <p class="mt-0.5"><%- entry.text %></p>
+              </div>
+            </li>
+            <% }); -%>
+          </ol>
+        </div>
+
+        <!-- Right: Affected Resources + Subscriber Notifications -->
+        <div class="col-span-2 flex flex-col gap-3">
+          <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+            <p class="text-[13px] font-semibold text-gray-950">Affected Resources</p>
+            <div class="mt-2.5 space-y-2">
+              <div class="flex items-center justify-between rounded-lg bg-gray-50 px-2.5 py-2 ring-1 ring-inset ring-gray-100">
+                <div class="min-w-0">
+                  <p class="truncate text-[11.5px] font-medium text-gray-900">Checkout API</p>
+                  <p class="text-[10px] text-gray-500">Monitor</p>
+                </div>
+                <span class="h-2 w-2 flex-none rounded-full bg-emerald-500"></span>
+              </div>
+              <div class="flex items-center justify-between rounded-lg bg-gray-50 px-2.5 py-2 ring-1 ring-inset ring-gray-100">
+                <div class="min-w-0">
+                  <p class="truncate font-mono text-[11px] font-medium text-gray-900">orders-db-primary</p>
+                  <p class="text-[10px] text-gray-500">Database</p>
+                </div>
+                <span class="h-2 w-2 flex-none rounded-full bg-emerald-500"></span>
+              </div>
+            </div>
+            <div class="mt-2.5 flex items-center justify-between gap-2 border-t border-gray-100 pt-2.5 text-[10.5px]">
+              <span class="truncate text-gray-500">Change Monitor Status to:</span>
+              <span class="flex-none rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">Maintenance</span>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+            <p class="text-[13px] font-semibold text-gray-950">Subscriber Notifications</p>
+            <div class="mt-2 flex items-center gap-2">
+              <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+                Sent to 1,420 subscribers
+              </span>
+            </div>
+            <p class="mt-1.5 text-[10.5px] text-gray-500">Email, Slack &amp; SMS updates enabled on Acme Commerce Status.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

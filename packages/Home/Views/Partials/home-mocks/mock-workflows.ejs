@@ -1,0 +1,200 @@
+<%#
+  OneUptime's visual Workflow Builder for "Escalate SEV-1 Incident to Slack & Jira":
+  toolbar with version history, Saved status, Enabled switch, Add Component and
+  Run Workflow controls, above a dotted node-graph canvas connecting On Incident
+  Created -> If / Else -> Send Slack Message and Create Jira Issue.
+-%>
+<div role="img" aria-label="OneUptime Workflow Builder showing Escalate SEV-1 Incident to Slack and Jira: toolbar indicates Saved, last run Passed in 1.2s, Enabled switch on, Add Component and Run Workflow buttons. The dotted node graph connects an amber On Incident Created trigger (Passed in 18 ms) to a purple If / Else condition checking if Severity is equal to SEV-1 or SEV-2 (Passed in 4 ms), branching on Yes to an emerald Send Slack Message action posting to #incidents (Passed in 310 ms) and an indigo Create Jira Issue action opening a ticket in OPS (Passed in 640 ms).">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">
+        Project
+        <svg class="h-3 w-3 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        Workflows
+        <svg class="h-3 w-3 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="truncate">Escalate SEV-1 Incident to Slack &amp; Jira</span>
+        <svg class="h-3 w-3 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="flex-none text-gray-700">Builder</span>
+      </div>
+
+      <!-- Workflow Builder Top Toolbar -->
+      <div class="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5">
+        <div class="flex min-w-0 items-center gap-2">
+          <!-- Undo / Redo -->
+          <div class="flex items-center rounded-md border border-gray-200 bg-gray-50">
+            <span class="px-2 py-1 text-gray-500">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" /></svg>
+            </span>
+            <span class="border-l border-gray-200 px-2 py-1 text-gray-300">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15 15l6-6m0 0l-6-6m6 6H9a6 6 0 000 12h3" /></svg>
+            </span>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+            <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+            Version history
+          </span>
+          <span class="inline-flex flex-none items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+            Saved
+          </span>
+          <span class="inline-flex flex-none items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600">
+            Last run: <span class="font-semibold text-emerald-700">Passed (1.2s)</span>
+          </span>
+        </div>
+
+        <div class="flex flex-none items-center gap-2">
+          <!-- Enabled toggle -->
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-gray-700">
+            <span class="relative inline-flex h-4 w-7 items-center rounded-full bg-emerald-500 p-0.5">
+              <span class="ml-auto h-3 w-3 rounded-full bg-white shadow-sm"></span>
+            </span>
+            Enabled
+          </span>
+          <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700">
+            <svg class="h-3 w-3 text-gray-500" fill="none" viewBox="0 0 24 24" stroke-width="2.25" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+            Add Component
+          </span>
+          <span class="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+            <svg class="h-3 w-3" fill="currentColor" viewBox="0 0 24 24"><path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347a1.125 1.125 0 01-1.667-.985V5.653z" /></svg>
+            Run Workflow
+          </span>
+        </div>
+      </div>
+
+      <!-- Dotted Visual Node Graph Canvas -->
+      <div class="relative mt-3 overflow-hidden rounded-xl border border-gray-200 bg-slate-50 px-5 pb-12 pt-11" style="background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 16px 16px;">
+        <!-- Top-right Tidy Layout button -->
+        <span class="absolute right-3 top-3 inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600 shadow-sm">
+          <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25a2.25 2.25 0 01-2.25-2.25v-2.25z" /></svg>
+          Tidy Layout
+        </span>
+
+        <!-- 3-Column Graph with crisp fixed-width SVG connector lanes -->
+        <div class="grid h-[340px] grid-cols-[1fr_44px_1fr_56px_1fr] items-center">
+          <!-- Node 1: Trigger (Amber gradient) -->
+          <div class="relative overflow-hidden rounded-xl border border-gray-200 bg-white shadow-md">
+            <div class="flex items-center justify-between gap-2 bg-gradient-to-r from-amber-500 to-amber-600 px-3 py-2 text-white">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <svg class="h-3.5 w-3.5 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+                <span class="truncate text-[11.5px] font-semibold">On Incident Created</span>
+              </div>
+              <span class="flex-none rounded bg-white/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide">Trigger</span>
+            </div>
+            <div class="p-3">
+              <p class="font-mono text-[10px] text-gray-400">on-incident-create-1</p>
+              <p class="mt-1 text-[11px] leading-snug text-gray-600">Fires when any incident is declared in Acme Commerce</p>
+              <div class="mt-2.5 flex items-center justify-between border-t border-gray-100 pt-2">
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                  Passed · 18 ms
+                </span>
+                <span class="inline-flex items-center gap-1 text-[10px] font-medium text-gray-500">
+                  Execute
+                  <span class="h-2.5 w-2.5 rounded-full border-2 border-amber-500 bg-white"></span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Connector 1 -> 2 -->
+          <svg class="h-[340px] w-[44px]" viewBox="0 0 44 340" fill="none">
+            <path d="M0 170 H38" stroke="#94a3b8" stroke-width="2" />
+            <path d="M33 165 L41 170 L33 175 Z" fill="#94a3b8" />
+          </svg>
+
+          <!-- Node 2: Condition (Purple gradient) -->
+          <div class="relative overflow-hidden rounded-xl border border-gray-200 bg-white shadow-md">
+            <div class="flex items-center justify-between gap-2 bg-gradient-to-r from-purple-500 to-violet-600 px-3 py-2 text-white">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <svg class="h-3.5 w-3.5 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" /></svg>
+                <span class="truncate text-[11.5px] font-semibold">If / Else</span>
+              </div>
+              <span class="flex-none rounded bg-white/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide">Condition</span>
+            </div>
+            <div class="p-3">
+              <p class="font-mono text-[10px] text-gray-400">if-else-1</p>
+              <p class="mt-1 text-[11px] leading-snug text-gray-600">If Severity is equal to <span class="font-mono text-[10px] font-semibold text-gray-800">"SEV-1"</span> or <span class="font-mono text-[10px] font-semibold text-gray-800">"SEV-2"</span></p>
+              <div class="mt-2.5 flex items-center justify-between border-t border-gray-100 pt-2">
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                  Passed · 4 ms
+                </span>
+                <div class="flex items-center gap-2 text-[10px] font-medium">
+                  <span class="inline-flex items-center gap-1 text-emerald-700">Yes<span class="h-2 w-2 rounded-full border-2 border-emerald-500 bg-white"></span></span>
+                  <span class="inline-flex items-center gap-1 text-gray-400">No<span class="h-2 w-2 rounded-full border-2 border-gray-300 bg-white"></span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Connector 2 -> 3 & 4 (smoothstep branching from Yes) -->
+          <div class="relative h-[340px] w-[56px]">
+            <svg class="h-[340px] w-[56px]" viewBox="0 0 56 340" fill="none">
+              <!-- Upper smoothstep path to Send Slack Message -->
+              <path d="M0 170 H18 Q26 170 26 162 V88 Q26 80 34 80 H50" stroke="#94a3b8" stroke-width="2" />
+              <path d="M45 75 L53 80 L45 85 Z" fill="#94a3b8" />
+              <!-- Lower smoothstep path to Create Jira Issue -->
+              <path d="M0 170 H18 Q26 170 26 178 V252 Q26 260 34 260 H50" stroke="#94a3b8" stroke-width="2" />
+              <path d="M45 255 L53 260 L45 265 Z" fill="#94a3b8" />
+            </svg>
+            <span class="absolute left-1/2 top-[159px] -translate-x-1/2 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200 shadow-sm">Yes</span>
+          </div>
+
+          <!-- Right Column: Node 3 (Slack) + Node 4 (Jira) -->
+          <div class="flex h-[340px] flex-col justify-between py-2">
+            <!-- Node 3: Send Slack Message (Emerald gradient) -->
+            <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-md">
+              <div class="flex items-center justify-between gap-2 bg-gradient-to-r from-emerald-500 to-emerald-600 px-3 py-2 text-white">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <svg class="h-3.5 w-3.5 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" /></svg>
+                  <span class="truncate text-[11.5px] font-semibold">Send Slack Message</span>
+                </div>
+              </div>
+              <div class="p-3">
+                <p class="font-mono text-[10px] text-gray-400">slack-send-message-1</p>
+                <p class="mt-1 text-[11px] leading-snug text-gray-600">Post incident summary &amp; war-room link to <span class="font-mono text-[10px] text-gray-800">#incidents</span></p>
+                <div class="mt-2 flex items-center justify-between border-t border-gray-100 pt-2">
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                    Passed · 310 ms
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Node 4: Create Jira Issue (Indigo gradient) -->
+            <div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-md">
+              <div class="flex items-center justify-between gap-2 bg-gradient-to-r from-indigo-500 to-indigo-600 px-3 py-2 text-white">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <svg class="h-3.5 w-3.5 flex-none" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 6v.75m0 3v.75m0 3v.75m0 3V18m-9-5.25h5.25M7.5 15h3M3.375 5.25c-.621 0-1.125.504-1.125 1.125v3.026a2.999 2.999 0 010 5.198v3.026c0 .621.504 1.125 1.125 1.125h17.25c.621 0 1.125-.504 1.125-1.125v-3.026a2.999 2.999 0 010-5.198V6.375c0-.621-.504-1.125-1.125-1.125H3.375z" /></svg>
+                  <span class="truncate text-[11.5px] font-semibold">Create Jira Issue</span>
+                </div>
+              </div>
+              <div class="p-3">
+                <p class="font-mono text-[10px] text-gray-400">jira-create-issue-1</p>
+                <p class="mt-1 text-[11px] leading-snug text-gray-600">Open linked engineering ticket in <span class="font-mono text-[10px] text-gray-800">OPS</span> project</p>
+                <div class="mt-2 flex items-center justify-between border-t border-gray-100 pt-2">
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                    Passed · 640 ms
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom-left mini zoom/fit controls -->
+        <div class="absolute bottom-3 left-3 inline-flex items-center divide-x divide-gray-200 rounded-lg border border-gray-200 bg-white text-[10.5px] font-medium text-gray-600 shadow-sm">
+          <span class="px-2 py-1">&minus;</span>
+          <span class="px-2 py-1 font-mono text-[10px] text-gray-500">100%</span>
+          <span class="px-2 py-1">+</span>
+          <span class="px-2 py-1 text-gray-500">Fit</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

@@ -53,50 +53,12 @@
             </div>
           </div>
 
-          <!-- Hero visual: the issues list -->
+          <!-- The product, on a stage -->
           <div class="mt-16 sm:mt-20">
-            <div class="relative mx-auto max-w-3xl">
-              <div class="rounded-xl bg-gray-900/5 p-1.5 ring-1 ring-gray-900/10">
-                <div class="rounded-lg bg-white shadow-lg overflow-hidden">
-                  <div class="bg-gray-50 px-5 py-3 flex items-center justify-between border-b border-gray-200">
-                    <div class="flex items-center gap-2">
-                      <%- include('./Partials/icons/data-security', {iconClass: 'h-4 w-4'}) %>
-                      <span class="text-sm text-gray-700 font-semibold">Riskiest issues</span>
-                    </div>
-                    <span class="text-xs text-gray-400">Example data</span>
-                  </div>
-                  <div class="divide-y divide-gray-100">
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900" data-check-title>Anyone on the internet can read it</p>
-                        <p class="truncate text-xs text-gray-500">S3 bucket customer-exports · card numbers, email addresses</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-rose-50 text-rose-700 ring-rose-200">Critical</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900" data-check-title>Secrets are reaching your telemetry</p>
-                        <p class="truncate text-xs text-gray-500">checkout-service logs · attributes.authorization</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-rose-50 text-rose-700 ring-rose-200">Critical</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900" data-check-title>Production data was copied into a non-production store</p>
-                        <p class="truncate text-xs text-gray-500">PostgreSQL staging-orders · national IDs</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-amber-50 text-amber-700 ring-amber-200">High</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-3 px-4 py-3">
-                      <div class="min-w-0">
-                        <p class="truncate text-sm font-medium text-gray-900" data-check-title>Identities unused for 90 days can still reach it</p>
-                        <p class="truncate text-xs text-gray-500">RDS instance billing-db · 4 roles</p>
-                      </div>
-                      <span class="flex-shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-amber-50 text-amber-700 ring-amber-200">Medium</span>
-                    </div>
-                  </div>
-                  <div class="bg-gray-50 px-5 py-3 text-xs text-gray-500 border-t border-gray-100">Each issue says what is wrong, why it matters and how to fix it, with the commands for your cloud.</div>
-                </div>
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              <%# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. -%>
+              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                <%- include('./Partials/home-mocks/mock-data-security') -%>
               </div>
             </div>
           </div>

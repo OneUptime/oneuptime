@@ -1,0 +1,175 @@
+<%#
+  OneUptime's Data Observability overview for Acme Commerce: watched tables,
+  late and failing counts, the Needs Attention queue ranked worst first, recent
+  schema changes, and connected warehouses. Drawn after the real Data
+  Observability overview.
+-%>
+<%
+  const statTiles = [
+    { label: 'Tables Watched', value: '342', note: 'In 4 connected databases.', valueTone: 'text-gray-950' },
+    { label: 'Needs Attention', value: '4', note: 'Broken, late or drifting now.', valueTone: 'text-red-600' },
+    { label: 'Late Tables', value: '2', note: 'Past their usual update interval.', valueTone: 'text-amber-600' },
+    { label: 'Failing Checks', value: '2', note: 'Checks whose alert is open.', valueTone: 'text-red-600' },
+  ];
+
+  const attentionRows = [
+    {
+      table: 'analytics.fct_orders',
+      badge: '2h overdue',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+      bar: 'bg-red-500',
+      source: 'Snowflake prod-dw · Last changed 4 hours ago',
+      impact: 'Downstream Revenue Dashboard depends on this table',
+      footer: 'Alert #418 is open',
+      footerTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      table: 'raw.stripe_charges',
+      badge: 'Drifted',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      bar: 'bg-amber-500',
+      source: 'BigQuery billing-prod · 14 minutes ago',
+      impact: 'Column fee_currency changed STRING → INT64',
+      footer: 'Owners: Data Platform',
+      footerTone: 'bg-gray-100 text-gray-700 ring-gray-200',
+    },
+    {
+      table: 'warehouse.dim_customers',
+      badge: 'Failing',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+      bar: 'bg-red-500',
+      source: 'Snowflake prod-dw · Null Percent check: email 8.4% > 1.0%',
+      impact: 'Threshold breached on latest partition',
+      footer: 'Alert #419 is open',
+      footerTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+  ];
+
+  const schemaChanges = [
+    { table: 'raw.stripe_charges', action: 'Retyped', actionTone: 'bg-amber-50 text-amber-700 ring-amber-200', detail: 'fee_currency (STRING → INT64)' },
+    { table: 'core.orders', action: 'Added', actionTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', detail: 'discount_code (VARCHAR)' },
+    { table: 'core.users', action: 'Dropped', actionTone: 'bg-red-50 text-red-700 ring-red-200', detail: 'legacy_tier (VARCHAR)' },
+  ];
+
+  const databases = [
+    { engine: 'Snowflake', name: 'prod-dw', badge: 'bg-sky-50 text-sky-700 ring-sky-200', meta: '186 tables · 12 alerts on', dot: 'bg-red-500' },
+    { engine: 'BigQuery', name: 'billing-prod', badge: 'bg-indigo-50 text-indigo-700 ring-indigo-200', meta: '94 tables · 8 alerts on', dot: 'bg-amber-500' },
+    { engine: 'PostgreSQL', name: 'orders-replica', badge: 'bg-cyan-50 text-cyan-700 ring-cyan-200', meta: '62 tables · 6 alerts on', dot: 'bg-emerald-500' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Data Observability overview for Acme Commerce: 342 tables watched in 4 connected databases, 4 needing attention, 2 late tables and 2 failing checks. Needs Attention lists analytics.fct_orders 2 hours overdue on Snowflake prod-dw with Alert 418 open and Revenue Dashboard downstream, raw.stripe_charges drifted on BigQuery billing-prod after fee_currency changed from STRING to INT64, and warehouse.dim_customers failing an email Null Percent check at 8.4% above 1.0% with Alert 419 open. Below are Recent Schema Changes across 3 columns and the connected Snowflake, BigQuery and PostgreSQL databases.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">
+        Project
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        Data Observability
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="text-gray-700">Overview</span>
+      </div>
+
+      <!-- Header -->
+      <div class="mt-1.5 flex items-center justify-between gap-3">
+        <div>
+          <p class="text-[17px] font-semibold text-gray-950">Data Observability</p>
+        </div>
+        <span class="inline-flex flex-none items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-sm">
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.25" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+          Connect a Database
+        </span>
+      </div>
+
+      <!-- 4-Column EventStatBar -->
+      <div class="mt-3 grid grid-cols-4 divide-x divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <% statTiles.forEach(function (tile) { -%>
+        <div class="px-3.5 py-3">
+          <p class="truncate text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[19px] font-semibold leading-none tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-1.5 truncate text-[10.5px] text-gray-500"><%= tile.note %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Needs Attention card -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2.5">
+          <div>
+            <p class="text-[13px] font-semibold text-gray-950">Needs Attention</p>
+            <p class="text-[11px] text-gray-500">Worst first: what failed, then what is late.</p>
+          </div>
+          <span class="flex-none rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700">All Issues</span>
+        </div>
+
+        <div class="divide-y divide-gray-100">
+          <% attentionRows.forEach(function (row) { -%>
+          <div class="flex items-start gap-3 px-4 py-2.5">
+            <span class="mt-0.5 h-10 w-1 flex-none rounded-full <%= row.bar %>"></span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="truncate font-mono text-[12px] font-semibold text-gray-950"><%= row.table %></span>
+                <span class="inline-flex flex-none items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= row.badgeTone %>"><%= row.badge %></span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-gray-600"><%= row.source %></p>
+              <p class="mt-0.5 truncate text-[10.5px] text-gray-500"><%= row.impact %></p>
+            </div>
+            <span class="mt-0.5 inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset whitespace-nowrap <%= row.footerTone %>"><%= row.footer %></span>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Bottom 2-col row -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <!-- Recent Schema Changes -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12.5px] font-semibold text-gray-950">Recent Schema Changes</p>
+            <p class="text-[10.5px] text-gray-500">3 columns changed in the last 7 days</p>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% schemaChanges.forEach(function (change) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2 text-[11px]">
+              <div class="min-w-0">
+                <p class="truncate font-mono font-medium text-gray-900"><%= change.table %></p>
+                <p class="truncate font-mono text-[10px] text-gray-500"><%= change.detail %></p>
+              </div>
+              <span class="flex-none rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= change.actionTone %>"><%= change.action %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Databases -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Databases</p>
+              <p class="text-[10.5px] text-gray-500">Catalog read every 5 minutes</p>
+            </div>
+            <span class="text-[10.5px] font-medium text-indigo-600">View all ›</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% databases.forEach(function (db) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2 text-[11px]">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-2 w-2 flex-none rounded-full <%= db.dot %>"></span>
+                <div class="min-w-0">
+                  <p class="flex items-center gap-1.5 truncate font-medium text-gray-900">
+                    <span class="rounded px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= db.badge %>"><%= db.engine %></span>
+                    <span class="truncate font-mono text-[11px]"><%= db.name %></span>
+                  </p>
+                  <p class="mt-0.5 truncate text-[10px] text-gray-500"><%= db.meta %></p>
+                </div>
+              </div>
+              <svg class="h-3.5 w-3.5 flex-none text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
