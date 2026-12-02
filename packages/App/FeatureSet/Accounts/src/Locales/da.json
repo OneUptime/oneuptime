@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Kontakt",
-    "privacyAndTerms": "Privatliv og betingelser"
+    "privacyAndTerms": "Privatliv og betingelser",
+    "theme": {
+      "label": "Tema",
+      "light": "Lyst",
+      "dark": "Mørkt",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Menneskelig verifikation",
@@ -128,7 +134,10 @@
       "none": "Hvis du mister din godkendelsesapp eller sikkerhedsnøgle, skal en administrator nulstille tofaktorgodkendelse, før du kan logge ind igen.",
       "generate": "Generer backup-koder",
       "skip": "Spring over for nu",
-      "generateFailed": "Der blev ikke returneret nogen backup-koder. Prøv venligst igen fra Brugerprofil > Tofaktorgodkendelse."
+      "generateFailed": "Der blev ikke returneret nogen backup-koder. Prøv venligst igen fra Brugerprofil > Tofaktorgodkendelse.",
+      "copy": "Kopiér koder",
+      "copied": "Kopieret",
+      "copyFailed": "Din browser lod ikke siden kopiere koderne. De er markeret ovenfor, så du selv kan kopiere dem."
     },
     "magicLink": {
       "title": "Fuldfør login",
@@ -187,7 +196,9 @@
     "submitButton": "Send link til nulstilling",
     "rememberPasswordPrompt": "Husker du din adgangskode?",
     "loginLink": "Log ind.",
-    "cannotEmail": "Denne server kan endnu ikke sende e-mails, så den kan ikke sende dig et link til at nulstille din adgangskode. Bed din serveradministrator om at nulstille din adgangskode."
+    "cannotEmail": "Denne server kan endnu ikke sende e-mails, så den kan ikke sende dig et link til at nulstille din adgangskode. Bed din serveradministrator om at nulstille din adgangskode.",
+    "sentTitle": "Tjek din e-mail",
+    "tryAnotherEmail": "Prøv en anden e-mailadresse"
   },
   "magicLink": {
     "title": "Log ind med et link",

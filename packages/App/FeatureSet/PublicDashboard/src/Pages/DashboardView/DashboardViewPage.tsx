@@ -577,8 +577,8 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
         <div
           className={
             isFullscreen
-              ? "max-w-7xl mx-auto px-4 py-2.5 sm:px-5"
-              : "max-w-7xl mx-auto px-4 py-4 sm:px-5"
+              ? "w-full px-4 py-2.5 sm:px-6"
+              : "w-full px-4 py-4 sm:px-6"
           }
         >
           {/*
@@ -637,7 +637,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
 
             {/* Controls */}
             <div
-              className="ml-auto flex items-center gap-2 flex-shrink-0"
+              className="ml-auto flex flex-wrap items-center justify-end gap-2"
               data-testid={PUBLIC_DASHBOARD_TOOLBAR_TEST_ID}
             >
               {isRefreshing && (
@@ -673,7 +673,8 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
 
               {hasComponents && (
                 <MoreMenu
-                  menuIcon={IconProp.Refresh}
+                  menuIcon={IconProp.Clock}
+                  showChevron={true}
                   text={activeAutoRefreshLabel}
                   ariaLabel={PUBLIC_AUTO_REFRESH_MENU_LABEL}
                   dataTestId={PUBLIC_AUTO_REFRESH_MENU_TEST_ID}

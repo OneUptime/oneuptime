@@ -586,5 +586,7 @@
   "The {{itemName}} was not created.": "{{itemName}}未建立。",
   "The {{itemName}} was not saved.": "{{itemName}}未儲存。",
   "The {{itemName}} could not be loaded.": "無法載入{{itemName}}。",
-  "Page Did Not Load": "頁面未能載入"
+  "Page Did Not Load": "頁面未能載入",
+  "Show password": "顯示密碼",
+  "Hide password": "隱藏密碼"
 }
