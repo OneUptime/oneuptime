@@ -36,8 +36,8 @@ function noop(): void {
 }
 
 /*
- * The little icon-and-caption line that divides a detail screen into
- * Description, Details, Status History and so on. It is pure decoration until
+ * The heading line that divides a detail screen into Description, Details,
+ * Status History and so on. It is pure decoration until
  * you stop looking at the screen: then it is the only thing telling a
  * screen-reader user which part of a long scrolling page they have reached.
  */
@@ -73,9 +73,7 @@ function styleOf(element: RenderedElement): Record<string, unknown> {
 
 describe("What the header shows", () => {
   test("the title it was given", async () => {
-    await render(
-      <SectionHeader title="Status History" iconName="time-outline" />,
-    );
+    await render(<SectionHeader title="Status History" />);
 
     expect(screen.getByText("Status History")).toBeTruthy();
   });
@@ -88,9 +86,7 @@ describe("What the header shows", () => {
      * out letter by letter, or read it in the flat shout it reserves for
      * acronyms.
      */
-    await render(
-      <SectionHeader title="Status History" iconName="time-outline" />,
-    );
+    await render(<SectionHeader title="Status History" />);
 
     const title: RenderedElement = screen.getByText("Status History");
     expect(styleOf(title).textTransform).toBeUndefined();
@@ -98,45 +94,24 @@ describe("What the header shows", () => {
     expect(screen.queryByText("STATUS HISTORY")).toBeNull();
   });
 
-  test("the icon it was asked for, and not some default", async () => {
-    await render(
-      <SectionHeader title="Status History" iconName="time-outline" />,
-    );
-
-    expect(screen.getByText(glyphFor("time-outline"))).toBeTruthy();
-  });
-
-  test("a different section gets a different icon", async () => {
+  test("draws no icon: the heading is its words alone", async () => {
     /*
-     * Two headers drawing the same glyph would be the failure mode of a header
-     * that quietly ignored its prop, and nothing about the rendered caption
-     * would give it away.
+     * An icon beside every heading made each section of a long detail screen
+     * shout at the same volume. The words carry the heading; colour is kept
+     * for the one action beside it.
      */
-    await render(
-      <SectionHeader title="Activity Feed" iconName="list-outline" />,
-    );
+    await render(<SectionHeader title="Status History" />);
 
-    expect(screen.getByText(glyphFor("list-outline"))).toBeTruthy();
     expect(screen.queryByText(glyphFor("time-outline"))).toBeNull();
-  });
-
-  test("decorative heading icons stay neutral so blue identifies actions", async () => {
-    await render(<SectionHeader title="Details" iconName="time-outline" />);
-
-    const icon: RenderedElement = screen.getByText(glyphFor("time-outline"));
-    const iconStyles: Array<Record<string, unknown>> = icon.props
-      .style as Array<Record<string, unknown>>;
-
-    expect(iconStyles[0].color).toBe(lightColors.textTertiary);
+    expect(screen.queryByText(glyphFor("list-outline"))).toBeNull();
+    const header: RenderedElement = screen.getByRole("header", {
+      name: "Status History",
+    });
+    expect((header.parent as RenderedElement).children).toHaveLength(2);
   });
 
   test("a title of one word, or of many, is rendered whole", async () => {
-    await render(
-      <SectionHeader
-        title="Everything else worth knowing"
-        iconName="information-circle-outline"
-      />,
-    );
+    await render(<SectionHeader title="Everything else worth knowing" />);
 
     expect(screen.getByText("Everything else worth knowing")).toBeTruthy();
   });
@@ -153,10 +128,10 @@ describe("How the title is set", () => {
     });
   });
 
-  test("no icon is drawn when none is asked for", async () => {
+  test("is never upper-cased", async () => {
     await render(<SectionHeader title="Details" />);
 
-    expect(screen.queryByText(glyphFor("time-outline"))).toBeNull();
+    expect(flat(screen.getByText("Details")).textTransform).toBeUndefined();
     expect(screen.getByRole("header", { name: "Details" })).toBeTruthy();
   });
 });
@@ -168,7 +143,7 @@ describe("The count beside the title", () => {
     const count: RenderedElement = screen.getByText("3");
     expect(count).toHaveStyle({
       color: lightColors.textSecondary,
-      fontWeight: "700",
+      fontWeight: "600",
       fontVariant: ["tabular-nums"],
     });
     expect(count.parent as RenderedElement).toHaveStyle({
@@ -279,13 +254,12 @@ describe("The action link", () => {
 });
 
 describe("In dark mode", () => {
-  test("title, icon, count and action follow the dark palette", async () => {
+  test("title, count and action follow the dark palette", async () => {
     mockSystemScheme = "dark";
     await render(
       <ThemeProvider>
         <SectionHeader
           title="Details"
-          iconName="time-outline"
           count={2}
           actionLabel="Edit"
           onAction={noop}
@@ -296,9 +270,6 @@ describe("In dark mode", () => {
     expect(screen.getByText("Details")).toHaveStyle({
       color: darkColors.textPrimary,
     });
-    expect(flat(screen.getByText(glyphFor("time-outline"))).color).toBe(
-      darkColors.textTertiary,
-    );
     expect(screen.getByText("2").parent as RenderedElement).toHaveStyle({
       backgroundColor: darkColors.backgroundTertiary,
     });

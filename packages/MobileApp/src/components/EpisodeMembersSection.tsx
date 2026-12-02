@@ -32,12 +32,7 @@ export default function EpisodeMembersSection({
   }
 
   return (
-    <ResponseSection
-      title={title}
-      iconName="layers-outline"
-      count={members.length}
-      testID={testID}
-    >
+    <ResponseSection title={title} count={members.length} testID={testID}>
       {members.map((member: EpisodeMemberSummary): React.JSX.Element => {
         const rawStateColor: string = member.stateColor
           ? rgbToHex(member.stateColor)

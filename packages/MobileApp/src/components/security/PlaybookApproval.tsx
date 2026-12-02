@@ -368,7 +368,6 @@ export function ContainedTargetsSection({
   return (
     <ResponseSection
       title="Contained by playbooks"
-      iconName="shield-half-outline"
       count={contained.length}
       testID="playbook-contained-section"
     >

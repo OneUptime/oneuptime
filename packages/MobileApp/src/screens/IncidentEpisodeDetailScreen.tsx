@@ -991,7 +991,7 @@ export default function IncidentEpisodeDetailScreen({
         ]}
       />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
@@ -1006,7 +1006,7 @@ export default function IncidentEpisodeDetailScreen({
           });
         }}
       />
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {episode.declaredAt ? (
           <ResponseInfoRow
             label="Declared"
@@ -1032,7 +1032,6 @@ export default function IncidentEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -1052,7 +1051,6 @@ export default function IncidentEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -1144,11 +1142,7 @@ export default function IncidentEpisodeDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

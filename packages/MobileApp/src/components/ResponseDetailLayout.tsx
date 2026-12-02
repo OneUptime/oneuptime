@@ -881,7 +881,6 @@ export function CommanderActionGrid({
 export function ResponseSection({
   title,
   children,
-  iconName,
   count,
   actionLabel,
   onAction,
@@ -889,7 +888,6 @@ export function ResponseSection({
 }: {
   title: string;
   children: React.ReactNode;
-  iconName?: IconName;
   count?: number;
   actionLabel?: string;
   onAction?: () => void;
@@ -901,7 +899,6 @@ export function ResponseSection({
     <View testID={testID} style={{ marginBottom: spacing.xxl }}>
       <SectionHeader
         title={title}
-        iconName={iconName}
         count={count}
         actionLabel={actionLabel}
         onAction={onAction}

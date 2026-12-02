@@ -612,7 +612,7 @@ describe("Response actions", () => {
 describe("Sections and rows", () => {
   test("context sits in a named section card with aligned label and value columns", async () => {
     await render(
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         <ResponseInfoRow
           label="Monitor"
           value="Checkout API — Europe production"

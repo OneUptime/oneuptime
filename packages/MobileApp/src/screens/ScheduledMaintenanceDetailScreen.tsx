@@ -742,7 +742,6 @@ export default function ScheduledMaintenanceDetailScreen({
         <ResponseSection
           testID="maintenance-schedule-section"
           title="Schedule & Details"
-          iconName="calendar-outline"
         >
           {maintenance.startsAt ? (
             <ResponseInfoRow
@@ -862,7 +861,6 @@ export default function ScheduledMaintenanceDetailScreen({
           <ResponseSection
             testID="maintenance-description-section"
             title="Description"
-            iconName="document-text-outline"
           >
             <View style={{ paddingVertical: spacing.xs }}>
               <MarkdownContent content={maintenance.description} />
@@ -956,7 +954,6 @@ export default function ScheduledMaintenanceDetailScreen({
           <ResponseSection
             testID="maintenance-feed-section"
             title="Activity Feed"
-            iconName="pulse-outline"
             count={feed.length}
           >
             <FeedTimeline feed={feed} maxInitialItems={5} />
