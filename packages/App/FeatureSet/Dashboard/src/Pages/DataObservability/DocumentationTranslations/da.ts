@@ -32,7 +32,7 @@ Brug et **skrivebeskyttet login**. Vælg i oversigten eller under Databaser **Fo
 
 - **OneUptime forbinder**: indsæt en forbindelsesstreng. Den gemmes krypteret og vises aldrig igen.
 - **En sonde i mit netværk forbinder**: vælg en af projektets sonder, og angiv den miljøvariabel på sonden, der indeholder forbindelsesstrengen (for eksempel \`ORDERS_DB_URL\`). Forbindelsesstrengen forlader aldrig dit netværk. Opdater først sonden til den nyeste version.
-- **Min Database Agent forbinder**: vælg den databaseserver, som dens Database Agent kører ved siden af, og angiv den database på den, der skal læses. Agenten læser den med sine egne logins, så intet gemmes i OneUptime. Den læser PostgreSQL, MySQL og MariaDB, så snart dens ejer sætter \`ONEUPTIME_DATA_OBSERVABILITY=true\`, hvor den kører.
+- **Min Database Agent forbinder**: vælg den databaseserver, som dens Database Agent kører ved siden af, og angiv den database på den, der skal læses (eller lad databasenavnet stå tomt på MySQL og MariaDB for at overvåge alle databaser, som dens login kan læse). Agenten læser den med sine egne logins, så intet gemmes i OneUptime. Den læser PostgreSQL, MySQL og MariaDB, så snart dens ejer sætter \`ONEUPTIME_DATA_OBSERVABILITY=true\`, hvor den kører.
 
 En database, der allerede er forbundet til Datasikkerhed, overvåges også.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL og MariaDB (\`performance_schema\` lader OneUptime se skrivninger mellem indsamlingerne):
+MySQL og MariaDB (udelad databasenavnet og giv rettigheder på \`*.*\` for at overvåge alle databaser, som loginet kan læse; \`performance_schema\` lader OneUptime se skrivninger mellem indsamlingerne):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

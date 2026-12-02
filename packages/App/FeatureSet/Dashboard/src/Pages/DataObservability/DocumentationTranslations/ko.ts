@@ -32,7 +32,7 @@ PostgreSQL이나 SQL Server의 읽기 복제본은 쓰기 카운터가 움직이
 
 - **OneUptime이 연결합니다**: 연결 문자열을 붙여 넣습니다. 암호화되어 저장되며 다시는 표시되지 않습니다.
 - **내 네트워크의 프로브가 연결합니다**: 이 프로젝트의 프로브 중 하나를 고르고, 연결 문자열을 담은 프로브의 환경 변수 이름을 지정합니다(예: \`ORDERS_DB_URL\`). 연결 문자열은 네트워크 밖으로 나가지 않습니다. 먼저 프로브를 최신 버전으로 업데이트하세요.
-- **내 Database Agent가 연결합니다**: Database Agent가 옆에서 실행 중인 데이터베이스 서버를 고르고, 그 서버에서 읽을 데이터베이스의 이름을 지정합니다. 에이전트는 자체 로그인으로 데이터베이스를 읽으므로 OneUptime에는 로그인이 저장되지 않습니다. 소유자가 에이전트가 실행되는 곳에 \`ONEUPTIME_DATA_OBSERVABILITY=true\`를 설정하면 PostgreSQL, MySQL, MariaDB를 읽습니다.
+- **내 Database Agent가 연결합니다**: Database Agent가 옆에서 실행 중인 데이터베이스 서버를 고르고, 그 서버에서 읽을 데이터베이스의 이름을 지정합니다(MySQL 및 MariaDB에서는 데이터베이스 이름을 비워 두면 해당 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다). 에이전트는 자체 로그인으로 데이터베이스를 읽으므로 OneUptime에는 로그인이 저장되지 않습니다. 소유자가 에이전트가 실행되는 곳에 \`ONEUPTIME_DATA_OBSERVABILITY=true\`를 설정하면 PostgreSQL, MySQL, MariaDB를 읽습니다.
 
 데이터 보안용으로 이미 연결된 데이터베이스도 감시됩니다.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL 및 MariaDB(\`performance_schema\`를 사용하면 OneUptime이 수집 사이의 쓰기를 볼 수 있습니다):
+MySQL 및 MariaDB(데이터베이스 이름을 비워 두고 \`*.*\`에 권한을 부여하면 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다. \`performance_schema\`를 사용하면 OneUptime이 수집 사이의 쓰기를 볼 수 있습니다):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';

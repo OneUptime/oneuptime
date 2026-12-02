@@ -13,7 +13,7 @@ On **Data Observability > Databases**, choose **Connect a Database**, then:
 
 - **OneUptime connects**: paste a connection string. It is stored encrypted, used only by OneUptime's workers, and never shown again.
 - **A probe in my network connects**: pick one of your probes and name the environment variable on the probe that holds the connection string, such as `ORDERS_DB_URL`. The connection string never leaves your network. See [Custom Probes](/docs/probe/custom-probe).
-- **My Database Agent connects**: pick the database server whose [Database Agent](/docs/telemetry/databases) already runs beside it, and name the database on it to read. The agent reads it with logins of its own environment, so no login is saved in OneUptime. See [Through a Database Agent](#through-a-database-agent).
+- **My Database Agent connects**: pick the database server whose [Database Agent](/docs/telemetry/databases) already runs beside it, and name the database on it to read (or leave the database name empty on MySQL and MariaDB to watch every database its login can read). The agent reads it with logins of its own environment, so no login is saved in OneUptime. See [Through a Database Agent](#through-a-database-agent).
 
 A database already connected for Data Security is watched too, with nothing to connect, and so is every BigQuery dataset your [cloud connection](/docs/telemetry/cloud-accounts) found.
 
@@ -25,7 +25,7 @@ A database already connected for Data Security is watched too, with nothing to c
 
 A Database Agent already reaches its database server and sends its metrics. It can read that server's PostgreSQL, MySQL and MariaDB databases for Data Observability too, once its owner turns it on: add `ONEUPTIME_DATA_OBSERVABILITY=true` to the agent's `.env` and run `docker compose up -d`. Until then, the agent is listed with **Data Observability off**, and a database connected through it says what to do.
 
-OneUptime tells the agent which database to read and which checks are due, each as its type and the table and columns it reads. It never sends a statement or a login. The agent builds every statement itself, from the same fixed shapes OneUptime's own collectors use, and runs each in a read-only transaction with a 30-second limit. It runs a check only when every table and column it names is in the catalog it has just read, binds every value the check compares with, and sends back one number per check, never a row. **Custom SQL** and **Failing Rows** checks run only where the agent's owner sets `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; elsewhere they say so, and every other check runs.
+OneUptime tells the agent which database to read (or every accessible non-system database on a MySQL or MariaDB server when no database is named) and which checks are due, each as its type and the table and columns it reads. It never sends a statement or a login. The agent builds every statement itself, from the same fixed shapes OneUptime's own collectors use, and runs each in a read-only transaction with a 30-second limit. It runs a check only when every table and column it names is in the catalog it has just read, binds every value the check compares with, and sends back one number per check, never a row. **Custom SQL** and **Failing Rows** checks run only where the agent's owner sets `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; elsewhere they say so, and every other check runs.
 
 The agent reads the catalog with `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, or the collector's login, and runs checks with `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, or the catalog's login: give each only what the tabs below list for it. The agent's README lists every variable.
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` lets OneUptime see writes and reads between collections; without it, `information_schema.TABLES` still says when each table last changed.
+`performance_schema` lets OneUptime see writes and reads between collections; without it, `information_schema.TABLES` still says when each table last changed. Name a database to watch only it, or leave it out (and grant on `*.*` instead of `orders.*`) to watch every database the login can read except the server's own.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';

@@ -13,7 +13,7 @@ Em **Observabilidade de dados > Bancos de dados**, escolha **Conectar um banco d
 
 - **O OneUptime conecta**: cole uma string de conexão. Ela é armazenada criptografada, usada apenas pelos workers do OneUptime e nunca mais é exibida.
 - **Uma sonda na minha rede conecta**: escolha uma das suas sondas e informe o nome da variável de ambiente, na sonda, que contém a string de conexão, como `ORDERS_DB_URL`. A string de conexão nunca sai da sua rede. Veja [Sondas personalizadas](/docs/probe/custom-probe).
-- **Meu Database Agent conecta**: escolha o servidor de banco de dados ao lado do qual o [Database Agent](/docs/telemetry/databases) dele já roda e informe o banco de dados a ler nesse servidor. O agente o lê com logins do próprio ambiente, então nenhum login é salvo no OneUptime. Veja [Por meio de um Database Agent](#por-meio-de-um-database-agent).
+- **Meu Database Agent conecta**: escolha o servidor de banco de dados ao lado do qual o [Database Agent](/docs/telemetry/databases) dele já roda e informe o banco de dados a ler nesse servidor (ou deixe o nome do banco de dados vazio no MySQL e no MariaDB para acompanhar todos os bancos de dados que o login dele pode ler). O agente o lê com logins do próprio ambiente, então nenhum login é salvo no OneUptime. Veja [Por meio de um Database Agent](#por-meio-de-um-database-agent).
 
 Um banco de dados já conectado para a Segurança de dados também é observado, sem nada para conectar, assim como cada dataset do BigQuery que a sua [conexão de nuvem](/docs/telemetry/cloud-accounts) encontrou.
 
@@ -25,7 +25,7 @@ Um banco de dados já conectado para a Segurança de dados também é observado,
 
 Um Database Agent já alcança o servidor de banco de dados dele e envia as métricas desse servidor. Ele também pode ler os bancos de dados PostgreSQL, MySQL e MariaDB desse servidor para a Observabilidade de dados, assim que o responsável por ele ativar isso: adicione `ONEUPTIME_DATA_OBSERVABILITY=true` ao `.env` do agente e execute `docker compose up -d`. Até lá, o agente aparece com **Observabilidade de dados desativada**, e um banco de dados conectado por meio dele diz o que fazer.
 
-O OneUptime informa ao agente qual banco de dados ler e quais verificações estão pendentes, cada uma com o seu tipo e a tabela e as colunas que lê. Ele nunca envia uma instrução nem um login. O agente monta cada instrução sozinho, a partir das mesmas formas fixas que os coletores do próprio OneUptime usam, e executa cada uma em uma transação somente leitura com limite de 30 segundos. Ele só executa uma verificação quando cada tabela e coluna que ela cita está no catálogo que ele acabou de ler, vincula cada valor com o qual a verificação compara e devolve um número por verificação, nunca uma linha. As verificações **SQL personalizado** e **Linhas com falha** só rodam onde o responsável pelo agente define `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; nos outros lugares elas avisam isso, e todas as demais verificações rodam.
+O OneUptime informa ao agente qual banco de dados ler (ou todos os bancos de dados acessíveis que não sejam do sistema em um servidor MySQL ou MariaDB quando nenhum banco de dados for informado) e quais verificações estão pendentes, cada uma com o seu tipo e a tabela e as colunas que lê. Ele nunca envia uma instrução nem um login. O agente monta cada instrução sozinho, a partir das mesmas formas fixas que os coletores do próprio OneUptime usam, e executa cada uma em uma transação somente leitura com limite de 30 segundos. Ele só executa uma verificação quando cada tabela e coluna que ela cita está no catálogo que ele acabou de ler, vincula cada valor com o qual a verificação compara e devolve um número por verificação, nunca uma linha. As verificações **SQL personalizado** e **Linhas com falha** só rodam onde o responsável pelo agente define `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; nos outros lugares elas avisam isso, e todas as demais verificações rodam.
 
 O agente lê o catálogo com `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, ou com o login do coletor, e executa as verificações com `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, ou com o login do catálogo: conceda a cada um só o que as abas abaixo listam para ele. O README do agente lista todas as variáveis.
 
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` permite que o OneUptime veja escritas e leituras entre uma coleta e outra; sem ele, `information_schema.TABLES` ainda diz quando cada tabela mudou pela última vez.
+`performance_schema` permite que o OneUptime veja escritas e leituras entre uma coleta e outra; sem ele, `information_schema.TABLES` ainda diz quando cada tabela mudou pela última vez. Informe um banco de dados para acompanhar somente ele, ou deixe-o de fora (e conceda permissões em `*.*` em vez de `orders.*`) para acompanhar todos os bancos de dados que o login pode ler, exceto os do próprio servidor.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
