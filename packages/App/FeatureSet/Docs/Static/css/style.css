@@ -5789,6 +5789,54 @@ html.docs-js .docs-tabs__panel:not(.is-active) {
 .docs-cards__extra {
   grid-column: 1 / -1;
 }
+/*
+ * Rows of cards that end evenly. Most blocks hold four cards, and three to a
+ * row drew the fourth under them on its own. The grid is six tracks wide; a
+ * card spans two of them (three to a row), three (two to a row) or all six,
+ * by the width the grid itself has - beside the contents, inside a tab - and
+ * a short last row shares its width out: four cards are two pairs, five are
+ * three and two, a lone last card takes the row. A browser without
+ * container queries keeps the grid above.
+ */
+@supports (container-type: inline-size) and selector(:nth-child(1 of .docs-card)) {
+  .docs-cards {
+    container-type: inline-size;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .docs-cards > .docs-card {
+    grid-column: span 6;
+  }
+  .docs-cards > .docs-card:nth-child(1 of .docs-card):nth-last-child(1 of .docs-card) {
+    grid-column: span 6;
+  }
+  /* Two to a row: an odd last card takes the row. */
+  @container (30rem <= width < 45rem) {
+    .docs-cards > .docs-card {
+      grid-column: span 3;
+    }
+    .docs-cards > .docs-card:nth-child(odd of .docs-card):nth-last-child(1 of .docs-card) {
+      grid-column: span 6;
+    }
+  }
+  /* Three to a row. */
+  @container (width >= 45rem) {
+    .docs-cards > .docs-card {
+      grid-column: span 2;
+    }
+    /* Two over: the last two share the row. */
+    .docs-cards > .docs-card:nth-child(3n + 1 of .docs-card):nth-last-child(2 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 2 of .docs-card):nth-last-child(1 of .docs-card) {
+      grid-column: span 3;
+    }
+    /* One over: the last four make two pairs. */
+    .docs-cards > .docs-card:nth-child(3n + 1 of .docs-card):nth-last-child(4 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 2 of .docs-card):nth-last-child(3 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 3 of .docs-card):nth-last-child(2 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 4 of .docs-card):nth-last-child(1 of .docs-card) {
+      grid-column: span 3;
+    }
+  }
+}
 .docs-content .docs-card {
   position: relative;
   display: flex;
@@ -5835,6 +5883,15 @@ html.docs-js .docs-tabs__panel:not(.is-active) {
 }
 [dir="rtl"] .docs-content a.docs-card:hover::after {
   transform: translate(-2px, -2px);
+}
+/* A card that goes to a section further down its own page points down, in either direction. */
+.docs-content a.docs-card[href^="#"]::after,
+[dir="rtl"] .docs-content a.docs-card[href^="#"]::after {
+  content: "\2193";
+}
+.docs-content a.docs-card[href^="#"]:hover::after,
+[dir="rtl"] .docs-content a.docs-card[href^="#"]:hover::after {
+  transform: translateY(2px);
 }
 .docs-content a.docs-card:focus-visible {
   outline: 2px solid var(--docs-accent);
