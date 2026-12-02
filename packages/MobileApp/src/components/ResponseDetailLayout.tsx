@@ -13,6 +13,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
+import { getReadableIndicatorColor, withAlpha } from "../utils/color";
 import { formatDateTime, formatRelativeTime } from "../utils/date";
 import { OBSERVER_PAGE_TEXT } from "../oncall/observerPage";
 import IconBadge from "./IconBadge";
@@ -291,7 +292,16 @@ export function ResponseDetailHeader({
                   height: 10,
                   width: 10,
                   borderRadius: 5,
-                  backgroundColor: stateColor,
+                  backgroundColor: getReadableIndicatorColor(
+                    stateColor,
+                    theme.colors.backgroundElevated,
+                    theme.dark,
+                  ),
+                  borderWidth: 1,
+                  borderColor: withAlpha(
+                    theme.colors.textPrimary,
+                    theme.dark ? 0.16 : 0.1,
+                  ),
                 }}
               />
               <Text

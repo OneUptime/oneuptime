@@ -229,9 +229,7 @@ export default function OnCallPageCard({
               </AppText>
             ) : null}
           </View>
-          <AppText variant="headline" style={{ fontSize: 17, lineHeight: 23 }}>
-            {subject.title}
-          </AppText>
+          <AppText variant="headline">{subject.title}</AppText>
           <View
             style={{
               flexDirection: "row",

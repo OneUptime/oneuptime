@@ -129,7 +129,7 @@ export default function OverrideCard({
       <AppText
         variant="headline"
         color={state === "past" ? colors.textSecondary : colors.textPrimary}
-        style={{ fontSize: 17, lineHeight: 23, marginTop: spacing.sm + 2 }}
+        style={{ marginTop: spacing.sm + 2 }}
       >
         {sentence}
       </AppText>

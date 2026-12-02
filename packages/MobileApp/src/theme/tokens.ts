@@ -138,12 +138,18 @@ export function elevation(level: ElevationLevel, dark: boolean): ViewStyle {
   if (level === "none") {
     return {};
   }
-  const alpha: number = dark ? 0.5 : 1;
-  const shadows: Record<Exclude<ElevationLevel, "none">, string> = {
-    card: `0px 1px 2px rgba(16, 24, 40, ${0.05 * alpha}), 0px 1px 3px rgba(16, 24, 40, ${0.06 * alpha})`,
-    raised: `0px 4px 12px rgba(16, 24, 40, ${0.08 * alpha}), 0px 2px 4px rgba(16, 24, 40, ${0.04 * alpha})`,
-    overlay: `0px 12px 32px rgba(16, 24, 40, ${0.18 * alpha})`,
-  };
+  const shadowRgb: string = dark ? "0, 0, 0" : "16, 24, 40";
+  const shadows: Record<Exclude<ElevationLevel, "none">, string> = dark
+    ? {
+        card: `0px 1px 2px rgba(${shadowRgb}, 0.04), 0px 1px 3px rgba(${shadowRgb}, 0.05)`,
+        raised: `0px 4px 12px rgba(${shadowRgb}, 0.07), 0px 2px 4px rgba(${shadowRgb}, 0.03)`,
+        overlay: `0px 12px 32px rgba(${shadowRgb}, 0.16)`,
+      }
+    : {
+        card: `0px 1px 2px rgba(${shadowRgb}, 0.05), 0px 1px 3px rgba(${shadowRgb}, 0.06)`,
+        raised: `0px 4px 12px rgba(${shadowRgb}, 0.08), 0px 2px 4px rgba(${shadowRgb}, 0.04)`,
+        overlay: `0px 12px 32px rgba(${shadowRgb}, 0.18)`,
+      };
   return { boxShadow: shadows[level] };
 }
 

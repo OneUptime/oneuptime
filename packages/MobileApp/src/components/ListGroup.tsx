@@ -98,6 +98,7 @@ export interface ListItemProps {
   value?: string;
   icon?: keyof typeof Ionicons.glyphMap;
   iconColor?: string;
+  leading?: React.ReactNode;
   trailing?: React.ReactNode;
   destructive?: boolean;
   onPress?: () => void;
@@ -120,6 +121,7 @@ export function ListItem({
   value,
   icon,
   iconColor,
+  leading,
   trailing,
   destructive = false,
   onPress,
@@ -147,7 +149,8 @@ export function ListItem({
         gap: spacing.md,
       }}
     >
-      {icon ? <IconBadge name={icon} color={tint} size="sm" /> : null}
+      {leading ??
+        (icon ? <IconBadge name={icon} color={tint} size="sm" /> : null)}
       <View style={{ flex: 1, gap: 2 }}>
         <AppText
           variant="headline"

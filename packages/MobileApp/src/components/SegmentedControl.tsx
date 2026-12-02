@@ -23,6 +23,13 @@ export default function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>): React.JSX.Element {
   const { theme } = useTheme();
 
+  const trackBg: string = theme.dark
+    ? theme.colors.backgroundSecondary
+    : theme.colors.backgroundTertiary;
+  const activeBg: string = theme.dark
+    ? theme.colors.backgroundTertiary
+    : theme.colors.backgroundElevated;
+
   return (
     <View
       accessibilityRole="tablist"
@@ -34,7 +41,10 @@ export default function SegmentedControl<T extends string>({
         borderRadius: radius.md,
         padding: 3,
         gap: 3,
-        backgroundColor: theme.colors.backgroundTertiary,
+        backgroundColor: trackBg,
+        ...(theme.dark
+          ? { borderWidth: 1, borderColor: theme.colors.borderSubtle }
+          : {}),
         ...style,
       }}
     >
@@ -66,9 +76,10 @@ export default function SegmentedControl<T extends string>({
                 paddingVertical: spacing.sm,
                 paddingHorizontal: spacing.sm,
                 borderRadius: radius.md - 3,
-                backgroundColor: isActive
-                  ? theme.colors.backgroundElevated
-                  : "transparent",
+                backgroundColor: isActive ? activeBg : "transparent",
+                ...(isActive && theme.dark
+                  ? { borderWidth: 1, borderColor: theme.colors.borderDefault }
+                  : {}),
                 opacity: pressed && !isActive ? 0.6 : 1,
                 ...(isActive ? elevation("card", theme.dark) : {}),
               };

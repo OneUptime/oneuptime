@@ -3,14 +3,15 @@ import {
   View,
   ScrollView,
   RefreshControl,
-  ActivityIndicator,
+  Pressable,
   useWindowDimensions,
+  type ViewStyle,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
-import { spacing } from "../theme/tokens";
+import { elevation, radius, spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import {
   useContentGutters,
@@ -32,6 +33,10 @@ import {
 import { useAllProjectCounts } from "../hooks/useAllProjectCounts";
 import { useSecurityCaseCounts } from "../hooks/useSecurityCases";
 import {
+  useHomeUrgentItems,
+  type HomeUrgentItem,
+} from "../hooks/useHomeUrgentItems";
+import {
   useProductsOffOnServer,
   type ProductsOffOnServer,
 } from "../hooks/useProductsOffOnServer";
@@ -51,9 +56,11 @@ import { ListGroup, ListItem } from "../components/ListGroup";
 import QueryErrorNotice from "../components/QueryErrorNotice";
 import ScreenIntro from "../components/ScreenIntro";
 import SectionHeader from "../components/SectionHeader";
+import SkeletonCard from "../components/SkeletonCard";
 import StatusPill, { type StatusTone } from "../components/StatusPill";
 import { formatDuration, millisecondsUntil } from "../utils/duration";
-import { withAlpha } from "../utils/color";
+import { formatRelativeTime } from "../utils/date";
+import { getReadableIndicatorColor, withAlpha } from "../utils/color";
 import { getGlobalSsoToken, getSsoTokens } from "../storage/ssoTokens";
 import { isProjectSsoDenied } from "../sso/ssoDenials";
 
@@ -73,10 +80,13 @@ function countAccessibilityLabel(
   label: string,
   count: number | undefined,
   known: boolean,
+  subtitle?: string,
 ): string {
-  return known
-    ? `${count ?? 0} ${label}. Tap to view.`
-    : `${label}, not available yet. Tap to view.`;
+  if (!known) {
+    return `${label}, not available yet. Tap to view.`;
+  }
+  const detail: string = subtitle ? ` ${subtitle}.` : "";
+  return `${count ?? 0} ${label}.${detail} Tap to view.`;
 }
 
 interface AttentionTileProps {
@@ -236,7 +246,12 @@ function CountRow({
       icon={iconName}
       iconColor={iconColor}
       showChevron
-      accessibilityLabel={countAccessibilityLabel(label, count, known)}
+      accessibilityLabel={countAccessibilityLabel(
+        label,
+        count,
+        known,
+        subtitle,
+      )}
       accessibilityHint={accessibilityHint}
       onPress={() => {
         lightImpact();
@@ -404,6 +419,33 @@ export default function HomeScreen(): React.JSX.Element {
   const countIsKnown: boolean = !anyLoading && !countsError;
   const countsChecking: boolean = anyLoading && !countsError;
 
+  const { items: urgentItems, refetch: refetchUrgentItems } =
+    useHomeUrgentItems({
+      showIncidents,
+      showAlerts,
+      hasActiveIncidents: countIsKnown && (incidentCount ?? 0) > 0,
+      hasActiveAlerts: countIsKnown && (alertCount ?? 0) > 0,
+    });
+
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  useEffect((): void => {
+    if (countIsKnown) {
+      setLastRefreshedAt(new Date(now).toISOString());
+    }
+  }, [countIsKnown, incidentCount, alertCount, monitorCount]);
+
+  const freshnessText: string | null = useMemo((): string | null => {
+    if (!lastRefreshedAt || countsError) {
+      return null;
+    }
+    const elapsedMs: number = Math.max(0, now - Date.parse(lastRefreshedAt));
+    if (elapsedMs < 60 * 1000) {
+      return "Updated just now";
+    }
+    const relative: string = formatRelativeTime(lastRefreshedAt);
+    return relative !== "—" ? `Updated ${relative}` : null;
+  }, [lastRefreshedAt, now, countsError]);
+
   const { lightImpact } = useHaptics();
 
   const [unauthenticatedSsoProjects, setUnauthenticatedSsoProjects] = useState<
@@ -466,7 +508,9 @@ export default function HomeScreen(): React.JSX.Element {
         refetchOnCall(),
         checkSsoStatus(),
         securityCounts.refetch(),
+        refetchUrgentItems(),
       ]);
+      setLastRefreshedAt(new Date().toISOString());
     } finally {
       setPulledFrom(null);
     }
@@ -513,20 +557,24 @@ export default function HomeScreen(): React.JSX.Element {
   }
   if (isLoadingProjects) {
     const loading: React.JSX.Element = (
-      <View
-        style={{
-          flex: 1,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: theme.colors.backgroundPrimary,
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}
+        contentContainerStyle={{
+          padding: spacing.xl,
+          ...gutters,
+          paddingBottom: bottomPadding,
         }}
       >
-        <ActivityIndicator
+        <View
+          testID="home-loading-skeleton"
+          accessible
           accessibilityLabel="Loading your projects"
-          size="large"
-          color={theme.colors.actionPrimary}
-        />
-      </View>
+        >
+          <SkeletonCard variant="compact" lines={2} />
+          <SkeletonCard variant="card" lines={3} />
+          <SkeletonCard variant="card" lines={2} />
+        </View>
+      </ScrollView>
     );
     return foldSplit ? (
       <FoldSplitView split={foldSplit} testID="home-fold" above={loading} />
@@ -659,6 +707,111 @@ export default function HomeScreen(): React.JSX.Element {
                 }}
               />
             ) : null}
+          </View>
+        ) : null}
+        {urgentItems.length > 0 ? (
+          <View
+            testID="home-urgent-section"
+            style={{ marginTop: spacing.md, gap: spacing.xs }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingHorizontal: spacing.xxs,
+              }}
+            >
+              <AppText variant="overline" tone="secondary">
+                Needs response now
+              </AppText>
+              <Pressable
+                testID="home-urgent-view-all"
+                accessibilityRole="button"
+                accessibilityLabel="View all active incidents and alerts in inbox"
+                onPress={() => {
+                  lightImpact();
+                  navigation.navigate("Inbox", {
+                    screen: "InboxList",
+                    params: {
+                      initialView: showIncidents ? "incidents" : "alerts",
+                      initialSegment: showIncidents ? "incidents" : "alerts",
+                      initialFilter: "active",
+                    },
+                  });
+                }}
+                hitSlop={8}
+              >
+                <AppText variant="footnote" weight="600" tone="accent">
+                  View all
+                </AppText>
+              </Pressable>
+            </View>
+            <ListGroup testID="home-urgent-list">
+              {urgentItems.map((urgent: HomeUrgentItem) => {
+                const age: string = urgent.createdAt
+                  ? formatRelativeTime(urgent.createdAt)
+                  : "";
+                const subtitleParts: string[] = [
+                  urgent.number,
+                  urgent.severityName,
+                  urgent.stateName,
+                  age && age !== "—" ? age : undefined,
+                ].filter((part: string | undefined): part is string => {
+                  return Boolean(part);
+                });
+                const dotColor: string = getReadableIndicatorColor(
+                  urgent.severityColor ?? urgent.stateColor,
+                  theme.colors.backgroundElevated,
+                  theme.dark,
+                );
+                return (
+                  <ListItem
+                    key={`${urgent.kind}-${urgent.id}`}
+                    testID={`home-urgent-${urgent.kind}-${urgent.id}`}
+                    title={urgent.title}
+                    subtitle={subtitleParts.join(" · ")}
+                    showChevron
+                    leading={
+                      <View
+                        style={{
+                          width: 12,
+                          height: 12,
+                          borderRadius: 6,
+                          backgroundColor: dotColor,
+                          borderWidth: 1,
+                          borderColor: withAlpha(
+                            theme.colors.textPrimary,
+                            theme.dark ? 0.16 : 0.1,
+                          ),
+                        }}
+                      />
+                    }
+                    accessibilityLabel={`${urgent.kind === "incident" ? "Incident" : "Alert"}: ${urgent.title}. ${subtitleParts.join(", ")}. Tap to open.`}
+                    onPress={() => {
+                      lightImpact();
+                      if (urgent.kind === "incident") {
+                        navigation.navigate("Inbox", {
+                          screen: "IncidentDetail",
+                          params: {
+                            incidentId: urgent.id,
+                            projectId: urgent.projectId,
+                          },
+                        });
+                      } else {
+                        navigation.navigate("Inbox", {
+                          screen: "AlertDetail",
+                          params: {
+                            alertId: urgent.id,
+                            projectId: urgent.projectId,
+                          },
+                        });
+                      }
+                    }}
+                  />
+                );
+              })}
+            </ListGroup>
           </View>
         ) : null}
         {securityCounts.isAvailable ? (
@@ -907,6 +1060,50 @@ export default function HomeScreen(): React.JSX.Element {
     );
   }
 
+  const declareAction: React.JSX.Element | null = showIncidents ? (
+    <Pressable
+      testID="home-declare-incident"
+      accessibilityRole="button"
+      accessibilityLabel="Declare incident"
+      accessibilityHint="Opens the form to declare a new incident"
+      onPress={() => {
+        lightImpact();
+        navigation.navigate("Inbox", {
+          screen: "CreateIncident",
+        });
+      }}
+      style={({ pressed }: { pressed: boolean }): ViewStyle => {
+        return {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: spacing.xs + 2,
+          minHeight: 44,
+          paddingHorizontal: spacing.md + 2,
+          paddingVertical: spacing.sm,
+          borderRadius: radius.pill,
+          backgroundColor: pressed
+            ? theme.colors.actionPrimaryPressed
+            : theme.colors.actionPrimary,
+          ...elevation("card", theme.dark),
+        };
+      }}
+    >
+      <Ionicons
+        name="add-circle-outline"
+        size={18}
+        color={theme.colors.textInverse}
+      />
+      <AppText variant="subhead" weight="700" color={theme.colors.textInverse}>
+        Declare
+      </AppText>
+    </Pressable>
+  ) : null;
+
+  const hasResponseColumn: boolean = Boolean(needsAttention || onCallCard);
+  const hasHealthColumn: boolean = Boolean(serviceHealth || groupedEvents);
+  const useTwoColumnsLayout: boolean =
+    twoColumns && hasResponseColumn && hasHealthColumn;
+
   return (
     <ScrollView
       testID="home-scroll"
@@ -919,35 +1116,58 @@ export default function HomeScreen(): React.JSX.Element {
       }}
       refreshControl={refreshControl}
     >
-      <ScreenIntro
-        eyebrow={getGreeting()}
-        title="Overview"
-        description="Your response queue and service health."
-        style={{ marginBottom: 0 }}
-      />
+      <View style={{ gap: spacing.xs }}>
+        <ScreenIntro
+          eyebrow={getGreeting()}
+          title="Overview"
+          description="Your response queue and service health."
+          action={declareAction}
+          style={{ marginBottom: 0 }}
+        />
+        {freshnessText ? (
+          <AppText testID="home-freshness" variant="caption" tone="tertiary">
+            {freshnessText}
+          </AppText>
+        ) : null}
+      </View>
       {ssoBanner}
       <View
         testID="home-columns"
         style={{
-          flexDirection: twoColumns ? "row" : "column",
-          alignItems: twoColumns ? "flex-start" : "stretch",
+          flexDirection: useTwoColumnsLayout ? "row" : "column",
+          alignItems: useTwoColumnsLayout ? "flex-start" : "stretch",
           gap: spacing.xxl,
         }}
       >
-        <View
-          testID="home-column-response"
-          style={{ flex: twoColumns ? 1 : undefined, gap: spacing.xxl }}
-        >
-          {needsAttention}
-          {onCallCard}
-        </View>
-        <View
-          testID="home-column-health"
-          style={{ flex: twoColumns ? 1 : undefined, gap: spacing.xxl }}
-        >
-          {serviceHealth}
-          {groupedEvents}
-        </View>
+        {hasResponseColumn ? (
+          <View
+            testID="home-column-response"
+            style={{
+              flex: useTwoColumnsLayout ? 1 : undefined,
+              gap: spacing.xxl,
+            }}
+          >
+            {needsAttention}
+            {onCallCard ? (
+              <View>
+                <SectionHeader title="On-Call" iconName="call-outline" />
+                {onCallCard}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {hasHealthColumn ? (
+          <View
+            testID="home-column-health"
+            style={{
+              flex: useTwoColumnsLayout ? 1 : undefined,
+              gap: spacing.xxl,
+            }}
+          >
+            {serviceHealth}
+            {groupedEvents}
+          </View>
+        ) : null}
       </View>
     </ScrollView>
   );

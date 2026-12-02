@@ -1789,10 +1789,10 @@ describe("In dark mode", () => {
     await renderIncidentsScreenDark();
 
     expect(screen.getByTestId("response-view-switch")).toHaveStyle({
-      backgroundColor: darkColors.backgroundTertiary,
+      backgroundColor: darkColors.backgroundSecondary,
     });
     expect(screen.getByTestId("response-view-incidents")).toHaveStyle({
-      backgroundColor: darkColors.backgroundElevated,
+      backgroundColor: darkColors.backgroundTertiary,
     });
   });
 

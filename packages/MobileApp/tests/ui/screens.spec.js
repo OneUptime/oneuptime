@@ -76,21 +76,23 @@ test("main screens, searching, project switching and cold restoration", async ({
   await capture(page, "home-bottom", testInfo);
 
   await tab(page, "Incidents");
-  await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
+  const incidentsList = page.getByTestId("response-list");
+  await expect(incidentsList.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
   await capture(page, "incidents", testInfo);
   await page.getByPlaceholder("Search title or ID").fill("no matching incident");
   await expect(page.getByText(/No matching/).first()).toBeVisible();
   await capture(page, "search-empty", testInfo);
   await page.getByRole("button", { name: "Clear search", exact: true }).click();
-  await page.getByText("Checkout API latency above threshold", { exact: true }).click();
+  await incidentsList.getByText("Checkout API latency above threshold", { exact: true }).click();
   await expect(page.getByText("Impact", { exact: true })).toBeVisible();
   await capture(page, "incident-detail", testInfo);
   await bottomClearance(page);
 
   await tab(page, "Alerts");
-  await expect(page.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
+  const alertsList = page.getByTestId("response-list");
+  await expect(alertsList.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
   await capture(page, "alerts", testInfo);
-  await page.getByText("Database CPU usage above 80%", { exact: true }).click();
+  await alertsList.getByText("Database CPU usage above 80%", { exact: true }).click();
   await expect(page.getByRole("button", { name: "Acknowledge alert", exact: true })).toBeVisible();
   await capture(page, "alert-detail", testInfo);
 
@@ -116,8 +118,9 @@ test("main screens, searching, project switching and cold restoration", async ({
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Switch project, current project/ })).toContainText(projects[1].name);
   await tab(page, "Incidents");
-  await expect(page.getByText("Staging deployment health check", { exact: true })).toBeVisible();
-  await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toHaveCount(0);
+  const switchedList = page.getByTestId("response-list");
+  await expect(switchedList.getByText("Staging deployment health check", { exact: true })).toBeVisible();
+  await expect(switchedList.getByText("Checkout API latency above threshold", { exact: true })).toHaveCount(0);
   await capture(page, "switched-project", testInfo);
   const beforeReload = requests.length;
   await page.reload();
@@ -187,7 +190,8 @@ test("Home shortcuts reset old searches while detail Back preserves context", as
   await expect(page.getByTestId("inbox-category-alerts")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "Active only", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByPlaceholder("Search title or ID").fill("Database");
-  await page.getByText("Database CPU usage above 80%", { exact: true }).click();
+  const alertsList = page.getByTestId("response-list");
+  await alertsList.getByText("Database CPU usage above 80%", { exact: true }).click();
   await page.getByRole("button", { name: /back/i }).first().click();
   await expect(page.getByTestId("inbox-category-alerts")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByPlaceholder("Search title or ID")).toHaveValue("Database");
@@ -198,7 +202,7 @@ test("Home shortcuts reset old searches while detail Back preserves context", as
   await activeAlerts.click();
   await expect(page.getByPlaceholder("Search title or ID")).toHaveValue("");
   await expect(page.getByRole("button", { name: "Active only", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
+  await expect(alertsList.getByText("Database CPU usage above 80%", { exact: true })).toBeVisible();
   await tab(page, "Home");
   await page.getByRole("button", { name: /Incident Episodes\. Tap to view\./ }).click();
   await expect(page.getByTestId("inbox-category-incidents")).toHaveAttribute("aria-selected", "true");
@@ -238,9 +242,10 @@ test.describe("in dark mode", () => {
     await capture(page, "home-dark", testInfo);
 
     await tab(page, "Incidents");
-    await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
+    const darkIncidentsList = page.getByTestId("response-list");
+    await expect(darkIncidentsList.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
     await capture(page, "incidents-dark", testInfo);
-    await page.getByText("Checkout API latency above threshold", { exact: true }).click();
+    await darkIncidentsList.getByText("Checkout API latency above threshold", { exact: true }).click();
     await expect(page.getByText("Impact", { exact: true })).toBeVisible();
     await capture(page, "incident-detail-dark", testInfo);
 

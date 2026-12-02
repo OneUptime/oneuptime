@@ -78,6 +78,7 @@ import NotesSection from "../components/NotesSection";
 import RootCauseCard from "../components/RootCauseCard";
 import MarkdownContent from "../components/MarkdownContent";
 import { useHaptics } from "../hooks/useHaptics";
+import { useToast } from "../components/Toast";
 import { usePassOnAction, type PassOnControls } from "../hooks/usePassOnAction";
 import {
   useObserverPageAction,
@@ -99,6 +100,7 @@ export default function AlertDetailScreen({
 }: Props): React.JSX.Element {
   const { alertId, projectId } = route.params;
   const { theme } = useTheme();
+  const { showToast } = useToast();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
   const queryClient: QueryClient = useQueryClient();
@@ -226,6 +228,15 @@ export default function AlertDetailScreen({
         if (outcome.status === "completed") {
           await Promise.all([refetchAlert(), refetchTimeline(), refetchFeed()]);
           await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+          showToast({
+            message: `Marked as ${stateName}`,
+            tone: "success",
+          });
+        } else {
+          showToast({
+            message: "Queued — will sync when online",
+            tone: "warning",
+          });
         }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
@@ -318,8 +329,13 @@ export default function AlertDetailScreen({
         );
         if (outcome.status === "completed") {
           await refetchNotes();
+          showToast({ message: "Internal note added", tone: "success" });
         } else {
           await successFeedback();
+          showToast({
+            message: "Note queued — will sync when online",
+            tone: "warning",
+          });
         }
         setNoteModalVisible(false);
       } catch {

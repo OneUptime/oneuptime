@@ -39,6 +39,11 @@ export default function Logo({
   const wordmarkPositions: number[] = [
     0, 59, 105, 148, 200, 248, 279, 298, 370,
   ];
+  const squareArtwork: string = accentColor
+    ? logoSvg
+        .replace(/rgb\(100%, 100%, 100%\)/g, letterColor)
+        .replace(/rgb\(49\.409485%, 85\.099792%, 34\.118652%\)/g, squareColor)
+    : logoSvg.replace(/rgb\(100%, 100%, 100%\)/g, letterColor);
   const artwork: string =
     variant === "wordmark"
       ? `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 -62 438 84">${logoSvg.match(/<defs>[\s\S]*?<\/defs>/)?.[0] ?? ""}<g fill="${letterColor}">${wordmarkGlyphs
@@ -48,7 +53,7 @@ export default function Logo({
           .join(
             "",
           )}</g><rect x="420" y="-12" width="14" height="14" rx="2" fill="${squareColor}"/></svg>`
-      : logoSvg.replace(/rgb\(100%, 100%, 100%\)/g, letterColor);
+      : squareArtwork;
   const scopedSvg: string = artwork.replace(/glyph-/g, `${instanceId}-glyph-`);
 
   return (

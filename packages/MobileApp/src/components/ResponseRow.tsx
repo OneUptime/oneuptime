@@ -3,6 +3,7 @@ import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
+import { getReadableIndicatorColor, withAlpha } from "../utils/color";
 import StatusPill, { type StatusTone } from "./StatusPill";
 
 interface ResponseRowProps {
@@ -69,6 +70,11 @@ export default function ResponseRow({
 }: ResponseRowProps): React.JSX.Element {
   const { theme } = useTheme();
   const meta: string = [number, kind].filter(Boolean).join(" · ");
+  const readableStateColor: string = getReadableIndicatorColor(
+    stateColor,
+    selected ? theme.colors.cardAccent : theme.colors.backgroundElevated,
+    theme.dark,
+  );
 
   return (
     <Pressable
@@ -120,7 +126,12 @@ export default function ResponseRow({
               width: 10,
               height: 10,
               borderRadius: 5,
-              backgroundColor: stateColor,
+              backgroundColor: readableStateColor,
+              borderWidth: 1,
+              borderColor: withAlpha(
+                theme.colors.textPrimary,
+                theme.dark ? 0.16 : 0.1,
+              ),
               opacity: muted ? 0.6 : 1,
             }}
           />

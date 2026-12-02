@@ -30,7 +30,7 @@ async function applyFilters(page) {
 async function openIncidents(page) {
   await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   await page.getByTestId("inbox-category-incidents").click();
-  await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("response-list").getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
 }
 
 test("incidents filter by owner and severity, asked of the server", async ({ page }, testInfo) => {
@@ -40,7 +40,8 @@ test("incidents filter by owner and severity, asked of the server", async ({ pag
   await page.goto("/");
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await openIncidents(page);
-  await expect(page.getByText("Background jobs processing slowly", { exact: true })).toBeVisible();
+  const list = page.getByTestId("response-list");
+  await expect(list.getByText("Background jobs processing slowly", { exact: true })).toBeVisible();
 
   await page.getByTestId("list-filter-button").click();
   await expect(page.getByText("Filter incidents", { exact: true })).toBeVisible();
@@ -52,8 +53,8 @@ test("incidents filter by owner and severity, asked of the server", async ({ pag
   await capture(page, "filters-sheet-picked", testInfo);
   await applyFilters(page);
 
-  await expect(page.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
-  await expect(page.getByText("Background jobs processing slowly", { exact: true })).toHaveCount(0);
+  await expect(list.getByText("Checkout API latency above threshold", { exact: true })).toBeVisible();
+  await expect(list.getByText("Background jobs processing slowly", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Owner: You", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Severity: Critical", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Filter incidents, 2 filters on", exact: true })).toBeVisible();
@@ -70,7 +71,7 @@ test("incidents filter by owner and severity, asked of the server", async ({ pag
   await page.getByRole("button", { name: "Remove Owner filter", exact: true }).click();
   await expect(page.getByRole("button", { name: "Owner: You", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Reset filters", exact: true }).click();
-  await expect(page.getByText("Background jobs processing slowly", { exact: true })).toBeVisible();
+  await expect(list.getByText("Background jobs processing slowly", { exact: true })).toBeVisible();
   expect(failures).toEqual([]);
 });
 
@@ -79,7 +80,7 @@ test("an incident says who owns it and how it is labelled", async ({ page }, tes
   await page.goto("/");
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await openIncidents(page);
-  await page.getByText("Checkout API latency above threshold", { exact: true }).click();
+  await page.getByTestId("response-list").getByText("Checkout API latency above threshold", { exact: true }).click();
   await expect(page.getByText("Impact", { exact: true })).toBeVisible();
   const owners = page.getByTestId("record-owners");
   await owners.scrollIntoViewIfNeeded();

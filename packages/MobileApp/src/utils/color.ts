@@ -125,3 +125,96 @@ export function withAlpha(color: ColorInput, alpha: number): string {
   const b: number = parseInt(hex.slice(5, 7), 16);
   return `rgba(${r}, ${g}, ${b}, ${Number(opacity.toFixed(3))})`;
 }
+
+function parseHexChannels(hex: string): [number, number, number] {
+  const normalized: string = rgbToHex(hex);
+  return [
+    parseInt(normalized.slice(1, 3), 16),
+    parseInt(normalized.slice(3, 5), 16),
+    parseInt(normalized.slice(5, 7), 16),
+  ];
+}
+
+function channelLuminance(channel: number): number {
+  const srgb: number = channel / 255;
+  return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+}
+
+/** WCAG 2.1 relative luminance for a hex color (0 = black, 1 = white). */
+export function getRelativeLuminance(color: ColorInput): number {
+  const [r, g, b]: [number, number, number] = parseHexChannels(rgbToHex(color));
+  return (
+    0.2126 * channelLuminance(r) +
+    0.7152 * channelLuminance(g) +
+    0.0722 * channelLuminance(b)
+  );
+}
+
+/** WCAG 2.1 contrast ratio between two colors (1..21). */
+export function getContrastRatio(
+  first: ColorInput,
+  second: ColorInput,
+): number {
+  const lumA: number = getRelativeLuminance(first);
+  const lumB: number = getRelativeLuminance(second);
+  const lighter: number = Math.max(lumA, lumB);
+  const darker: number = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function mixHex(
+  hex: string,
+  targetRgb: [number, number, number],
+  amount: number,
+): string {
+  const [r, g, b]: [number, number, number] = parseHexChannels(hex);
+  const mix: (c: number, t: number) => number = (
+    c: number,
+    t: number,
+  ): number => {
+    return Math.max(0, Math.min(255, Math.round(c + (t - c) * amount)));
+  };
+  return (
+    "#" +
+    mix(r, targetRgb[0]).toString(16).padStart(2, "0") +
+    mix(g, targetRgb[1]).toString(16).padStart(2, "0") +
+    mix(b, targetRgb[2]).toString(16).padStart(2, "0")
+  );
+}
+
+/**
+ * Ensures a server-configured status or severity indicator color stays visible
+ * on the current card surface in both light and dark modes. Vivid colors that
+ * already clear 3:1 contrast against the surface are returned untouched; dark
+ * colors on dark cards or near-white colors on light cards are nudged toward
+ * contrast so status dots never vanish.
+ */
+const EXACT_HEX_6: RegExp = /^#[0-9a-fA-F]{6}$/;
+
+export function getReadableIndicatorColor(
+  color: ColorInput,
+  surfaceHex: string,
+  dark: boolean,
+  minContrast: number = 1.3,
+): string {
+  const baseHex: string = rgbToHex(color);
+  if (getContrastRatio(baseHex, surfaceHex) >= minContrast) {
+    return typeof color === "string" && EXACT_HEX_6.test(color.trim())
+      ? color.trim()
+      : baseHex;
+  }
+
+  const targetContrast: number = Math.max(minContrast, 2.5);
+  const target: [number, number, number] = dark
+    ? [242, 244, 247]
+    : [16, 24, 40];
+
+  for (let step: number = 1; step <= 10; step++) {
+    const candidate: string = mixHex(baseHex, target, step * 0.08);
+    if (getContrastRatio(candidate, surfaceHex) >= targetContrast) {
+      return candidate;
+    }
+  }
+
+  return mixHex(baseHex, target, 0.85);
+}

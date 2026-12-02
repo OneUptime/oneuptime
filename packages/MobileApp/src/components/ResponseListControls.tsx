@@ -105,6 +105,12 @@ export function ViewSwitch<T extends string>({
   onSelect: (key: T) => void;
 }): React.JSX.Element {
   const { theme } = useTheme();
+  const trackBg: string = theme.dark
+    ? theme.colors.backgroundSecondary
+    : theme.colors.backgroundTertiary;
+  const activeBg: string = theme.dark
+    ? theme.colors.backgroundTertiary
+    : theme.colors.backgroundElevated;
   return (
     <View
       testID="response-view-switch"
@@ -113,7 +119,10 @@ export function ViewSwitch<T extends string>({
         padding: 3,
         gap: 3,
         borderRadius: radius.md,
-        backgroundColor: theme.colors.backgroundTertiary,
+        backgroundColor: trackBg,
+        ...(theme.dark
+          ? { borderWidth: 1, borderColor: theme.colors.borderSubtle }
+          : {}),
       }}
     >
       {options.map((option: ViewOption<T>): React.JSX.Element => {
@@ -142,10 +151,13 @@ export function ViewSwitch<T extends string>({
                 paddingHorizontal: spacing.sm,
                 borderRadius: radius.md - 3,
                 backgroundColor: active
-                  ? theme.colors.backgroundElevated
+                  ? activeBg
                   : pressed
                     ? withAlpha(theme.colors.textPrimary, 0.06)
                     : "transparent",
+                ...(active && theme.dark
+                  ? { borderWidth: 1, borderColor: theme.colors.borderDefault }
+                  : {}),
                 ...(active ? elevation("card", theme.dark) : {}),
               };
             }}
