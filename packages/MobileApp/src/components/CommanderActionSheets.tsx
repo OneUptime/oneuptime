@@ -28,11 +28,14 @@ import {
   updateAlertSeverity,
   updateIncidentSeverity,
   updateRecordLabels,
+  updateRecordSeverity,
+  type CommanderRecordKind,
   type OnCallDutyPolicySummary,
   type RecordTeamOwnerRow,
   type RecordUserOwnerRow,
   type SeverityOption,
 } from "../api/incidentCommander";
+import type { FilterableList } from "../filters/recordFilters";
 import {
   fetchLabels,
   fetchTeams,
@@ -50,6 +53,32 @@ import GradientButton from "./GradientButton";
 import SearchField from "./SearchField";
 import UserPickerModal from "./UserPickerModal";
 
+function getRecordDisplayLabel(kind: CommanderRecordKind): string {
+  switch (kind) {
+    case "incident":
+      return "incident";
+    case "alert":
+      return "alert";
+    case "incident-episode":
+      return "incident episode";
+    case "alert-episode":
+      return "alert episode";
+  }
+}
+
+function getFilterableListForKind(kind: CommanderRecordKind): FilterableList {
+  switch (kind) {
+    case "incident":
+      return "incidents";
+    case "alert":
+      return "alerts";
+    case "incident-episode":
+      return "incidentEpisodes";
+    case "alert-episode":
+      return "alertEpisodes";
+  }
+}
+
 /*
  * ---------------------------------------------------------------------------
  * Severity Picker Sheet
@@ -58,7 +87,7 @@ import UserPickerModal from "./UserPickerModal";
 
 interface SeverityPickerSheetProps {
   visible: boolean;
-  kind: "incident" | "alert";
+  kind: CommanderRecordKind;
   projectId: string;
   recordId: string;
   currentSeverityId?: string;
@@ -87,7 +116,7 @@ export function SeverityPickerSheet({
     setLoadError(null);
     try {
       const list: SeverityOption[] =
-        kind === "incident"
+        kind === "incident" || kind === "incident-episode"
           ? await fetchIncidentSeverities(projectId)
           : await fetchAlertSeverities(projectId);
       setOptions(list);
@@ -116,8 +145,10 @@ export function SeverityPickerSheet({
     try {
       if (kind === "incident") {
         await updateIncidentSeverity(projectId, recordId, selectedId);
-      } else {
+      } else if (kind === "alert") {
         await updateAlertSeverity(projectId, recordId, selectedId);
+      } else {
+        await updateRecordSeverity(projectId, kind, recordId, selectedId);
       }
       await onUpdated();
       onClose();
@@ -132,7 +163,7 @@ export function SeverityPickerSheet({
     <CaseSheet
       visible={visible}
       title="Change Severity"
-      description={`Select the severity level for this ${kind}.`}
+      description={`Select the severity level for this ${getRecordDisplayLabel(kind)}.`}
       icon="flame-outline"
       iconColor={theme.colors.statusWarning}
       dismissible={!saving}
@@ -238,7 +269,7 @@ export function SeverityPickerSheet({
 
 interface OwnersManagerSheetProps {
   visible: boolean;
-  kind: "incident" | "alert";
+  kind: CommanderRecordKind;
   projectId: string;
   recordId: string;
   onUpdated: () => Promise<void> | void;
@@ -453,7 +484,7 @@ export function OwnersManagerSheet({
       <CaseSheet
         visible={visible && !pickerVisible && !sheetTemporarilyHidden}
         title="Manage Owners"
-        description={`Assign responders and teams responsible for this ${kind}.`}
+        description={`Assign responders and teams responsible for this ${getRecordDisplayLabel(kind)}.`}
         icon="people-outline"
         iconColor={theme.colors.actionPrimary}
         dismissible={mutatingId === null}
@@ -810,7 +841,7 @@ export function OwnersManagerSheet({
 
 interface LabelsManagerSheetProps {
   visible: boolean;
-  kind: "incident" | "alert";
+  kind: CommanderRecordKind;
   projectId: string;
   recordId: string;
   onUpdated: () => Promise<void> | void;
@@ -838,8 +869,7 @@ export function LabelsManagerSheet({
     setLoading(true);
     setLoadError(null);
     try {
-      const listKey: "incidents" | "alerts" =
-        kind === "incident" ? "incidents" : "alerts";
+      const listKey: FilterableList = getFilterableListForKind(kind);
       const [projectLabels, currentLabels]: [LabelOptionItem[], RecordLabel[]] =
         await Promise.all([
           fetchLabels(projectId),
@@ -907,7 +937,7 @@ export function LabelsManagerSheet({
     <CaseSheet
       visible={visible}
       title="Manage Labels"
-      description={`Organize this ${kind} with project labels.`}
+      description={`Organize this ${getRecordDisplayLabel(kind)} with project labels.`}
       icon="pricetags-outline"
       iconColor={theme.colors.actionPrimary}
       dismissible={!saving}
@@ -1091,7 +1121,7 @@ export function LabelsManagerSheet({
 
 interface PageOnCallSheetProps {
   visible: boolean;
-  kind: "incident" | "alert";
+  kind: CommanderRecordKind;
   projectId: string;
   recordId: string;
   onPaged: () => Promise<void> | void;
@@ -1165,7 +1195,7 @@ export function PageOnCallSheet({
       onClose();
       Alert.alert(
         "On-Call Paged",
-        `Triggered "${selectedPolicy.name}" for this ${kind}.`,
+        `Triggered "${selectedPolicy.name}" for this ${getRecordDisplayLabel(kind)}.`,
       );
     } catch (err: unknown) {
       Alert.alert(
@@ -1183,7 +1213,7 @@ export function PageOnCallSheet({
     <CaseSheet
       visible={visible}
       title="Page On-Call Policy"
-      description={`Bring in another responder team by triggering an on-call policy for this ${kind}.`}
+      description={`Bring in another responder team by triggering an on-call policy for this ${getRecordDisplayLabel(kind)}.`}
       icon="megaphone-outline"
       iconColor={theme.colors.actionPrimary}
       dismissible={!paging}

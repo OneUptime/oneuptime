@@ -43,6 +43,27 @@ describe("webRecordLink", () => {
       "mon-3",
       "https://acme.internal/oneuptime/dashboard/proj-3/monitors/mon-3",
     ],
+    [
+      "incident-episode",
+      "https://oneuptime.com",
+      "proj-1",
+      "ep-1",
+      "https://oneuptime.com/dashboard/proj-1/incidents/episodes/ep-1",
+    ],
+    [
+      "alert-episode",
+      "https://oneuptime.com/",
+      "proj-2",
+      "aep-2",
+      "https://oneuptime.com/dashboard/proj-2/alerts/episodes/aep-2",
+    ],
+    [
+      "security-case",
+      "https://oneuptime.com",
+      "proj-4",
+      "case-9",
+      "https://oneuptime.com/dashboard/proj-4/security-events/cases/case-9",
+    ],
   ])(
     "builds dashboard URL for %s",
     (

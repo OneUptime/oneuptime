@@ -594,7 +594,7 @@ export function ResponseActions({
             disabled={busy}
             accessibilityRole="button"
             accessibilityLabel={
-              isActionSpinning
+              busy
                 ? action.busyAccessibilityLabel ?? action.accessibilityLabel
                 : action.accessibilityLabel
             }

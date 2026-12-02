@@ -124,6 +124,13 @@ export interface IncidentItem
   incidentSeverity: NamedEntityWithColor &
     RequiredModelFields<IncidentSeverity, "_id" | "name">;
   monitors: Array<NamedEntity & RequiredModelFields<Monitor, "_id" | "name">>;
+  incidentEpisodeId?: string | null;
+  incidentEpisode?: {
+    _id: string;
+    title?: string;
+    episodeNumber?: number;
+    episodeNumberWithPrefix?: string;
+  } | null;
   projectId?: string;
 }
 
@@ -153,6 +160,13 @@ export interface AlertItem
   alertSeverity: NamedEntityWithColor &
     RequiredModelFields<AlertSeverity, "_id" | "name">;
   monitor: NamedEntity | null;
+  alertEpisodeId?: string | null;
+  alertEpisode?: {
+    _id: string;
+    title?: string;
+    episodeNumber?: number;
+    episodeNumberWithPrefix?: string;
+  } | null;
   projectId?: string;
 }
 

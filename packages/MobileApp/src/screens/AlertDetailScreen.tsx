@@ -3,16 +3,19 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  Pressable,
+  Text,
   View,
   type ViewStyle,
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import type {
   NativeStackNavigationProp,
   NativeStackScreenProps,
 } from "@react-navigation/native-stack";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
-import { spacing } from "../theme/tokens";
+import { spacing, typography } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
@@ -69,7 +72,7 @@ import type {
 } from "../navigation/types";
 import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
-import type { AlertState, NoteItem } from "../api/types";
+import type { AlertItem, AlertState, NoteItem } from "../api/types";
 import AddNoteModal from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
@@ -637,6 +640,19 @@ export default function AlertDetailScreen({
       timeline: stateTimeline,
       states,
     });
+  const parentEpisodeId: string | null =
+    alert.alertEpisode?._id ?? alert.alertEpisodeId ?? null;
+  const parentEpisodeLabel: string = (() => {
+    const ep: AlertItem["alertEpisode"] = alert.alertEpisode;
+    const epNum: string =
+      ep?.episodeNumberWithPrefix ||
+      (ep?.episodeNumber !== undefined ? `#${ep.episodeNumber}` : "");
+    const epTitle: string = toPlainText(ep?.title).trim();
+    if (epNum && epTitle) {
+      return `${epNum} · ${epTitle}`;
+    }
+    return epTitle || epNum || "View parent episode";
+  })();
 
   /*
    * Acknowledge again first while the reader is paged again, then the
@@ -908,6 +924,70 @@ export default function AlertDetailScreen({
             monitors={[alert.monitor]}
             onPressMonitor={handleOpenMonitor}
           />
+        ) : null}
+        {parentEpisodeId ? (
+          <Pressable
+            testID="alert-parent-episode-row"
+            accessibilityRole="button"
+            accessibilityLabel={`Episode: ${parentEpisodeLabel}`}
+            onPress={() => {
+              navigation?.navigate?.("AlertEpisodeDetail", {
+                episodeId: parentEpisodeId,
+                projectId,
+              });
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.lg,
+                minHeight: 44,
+                paddingVertical: spacing.md,
+                opacity: pressed ? 0.65 : 1,
+              };
+            }}
+          >
+            <Text
+              style={{
+                ...typography.subhead,
+                width: 96,
+                flexShrink: 0,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              Episode
+            </Text>
+            <View
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.xs,
+              }}
+            >
+              <Ionicons
+                name="layers-outline"
+                size={15}
+                color={theme.colors.actionPrimary}
+              />
+              <Text
+                numberOfLines={2}
+                style={{
+                  ...typography.subhead,
+                  flex: 1,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {parentEpisodeLabel}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={16}
+                color={theme.colors.textTertiary}
+              />
+            </View>
+          </Pressable>
         ) : null}
         <ResponseInfoRow
           label="Created"

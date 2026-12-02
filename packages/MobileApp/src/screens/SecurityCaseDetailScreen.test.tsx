@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert } from "react-native";
+import { Alert, Linking, Share } from "react-native";
 import {
   act,
   fireEvent,
@@ -1486,5 +1486,51 @@ describe("in dark mode", () => {
     expect(screen.getByTestId("response-guidance")).not.toHaveStyle({
       backgroundColor: lightColors.backgroundElevated,
     });
+  });
+
+  test("Open in Web and Share use the security-events case URL and priorities errors offer retry", async () => {
+    const openUrlSpy: jest.SpiedFunction<typeof Linking.openURL> = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    const shareSpy: jest.SpiedFunction<typeof Share.share> = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+    const refetchPriorities: jest.Mock = jest.fn(async () => {
+      return undefined;
+    });
+    mockPriorities.current = query<SecurityCasePriorityItem[]>([], {
+      isError: true,
+      error: new Error("502 Bad Gateway"),
+      refetch: refetchPriorities as never,
+    });
+
+    await renderScreen();
+
+    expect(
+      screen.getByText("Unable to load the project's case priorities."),
+    ).toBeTruthy();
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Retry priorities" }),
+    );
+    expect(refetchPriorities).toHaveBeenCalledTimes(1);
+
+    await fireEvent.press(screen.getByTestId("security-case-open-web-button"));
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/security-events/cases/${CASE_ID}`,
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("security-case-share-button"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: `https://oneuptime.com/dashboard/${PROJECT_ID}/security-events/cases/${CASE_ID}`,
+        }),
+      );
+    });
+
+    openUrlSpy.mockRestore();
+    shareSpy.mockRestore();
   });
 });

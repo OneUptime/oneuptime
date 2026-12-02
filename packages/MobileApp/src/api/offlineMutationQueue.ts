@@ -71,6 +71,8 @@ export type OfflineMutationPayload =
       projectId: string;
       episodeId: string;
       note: string;
+      isPublic?: boolean;
+      notifySubscribers?: boolean;
     }
   | {
       type: "alert-episode-note";
@@ -271,7 +273,9 @@ function describePayload(payload: OfflineMutationPayload): string {
     case "alert-note":
       return "Alert note";
     case "incident-episode-note":
-      return "Incident episode note";
+      return payload.isPublic
+        ? "Public status update"
+        : "Incident episode note";
     case "alert-episode-note":
       return "Alert episode note";
   }
@@ -455,7 +459,9 @@ async function invalidateQueriesForPayload(
       await Promise.allSettled([
         queryClient.invalidateQueries({
           queryKey: [
-            "incident-episode-notes",
+            payload.isPublic
+              ? "incident-episode-public-notes"
+              : "incident-episode-notes",
             payload.projectId,
             payload.episodeId,
           ],
@@ -681,7 +687,7 @@ export function getPendingNotesForRecord(
       kind === "incident-episode" &&
       p.type === "incident-episode-note" &&
       p.episodeId === recordId &&
-      !wantPublic
+      Boolean(p.isPublic) === wantPublic
     ) {
       result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
     } else if (
