@@ -94,6 +94,8 @@ const INCIDENTS_CARD: Array<NotificationSettingEventType> = [
   E.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION,
   E.SEND_INCIDENT_OWNER_ADDED_NOTIFICATION,
   E.SEND_INCIDENT_MEMBER_ADDED_NOTIFICATION,
+  // Someone mentions you in a postmortem, or in a comment on it (#12074).
+  E.SEND_POSTMORTEM_MENTION_NOTIFICATION,
 ];
 
 let rows: Array<UserNotificationSetting>;
@@ -679,7 +681,7 @@ describe("All events", () => {
     );
 
     await waitFor(() => {
-      expect(updateById).toHaveBeenCalledTimes(5);
+      expect(updateById).toHaveBeenCalledTimes(6);
       expect(create).toHaveBeenCalledTimes(1);
     });
 
@@ -818,7 +820,7 @@ describe("what a tab adds up to", () => {
     await renderPage();
 
     expect(summary()).toHaveTextContent(
-      "You hear about 12 of 12 events on this tab, by Email.",
+      "You hear about 13 of 13 events on this tab, by Email.",
     );
   });
 
@@ -836,10 +838,10 @@ describe("what a tab adds up to", () => {
     await renderPage();
 
     expect(summary()).toHaveTextContent(
-      "You hear about 9 of 12 events on this tab, by Email, SMS and Slack.",
+      "You hear about 10 of 13 events on this tab, by Email, SMS and Slack.",
     );
-    expect(summary()).toHaveAttribute("data-reaching", "9");
-    expect(summary()).toHaveAttribute("data-total", "12");
+    expect(summary()).toHaveAttribute("data-reaching", "10");
+    expect(summary()).toHaveAttribute("data-total", "13");
   });
 
   test("none on says so", async () => {
@@ -880,7 +882,7 @@ describe("what a tab adds up to", () => {
 
     await waitFor(() => {
       expect(summary()).toHaveTextContent(
-        "You hear about 12 of 12 events on this tab, by Email and Slack.",
+        "You hear about 13 of 13 events on this tab, by Email and Slack.",
       );
     });
 
@@ -890,10 +892,10 @@ describe("what a tab adds up to", () => {
       }),
     );
 
-    // Email off for the seven incident events: Incident created still has Slack.
+    // Email off for the eight incident events: Incident created still has Slack.
     await waitFor(() => {
       expect(summary()).toHaveTextContent(
-        "You hear about 6 of 12 events on this tab, by Email and Slack.",
+        "You hear about 6 of 13 events on this tab, by Email and Slack.",
       );
     });
   });
@@ -919,7 +921,7 @@ describe("what a tab adds up to", () => {
     await renderPage();
 
     expect(summary()).toHaveTextContent(
-      "Sie werden über 12 von 12 Ereignissen auf diesem Tab benachrichtigt, per E-Mail.",
+      "Sie werden über 13 von 13 Ereignissen auf diesem Tab benachrichtigt, per E-Mail.",
     );
   });
 
@@ -930,7 +932,7 @@ describe("what a tab adds up to", () => {
 
     await renderPage();
 
-    expect(summary().textContent).toContain("۱۲");
+    expect(summary().textContent).toContain("۱۳");
     expect(summary().textContent).not.toMatch(/[0-9]/);
   });
 });

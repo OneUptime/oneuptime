@@ -177,3 +177,20 @@ export const INCIDENT_POSTMORTEM_FORM_FIELDS: Fields<Incident> = [
     showIf: isPublishing,
   },
 ];
+
+/*
+ * The postmortem's publishing, now that what it says is written on its page,
+ * together (#12072): its attachments and whether the status page shows it -
+ * the form above without the note, on one page: two fields, and the two
+ * publishing asks only while it is switched on.
+ */
+export const INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS: Fields<Incident> =
+  INCIDENT_POSTMORTEM_FORM_FIELDS.filter(
+    (field: Fields<Incident>[number]): boolean => {
+      return !(field.field && "postmortemNote" in field.field);
+    },
+  ).map((field: Fields<Incident>[number]): Fields<Incident>[number] => {
+    const withoutStep: Fields<Incident>[number] = { ...field };
+    delete withoutStep.stepId;
+    return withoutStep;
+  });

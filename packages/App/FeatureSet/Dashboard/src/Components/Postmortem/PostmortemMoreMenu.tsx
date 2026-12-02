@@ -7,6 +7,11 @@ import React, { FunctionComponent, ReactElement } from "react";
 import { GENERATE_WITH_AI } from "./PostmortemEmptyState";
 
 export const APPLY_TEMPLATE: string = translationKey("Apply Template");
+export const INSERT_INCIDENT_TIMELINE: string = translationKey(
+  "Insert Incident Timeline",
+);
+export const COPY_AS_MARKDOWN: string = translationKey("Copy as Markdown");
+export const DOWNLOAD_MARKDOWN: string = translationKey("Download Markdown");
 export const POSTMORTEM_MORE_OPTIONS: string = translationKey(
   "More postmortem options",
 );
@@ -18,6 +23,14 @@ export interface ComponentProps {
   isAiOffered: boolean;
   onApplyTemplate: () => void;
   onGenerateWithAI: () => void;
+  /*
+   * The postmortem written together (#12072): the incident's timeline put
+   * into it, while it may be written; and what it says, as Markdown, to
+   * copy or download, for anyone who reads it.
+   */
+  onInsertTimeline?: (() => void) | undefined;
+  onCopyMarkdown?: (() => void) | undefined;
+  onDownloadMarkdown?: (() => void) | undefined;
 }
 
 /*
@@ -28,11 +41,17 @@ export const hasPostmortemMoreMenuItems: (data: {
   writeGate: PermissionGateResult;
   hasTemplates: boolean;
   isAiOffered: boolean;
+  hasExport?: boolean | undefined;
 }) => boolean = (data: {
   writeGate: PermissionGateResult;
   hasTemplates: boolean;
   isAiOffered: boolean;
+  hasExport?: boolean | undefined;
 }): boolean => {
+  if (data.hasExport) {
+    return true;
+  }
+
   if (!data.writeGate.isAllowed && !data.writeGate.disabledReason) {
     return false;
   }
@@ -51,13 +70,33 @@ export const hasPostmortemMoreMenuItems: (data: {
 const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  if (!hasPostmortemMoreMenuItems(props)) {
+  const hasExport: boolean = Boolean(
+    props.onCopyMarkdown || props.onDownloadMarkdown,
+  );
+
+  if (!hasPostmortemMoreMenuItems({ ...props, hasExport: hasExport })) {
     return <></>;
   }
 
   const items: Array<ReactElement> = [];
+  const isWritable: boolean =
+    props.writeGate.isAllowed || Boolean(props.writeGate.disabledReason);
 
-  if (props.hasTemplates) {
+  if (props.onInsertTimeline && isWritable) {
+    items.push(
+      <MoreMenuItem
+        key="insert-timeline"
+        text={INSERT_INCIDENT_TIMELINE}
+        icon={IconProp.Clock}
+        isDisabled={!props.writeGate.isAllowed}
+        tooltip={props.writeGate.disabledReason}
+        dataTestId="postmortem-insert-timeline"
+        onClick={props.onInsertTimeline}
+      />,
+    );
+  }
+
+  if (props.hasTemplates && isWritable) {
     items.push(
       <MoreMenuItem
         key="apply-template"
@@ -71,7 +110,7 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
     );
   }
 
-  if (props.isAiOffered) {
+  if (props.isAiOffered && isWritable) {
     items.push(
       <MoreMenuItem
         key="generate-with-ai"
@@ -81,6 +120,30 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
         tooltip={props.writeGate.disabledReason}
         dataTestId="postmortem-generate-with-ai"
         onClick={props.onGenerateWithAI}
+      />,
+    );
+  }
+
+  if (props.onCopyMarkdown) {
+    items.push(
+      <MoreMenuItem
+        key="copy-markdown"
+        text={COPY_AS_MARKDOWN}
+        icon={IconProp.ClipboardDocument}
+        dataTestId="postmortem-copy-markdown"
+        onClick={props.onCopyMarkdown}
+      />,
+    );
+  }
+
+  if (props.onDownloadMarkdown) {
+    items.push(
+      <MoreMenuItem
+        key="download-markdown"
+        text={DOWNLOAD_MARKDOWN}
+        icon={IconProp.Download}
+        dataTestId="postmortem-download-markdown"
+        onClick={props.onDownloadMarkdown}
       />,
     );
   }
