@@ -244,7 +244,8 @@ describe("MonitorType keywords", () => {
       ["query", MonitorType.SQLQuery],
       ["row count", MonitorType.SQLQuery],
       ["heartbeat", MonitorType.IncomingRequest],
-      ["cron", MonitorType.IncomingRequest],
+      // A scheduled job's own monitor, with its start, success and fail pings.
+      ["cron", MonitorType.CronJob],
       ["webhook", MonitorType.IncomingRequest],
       ["tls", MonitorType.SSLCertificate],
       ["cert", MonitorType.SSLCertificate],
