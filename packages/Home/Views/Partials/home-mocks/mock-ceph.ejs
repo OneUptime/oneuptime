@@ -1,0 +1,253 @@
+<%#
+  A Ceph cluster's overview page in the Dashboard: ceph-prod-east with one
+  down OSD (osd.14) causing 18 degraded and 4 undersized PGs on rbd-vms,
+  drawn after the real Ceph cluster overview (ResourceHeroLayout, Needs
+  attention, 4 golden metric tiles, OSD States matrix, and Placement Group
+  States beside Client IOPS & Apply Latency).
+-%>
+<%
+  const specChips = [
+    { label: '47/48 OSDs up', tone: 'bg-gray-100 text-gray-700 ring-gray-200' },
+    { label: '1 down ›', tone: 'bg-red-50 font-semibold text-red-700 ring-red-200' },
+    { label: '3/3 mons in quorum', tone: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+    { label: '6 pools', tone: 'bg-gray-100 text-gray-700 ring-gray-200' },
+    { label: '18.2.4 (reef)', tone: 'bg-gray-100 font-mono text-gray-600 ring-gray-200' },
+  ];
+
+  const attentionItems = [
+    {
+      kind: 'OSD',
+      kindTone: 'bg-red-50 text-red-700 ring-red-200',
+      name: 'osd.14',
+      context: 'host ceph-node-04',
+      detail: 'Down + In · failed 8 minutes ago · 18 degraded PGs',
+      bar: 'bg-red-500',
+      pill: 'Critical',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+    },
+    {
+      kind: 'Pool',
+      kindTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      name: 'rbd-vms',
+      context: 'replicated 3×',
+      detail: '18 degraded PGs · 4 undersized PGs · recovering at 410 MB/s',
+      bar: 'bg-amber-500',
+      pill: 'Warning',
+      pillTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+  ];
+
+  const goldenTiles = [
+    {
+      label: 'Capacity Used',
+      value: '72.4%',
+      valueTone: 'text-gray-950',
+      sub: '115.8 of 160 TiB — 85% in ~42d',
+      pill: '',
+      pillTone: '',
+      barWidth: 'w-[72%]',
+      barColor: 'bg-blue-500',
+    },
+    {
+      label: 'OSDs Up',
+      value: '47/48',
+      valueTone: 'text-gray-950',
+      sub: '48 in',
+      pill: '1 down ›',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      barWidth: 'w-[98%]',
+      barColor: 'bg-amber-500',
+    },
+    {
+      label: 'Mons In Quorum',
+      value: '3/3',
+      valueTone: 'text-gray-950',
+      sub: 'monitor daemons',
+      pill: '',
+      pillTone: '',
+      barWidth: 'w-full',
+      barColor: 'bg-emerald-500',
+    },
+    {
+      label: 'Problem PGs',
+      value: '22',
+      valueTone: 'text-amber-700',
+      sub: '18 degraded, 4 undersized',
+      pill: '1 pool ›',
+      pillTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      barWidth: 'w-[22%]',
+      barColor: 'bg-amber-500',
+    },
+  ];
+
+  const osdMatrix = [
+    { label: 'Up + In', count: '47', note: 'healthy', box: 'border-emerald-200 bg-emerald-50/70', valueTone: 'text-emerald-700', dot: 'bg-emerald-500' },
+    { label: 'Up + Out', count: '0', note: 'draining', box: 'border-sky-200 bg-sky-50/60', valueTone: 'text-sky-700', dot: 'bg-sky-500' },
+    { label: 'Down + In', count: '1', note: 'failed, still mapped', box: 'border-red-200 bg-red-50/80', valueTone: 'text-red-700', dot: 'bg-red-500' },
+    { label: 'Down + Out', count: '0', note: 'removed', box: 'border-gray-200 bg-gray-50', valueTone: 'text-gray-600', dot: 'bg-gray-400' },
+  ];
+
+  const pgSegments = [
+    { label: 'Active + Clean', count: '1,002', width: 'w-[93%]', bar: 'bg-emerald-500', dot: 'bg-emerald-500' },
+    { label: 'Degraded PGs', count: '18', width: 'w-[5%]', bar: 'bg-amber-400', dot: 'bg-amber-400' },
+    { label: 'Undersized PGs', count: '4', width: 'w-[2%]', bar: 'bg-orange-500', dot: 'bg-orange-500' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Ceph cluster overview for ceph-prod-east: Connected and Degraded on Ceph 18.2.4 reef, with 47 of 48 OSDs up and 3 of 3 monitors in quorum. Needs attention flags osd.14 on host ceph-node-04 as Down and In for 8 minutes and pool rbd-vms with 18 degraded and 4 undersized placement groups recovering at 410 MB per second. Golden metric tiles show 72.4% capacity used (115.8 of 160 TiB, reaching 85% in about 42 days), 47 of 48 OSDs up, 3 of 3 monitors in quorum, and 22 problem PGs. Below are the 4-state OSD matrix, the placement group stacked bar across 1,024 PGs, and the client IOPS and apply latency chart.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Ceph <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">ceph-prod-east</span></div>
+
+      <!-- ResourceHeroLayout card -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-gradient-to-r from-red-50 via-white to-white p-4 shadow-sm">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 items-start gap-3">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-red-50 text-red-600 ring-1 ring-inset ring-red-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75m16.5 0v3.75C20.25 16.153 16.556 18 12 18s-8.25-1.847-8.25-4.125v-3.75m16.5 0c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125" /></svg>
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-[16px] font-semibold tracking-tight text-gray-950">ceph-prod-east</p>
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected</span>
+                <span class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200"><span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded ›</span>
+              </div>
+              <p class="mt-0.5 truncate font-mono text-[10.5px] text-gray-500">fsid: 9a4e12f0-8c3b-4d7e-b21a-6c9d11e042a8 <span class="font-sans text-gray-400">· Last seen 9s ago</span></p>
+            </div>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-600 shadow-sm">
+            <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+            Auto-refresh: 30s
+          </span>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2.5">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] ring-1 ring-inset <%= chip.tone %>"><%= chip.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
+          <div class="flex items-center gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <span class="text-[11px] text-gray-500">Most urgent cluster issues first.</span>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">1 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center gap-3 px-4 py-2">
+            <span class="h-7 w-1 flex-none rounded-full <%= item.bar %>"></span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide ring-1 ring-inset <%= item.kindTone %>"><%= item.kind %></span>
+                <span class="font-mono text-[12px] font-semibold text-gray-950"><%= item.name %></span>
+                <span class="text-[11px] text-gray-400">(<%= item.context %>)</span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-gray-600"><%= item.detail %></p>
+            </div>
+            <span class="inline-flex flex-none items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= item.pillTone %>"><span class="h-1.5 w-1.5 rounded-full <%= item.dot %>"></span><%= item.pill %></span>
+            <svg class="h-3.5 w-3.5 flex-none text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 4 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 shadow-sm">
+          <div class="flex items-center justify-between gap-1">
+            <p class="truncate text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+            <% if (tile.pill) { -%>
+            <span class="flex-none rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset <%= tile.pillTone %>"><%= tile.pill %></span>
+            <% } -%>
+          </div>
+          <p class="mt-1 text-[20px] font-semibold leading-tight tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-0.5 truncate text-[10px] text-gray-500"><%= tile.sub %></p>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.barWidth %> <%= tile.barColor %>"></div>
+          </div>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- OSD States matrix -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white px-4 py-3 shadow-sm">
+        <div class="flex items-baseline justify-between gap-2">
+          <p class="text-[12.5px] font-semibold text-gray-950">OSD States</p>
+          <p class="text-[10.5px] text-gray-500">Up/in matrix across 48 OSDs.</p>
+        </div>
+        <div class="mt-2 grid grid-cols-4 gap-2">
+          <% osdMatrix.forEach(function (cell) { -%>
+          <div class="rounded-lg border px-3 py-2 <%= cell.box %>">
+            <div class="flex items-center justify-between gap-1">
+              <span class="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-gray-700"><span class="h-1.5 w-1.5 rounded-full <%= cell.dot %>"></span><%= cell.label %></span>
+              <span class="text-[15px] font-semibold tabular-nums <%= cell.valueTone %>"><%= cell.count %></span>
+            </div>
+            <p class="mt-0.5 truncate text-[9.5px] text-gray-500"><%= cell.note %></p>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Placement Group States + Client IOPS / Apply Latency -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <div class="col-span-6 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Placement Group States</p>
+            <span class="text-[10px] font-medium text-amber-700">22 recovering</span>
+          </div>
+          <p class="mt-0.5 text-[10.5px] text-gray-500">1,024 placement groups (1,024 active).</p>
+          <div class="mt-3 flex h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <% pgSegments.forEach(function (seg) { -%>
+            <span class="h-full <%= seg.width %> <%= seg.bar %>"></span>
+            <% }); -%>
+          </div>
+          <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
+            <% pgSegments.forEach(function (seg) { -%>
+            <span class="inline-flex items-center gap-1.5 text-[10.5px] text-gray-700"><span class="h-2 w-2 rounded-full <%= seg.dot %>"></span><%= seg.label %> <span class="font-semibold tabular-nums text-gray-900">(<%= seg.count %>)</span></span>
+            <% }); -%>
+          </div>
+        </div>
+
+        <div class="col-span-6 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Client IOPS &amp; Apply Latency</p>
+            <span class="font-mono text-[10px] text-gray-500">1.8 ms commit</span>
+          </div>
+          <p class="mt-0.5 text-[10.5px] text-gray-500">18.4k read · 9.2k write IOPS · 1.8 ms commit</p>
+          <svg class="mt-2 h-[64px] w-full" viewBox="0 0 320 68" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mock-ceph-read" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ef4444" stop-opacity="0.16" />
+                <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="18" x2="320" y2="18" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="40" x2="320" y2="40" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="60" x2="320" y2="60" stroke="#f3f4f6" stroke-width="1" />
+            <path d="M0,30 L28,26 L56,28 L84,22 L112,25 L140,18 L168,21 L196,15 L224,20 L252,16 L280,19 L320,17 L320,68 L0,68 Z" fill="url(#mock-ceph-read)" />
+            <polyline fill="none" stroke="#ef4444" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,30 28,26 56,28 84,22 112,25 140,18 168,21 196,15 224,20 252,16 280,19 320,17" />
+            <polyline fill="none" stroke="#3b82f6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,48 28,46 56,49 84,44 112,47 140,42 168,45 196,40 224,43 252,41 280,44 320,42" />
+          </svg>
+          <div class="mt-1 flex items-center justify-between text-[9.5px] text-gray-500">
+            <span class="inline-flex items-center gap-3">
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>Read IOPS</span>
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-blue-500"></span>Write IOPS</span>
+            </span>
+            <span class="text-gray-400">Past 1 hour</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
