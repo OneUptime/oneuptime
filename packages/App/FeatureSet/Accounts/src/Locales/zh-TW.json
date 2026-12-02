@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "聯絡方式",
-    "privacyAndTerms": "隱私與條款"
+    "privacyAndTerms": "隱私與條款",
+    "theme": {
+      "label": "主題",
+      "light": "淺色",
+      "dark": "深色",
+      "system": "系統"
+    }
   },
   "captcha": {
     "title": "人機驗證",
@@ -128,7 +134,10 @@
       "none": "如果您遺失驗證器應用程式或安全金鑰，管理員必須先重設雙重驗證，您才能再次登入。",
       "generate": "產生備用代碼",
       "skip": "暫時略過",
-      "generateFailed": "未傳回任何備用代碼。請前往「使用者設定檔 > 雙重驗證」再試一次。"
+      "generateFailed": "未傳回任何備用代碼。請前往「使用者設定檔 > 雙重驗證」再試一次。",
+      "copy": "複製代碼",
+      "copied": "已複製",
+      "copyFailed": "您的瀏覽器不允許此頁面複製代碼。代碼已在上方選取，您可以自行複製。"
     },
     "magicLink": {
       "title": "完成登入",
@@ -187,7 +196,9 @@
     "submitButton": "傳送密碼重設連結",
     "rememberPasswordPrompt": "記得您的密碼？",
     "loginLink": "登入。",
-    "cannotEmail": "此伺服器尚無法傳送電子郵件，因此無法寄給您重設密碼的連結。請聯絡伺服器管理員為您重設密碼。"
+    "cannotEmail": "此伺服器尚無法傳送電子郵件，因此無法寄給您重設密碼的連結。請聯絡伺服器管理員為您重設密碼。",
+    "sentTitle": "請查看您的電子郵件",
+    "tryAnotherEmail": "嘗試其他電子郵件"
   },
   "magicLink": {
     "title": "使用連結登入",

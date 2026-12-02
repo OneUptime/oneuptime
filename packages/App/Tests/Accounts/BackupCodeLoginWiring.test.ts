@@ -511,6 +511,9 @@ const RECOVERY_KEYS: Array<string> = [
  */
 const SAVE_CODE_KEYS: Array<string> = [
   "login.backupCodes.continue",
+  "login.backupCodes.copied",
+  "login.backupCodes.copy",
+  "login.backupCodes.copyFailed",
   "login.backupCodes.download",
   "login.backupCodes.fileHeading",
   "login.backupCodes.fileInstruction",
