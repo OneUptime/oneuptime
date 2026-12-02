@@ -2,6 +2,7 @@ import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
@@ -9,7 +10,10 @@ import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import {
+  isRecordNameAsWritten,
+  recordNameInSentence,
+} from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
@@ -150,10 +154,6 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
 
   const isDisabled: boolean = Boolean(props.config.isDisabled || isUpdating);
 
-  const severityDisplayName: string = isSeverityNameAsWritten
-    ? props.severity.name
-    : translateLabel(props.severity.name);
-
   return (
     <>
       <button
@@ -169,7 +169,12 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
          */
         aria-label={translator.translateTemplate(
           "Change severity: {{severity}}",
-          { severity: severityDisplayName },
+          {
+            severity: recordNameInSentence(
+              props.config.severityList,
+              props.severity.name,
+            ),
+          },
         )}
         title={translateLabel("Change severity")}
         disabled={isDisabled}
@@ -232,7 +237,9 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
                 className="space-y-1.5 px-3 py-2 text-xs text-red-700"
                 data-testid="event-severity-picker-error"
               >
-                <p className="break-words">{loadError}</p>
+                <p className="break-words">
+                  <ErrorInSentence message={loadError} showWhereToLook={true} />
+                </p>
                 <button
                   type="button"
                   onClick={() => {
@@ -317,7 +324,7 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
                 className="border-t border-red-100 bg-red-50 px-3 py-2 text-xs text-red-700"
                 data-testid="event-severity-picker-update-error"
               >
-                {updateError}
+                <ErrorInSentence message={updateError} showWhereToLook={true} />
               </div>
             )}
           </div>

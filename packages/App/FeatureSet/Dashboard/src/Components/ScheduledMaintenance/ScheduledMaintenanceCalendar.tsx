@@ -53,6 +53,7 @@ import Calendar, {
 } from "Common/UI/Components/Calendar/Calendar";
 import { CalendarEventAppearance } from "Common/UI/Components/Calendar/CalendarEventTone";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import {
@@ -841,7 +842,10 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
               role="alert"
               data-testid="maintenance-calendar-popover-error"
             >
-              {transitionError}
+              <ErrorInSentence
+                message={transitionError}
+                showWhereToLook={true}
+              />
             </p>
           )}
 
