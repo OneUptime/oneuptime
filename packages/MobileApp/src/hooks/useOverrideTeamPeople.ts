@@ -82,9 +82,15 @@ export function useOverrideTeamPeople(data: {
     };
   }
 
+  const rawMembersByTeam: unknown = people.data?.membersByTeam;
+  const membersByTeam: ReadonlyMap<string, ReadonlySet<string>> | null =
+    rawMembersByTeam instanceof Map
+      ? (rawMembersByTeam as ReadonlyMap<string, ReadonlySet<string>>)
+      : null;
+
   return {
     users: people.data?.users ?? [],
-    membersByTeam: people.data?.membersByTeam ?? null,
+    membersByTeam,
     // Names that could not be read draw no line: the list is kept to the teams all the same.
     teamNames: names.isError ? [] : names.data ?? null,
     isLoading: people.isPending,

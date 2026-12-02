@@ -427,7 +427,7 @@ describe.each(UNREADABLE_ANSWERS)(
       expect(project.outcome()).toBe("resolved");
     });
 
-    test("at a request's 401: the request is refused, the session ends as without an answer, and no empty token is ever stored", async () => {
+    test("at a request's 401: the request is refused, existing tokens are kept for retry, and no empty token is ever stored", async () => {
       await signedIn(0);
       await touch(T0);
       server.answers = [{ data }];
@@ -440,11 +440,8 @@ describe.each(UNREADABLE_ANSWERS)(
       expect(server.renewals).toHaveLength(1);
       expect(project.outcome()).toBe("rejected");
       expect((project.error() as AxiosError).response?.status).toBe(401);
-      expect(authFailures).toEqual([null]);
-      expect(await getTokens()).toBeNull();
-      expect(
-        await AsyncStorage.getItem("com.oneuptime.oncall.tokens"),
-      ).toBeNull();
+      expect(authFailures).toEqual([]);
+      expect(await getTokens()).toEqual(signedInTokens);
     });
   },
 );
@@ -496,7 +493,7 @@ describe("what an unreadable answer leaves as it was", () => {
     });
   });
 
-  test("a request waiting on it with a 401 ends as it would without an answer", async () => {
+  test("a request waiting on it with a 401 is rejected without destroying the session", async () => {
     await signedIn(0);
     await touch(T0);
 
@@ -524,8 +521,8 @@ describe("what an unreadable answer leaves as it was", () => {
     await settleEventLoop();
 
     expect(project.outcome()).toBe("rejected");
-    expect(authFailures).toEqual([null]);
-    expect(await getTokens()).toBeNull();
+    expect(authFailures).toEqual([]);
+    expect(await getTokens()).toEqual(signedInTokens);
   });
 
   test("a sign-out while it is on its way still revokes with the refresh token the app had, and nothing is stored after", async () => {

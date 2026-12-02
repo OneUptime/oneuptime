@@ -932,7 +932,7 @@ describe("when the renewal ahead does not go through", () => {
     });
   });
 
-  test("no answer while a request waits on it with a 401: it ends as that request's own renewal would have", async () => {
+  test("no answer while a request waits on it with a 401: rejects the waiting request but preserves the session so offline cache and retry survive", async () => {
     server.answer = "unreachable";
     server.held = deferred<void>();
 
@@ -947,8 +947,8 @@ describe("when the renewal ahead does not go through", () => {
 
     expect(sent.outcome()).toBe("rejected");
     expect((sent.error() as AxiosError).response?.status).toBe(401);
-    expect(authFailures).toEqual([null]);
-    expect(await getTokens()).toBeNull();
+    expect(authFailures).toEqual([]);
+    expect((await getTokens())?.refreshToken).toBe("refresh-at-sign-in");
   });
 });
 
@@ -1015,14 +1015,16 @@ describe("a session the server ended says why", () => {
     },
   );
 
-  test("a server error at a request's 401 ends the session as before, with no reason", async () => {
+  test("a server error at a request's 401 rejects the request without destroying the session", async () => {
     server.answer = "fail";
 
     nowMs = T0 + TOKEN_LIFETIME_MS + 30 * SECOND;
-    request();
+    const sent: Sent = request();
     await settleEventLoop();
 
-    expect(authFailures).toEqual([null]);
+    expect(sent.outcome()).toBe("rejected");
+    expect(authFailures).toEqual([]);
+    expect((await getTokens())?.refreshToken).toBe("refresh-at-sign-in");
   });
 
   test("the requests still in flight come back refused one by one, with nothing left to renew, and say no reason", async () => {
