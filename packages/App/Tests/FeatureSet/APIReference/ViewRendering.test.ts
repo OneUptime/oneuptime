@@ -717,4 +717,27 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
       /data-ref-group-key="resources:Incidents"[\s\S]*?aria-expanded="false"/,
     );
   });
+
+  it("renders Endpoints Overview card, Interactive Schema Explorer, two-column endpoint layout, Code Studio language select, and Response Status Studio (#11973)", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toContain('href="#list-all-monitor"');
+    expect(modelHtml).toContain('href="#get-item-by-id"');
+    expect(modelHtml).toContain('href="#create"');
+    expect(modelHtml).toContain('href="#update"');
+    expect(modelHtml).toContain('href="#delete"');
+    expect(modelHtml).toContain("data-schema-explorer");
+    expect(modelHtml).toContain('id="schema-filter-input"');
+    expect(modelHtml).toContain('data-schema-filter-mode="required"');
+    expect(modelHtml).toContain('data-schema-filter-mode="writable"');
+    expect(modelHtml).toContain('data-schema-filter-mode="readonly"');
+    expect(modelHtml).toContain("2xl:grid-cols-12");
+    expect(modelHtml).toContain("2xl:sticky");
+    expect(modelHtml).toContain("data-code-lang-select");
+    expect(modelHtml).toContain("data-response-studio");
+    expect(modelHtml).toContain('data-response-status="200"');
+    expect(modelHtml).toContain('data-response-status="400"');
+    expect(modelHtml).toContain('data-response-status="401"');
+    expect(modelHtml).toContain('data-response-status="404"');
+  });
 });

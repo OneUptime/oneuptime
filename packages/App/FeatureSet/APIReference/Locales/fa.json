@@ -374,7 +374,18 @@
       "cannotUpdateResource": "این منبع از طریق API قابل به‌روزرسانی نیست",
       "cannotDeleteResource": "این منبع از طریق API قابل حذف نیست",
       "masterAdminOnlyTitle": "فقط API مدیر ارشد",
-      "masterAdminOnlyBody": "این API فقط از طریق توکن API ارشد قابل دسترسی است. می‌توانید یکی را در داشبورد مدیریت بسازید. لطفاً توکن را برای ارسال درخواست به هدر <code>ApiKey</code> اضافه کنید."
+      "masterAdminOnlyBody": "این API فقط از طریق توکن API ارشد قابل دسترسی است. می‌توانید یکی را در داشبورد مدیریت بسازید. لطفاً توکن را برای ارسال درخواست به هدر <code>ApiKey</code> اضافه کنید.",
+      "endpointsOverviewTitle": "نقاط پایانی",
+      "schemaFilterPlaceholder": "فیلتر ویژگی‌ها بر اساس نام، نوع یا توضیح...",
+      "schemaFilterClear": "پاک کردن فیلتر ویژگی‌ها",
+      "schemaFilterAll": "همه",
+      "schemaFilterRequired": "الزامی",
+      "schemaFilterWritable": "قابل نوشتن",
+      "schemaFilterReadOnly": "فقط خواندنی",
+      "schemaFilterEmpty": "هیچ ویژگی با فیلتر شما مطابقت ندارد.",
+      "aggregateFieldsHeading": "فیلدهای aggregateBy",
+      "responseStatusLabel": "وضعیت پاسخ",
+      "codeLanguageSelectAria": "انتخاب زبان کد"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "خواندن لایه‌ها",

@@ -374,7 +374,18 @@
       "cannotUpdateResource": "Denne ressursen kan ikke oppdateres via API-et",
       "cannotDeleteResource": "Denne ressursen kan ikke slettes via API-et",
       "masterAdminOnlyTitle": "Kun Master Admin API",
-      "masterAdminOnlyBody": "Dette API-et kan bare nås gjennom et Master API-token. Du kan opprette ett på admin-dashbordet. Legg tokenet til <code>ApiKey</code>-overskriften for å sende forespørselen."
+      "masterAdminOnlyBody": "Dette API-et kan bare nås gjennom et Master API-token. Du kan opprette ett på admin-dashbordet. Legg tokenet til <code>ApiKey</code>-overskriften for å sende forespørselen.",
+      "endpointsOverviewTitle": "Endepunkter",
+      "schemaFilterPlaceholder": "Filtrer egenskaper etter navn, type eller beskrivelse...",
+      "schemaFilterClear": "Tøm egenskapsfilter",
+      "schemaFilterAll": "Alle",
+      "schemaFilterRequired": "Påkrevd",
+      "schemaFilterWritable": "Skrivbar",
+      "schemaFilterReadOnly": "Skrivebeskyttet",
+      "schemaFilterEmpty": "Ingen egenskaper samsvarer med filteret ditt.",
+      "aggregateFieldsHeading": "aggregateBy-felter",
+      "responseStatusLabel": "Svarstatus",
+      "codeLanguageSelectAria": "Velg kodespråk"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Les lag",

@@ -374,7 +374,18 @@
       "cannotUpdateResource": "Diese Ressource kann nicht über die API aktualisiert werden",
       "cannotDeleteResource": "Diese Ressource kann nicht über die API gelöscht werden",
       "masterAdminOnlyTitle": "Nur Master-Admin-API",
-      "masterAdminOnlyBody": "Auf diese API kann nur über ein Master-API-Token zugegriffen werden. Du kannst eines im Admin-Dashboard erstellen. Bitte füge das Token zum <code>ApiKey</code>-Header hinzu, um die Anfrage zu stellen."
+      "masterAdminOnlyBody": "Auf diese API kann nur über ein Master-API-Token zugegriffen werden. Du kannst eines im Admin-Dashboard erstellen. Bitte füge das Token zum <code>ApiKey</code>-Header hinzu, um die Anfrage zu stellen.",
+      "endpointsOverviewTitle": "Endpunkte",
+      "schemaFilterPlaceholder": "Eigenschaften nach Name, Typ oder Beschreibung filtern...",
+      "schemaFilterClear": "Eigenschaftsfilter leeren",
+      "schemaFilterAll": "Alle",
+      "schemaFilterRequired": "Erforderlich",
+      "schemaFilterWritable": "Beschreibbar",
+      "schemaFilterReadOnly": "Schreibgeschützt",
+      "schemaFilterEmpty": "Keine Eigenschaften entsprechen Ihrem Filter.",
+      "aggregateFieldsHeading": "aggregateBy-Felder",
+      "responseStatusLabel": "Antwortstatus",
+      "codeLanguageSelectAria": "Programmiersprache wählen"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Ebenen lesen",

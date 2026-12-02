@@ -374,7 +374,18 @@
       "cannotUpdateResource": "このリソースはAPI経由で更新することはできません",
       "cannotDeleteResource": "このリソースはAPI経由で削除することはできません",
       "masterAdminOnlyTitle": "マスター管理者API専用",
-      "masterAdminOnlyBody": "このAPIはマスターAPI Token経由でのみアクセスできます。Admin Dashboardで作成できます。リクエストを行うには、トークンを<code>ApiKey</code>ヘッダーに追加してください。"
+      "masterAdminOnlyBody": "このAPIはマスターAPI Token経由でのみアクセスできます。Admin Dashboardで作成できます。リクエストを行うには、トークンを<code>ApiKey</code>ヘッダーに追加してください。",
+      "endpointsOverviewTitle": "エンドポイント",
+      "schemaFilterPlaceholder": "名前・型・説明でプロパティを絞り込む...",
+      "schemaFilterClear": "プロパティフィルターをクリア",
+      "schemaFilterAll": "すべて",
+      "schemaFilterRequired": "必須",
+      "schemaFilterWritable": "書き込み可能",
+      "schemaFilterReadOnly": "読み取り専用",
+      "schemaFilterEmpty": "条件に一致するプロパティはありません。",
+      "aggregateFieldsHeading": "aggregateBy フィールド",
+      "responseStatusLabel": "レスポンスステータス",
+      "codeLanguageSelectAria": "コード言語を選択"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "レイヤーの読み取り",

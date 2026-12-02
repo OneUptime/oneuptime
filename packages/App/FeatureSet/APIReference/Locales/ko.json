@@ -374,7 +374,18 @@
       "cannotUpdateResource": "이 리소스는 API를 통해 업데이트할 수 없습니다",
       "cannotDeleteResource": "이 리소스는 API를 통해 삭제할 수 없습니다",
       "masterAdminOnlyTitle": "Master Admin API 전용",
-      "masterAdminOnlyBody": "이 API는 Master API 토큰을 통해서만 접근할 수 있습니다. Admin Dashboard에서 토큰을 생성할 수 있습니다. 요청을 보내려면 <code>ApiKey</code> 헤더에 토큰을 추가하세요."
+      "masterAdminOnlyBody": "이 API는 Master API 토큰을 통해서만 접근할 수 있습니다. Admin Dashboard에서 토큰을 생성할 수 있습니다. 요청을 보내려면 <code>ApiKey</code> 헤더에 토큰을 추가하세요.",
+      "endpointsOverviewTitle": "엔드포인트",
+      "schemaFilterPlaceholder": "이름, 유형 또는 설명으로 속성 필터링...",
+      "schemaFilterClear": "속성 필터 지우기",
+      "schemaFilterAll": "전체",
+      "schemaFilterRequired": "필수",
+      "schemaFilterWritable": "쓰기 가능",
+      "schemaFilterReadOnly": "읽기 전용",
+      "schemaFilterEmpty": "필터와 일치하는 속성이 없습니다.",
+      "aggregateFieldsHeading": "aggregateBy 필드",
+      "responseStatusLabel": "응답 상태",
+      "codeLanguageSelectAria": "코드 언어 선택"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "레이어 읽기",
