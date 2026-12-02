@@ -1329,6 +1329,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Identity/API/SSO.ts": 2,
         // #9987: "Sign in with SSO" emails an address its organizations' SSO sign-in links.
         "packages/App/FeatureSet/Identity/API/SsoSignInLinks.ts": 1,
+        // #12003: self-service active sessions — revoke one session and revoke all other sessions for the signed-in user.
+        "packages/App/FeatureSet/Identity/API/UserSessions.ts": 2,
         "packages/App/FeatureSet/MCP/OAuth/OAuthRoutes.ts": 7,
         "packages/Common/Server/API/UserTotpAuthAPI.ts": 1,
         "packages/Common/Server/API/UserTwoFactorBackupCodeAPI.ts": 1,
