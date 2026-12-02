@@ -10,6 +10,7 @@ import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/Database
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  ServerExtendedSendingChannel,
   ServerSendingChannel,
   ServerSendingHealth,
 } from "../../../Types/ServerSending/ServerSendingStatus";
@@ -253,5 +254,50 @@ describe("saving a channel's settings", () => {
         [ObjectID.getZeroObjectID()],
       ),
     ).resolves.toBeDefined();
+  });
+
+  test("Meta WhatsApp and Telegram settings forget their own extended sending health on save", async () => {
+    const withExtended: ServerSendingHealth = {
+      ...REMEMBERED,
+      [ServerExtendedSendingChannel.WhatsApp]: {
+        lastSucceededAt: null,
+        lastFailedAt: "2026-12-01T10:00:00.000Z",
+        failingSince: "2026-12-01T09:00:00.000Z",
+        lastFailure: "Token expired",
+      },
+      [ServerExtendedSendingChannel.Telegram]: {
+        lastSucceededAt: null,
+        lastFailedAt: "2026-12-01T10:00:00.000Z",
+        failingSince: "2026-12-01T09:00:00.000Z",
+        lastFailure: "Unauthorized",
+      },
+    };
+
+    findOneById.mockImplementation(async (): Promise<GlobalConfig> => {
+      const config: GlobalConfig = new GlobalConfig();
+      config.serverSendingHealth = JSON.parse(JSON.stringify(withExtended));
+      return config;
+    });
+
+    await hooks.onUpdateSuccess(
+      {
+        updateBy: makeUpdateBy(
+          { telegramBotToken: "999999:NEWTOKEN" },
+          MASTER_ADMIN_PROPS,
+        ),
+        carryForward: undefined,
+      } as unknown as OnUpdate<GlobalConfig>,
+      [ObjectID.getZeroObjectID()],
+    );
+
+    const args: Record<string, any> = updateColumns.mock.calls[0]![0] as Record<
+      string,
+      any
+    >;
+    expect(args["data"]["serverSendingHealth"]).toEqual({
+      email: REMEMBERED.email,
+      sms: REMEMBERED.sms,
+      whatsapp: withExtended.whatsapp,
+    });
   });
 });
