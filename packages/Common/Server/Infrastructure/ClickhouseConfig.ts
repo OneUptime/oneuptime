@@ -235,6 +235,15 @@ const migrationRequestTimeoutInMs: number = Math.max(
 export const migrationDataSourceOptions: ClickHouseClientConfigOptions = {
   ...options,
   request_timeout: migrationRequestTimeoutInMs,
+  /*
+   * Keep the migration / maintenance pool bounded: ClickhouseMigrationInstance
+   * is connected on runtime pods too (for compliance erasure, retention,
+   * pinning, and emergency disk pruning jobs) and opens HTTP sockets lazily on
+   * demand with zero background load at rest. Capping max_open_connections at 2
+   * bounds socket fan-out across large pod fleets while still letting two
+   * concurrent statements overlap per pod.
+   */
+  max_open_connections: Math.max(1, Math.min(MaxClickhouseConnections, 2)),
 };
 
 export const testDataSourceOptions: ClickHouseClientConfigOptions =
