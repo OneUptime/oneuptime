@@ -4868,5 +4868,8 @@
   "Not set (English)": "Não definido (inglês)",
   "Preferred language for the Dashboard and notifications.": "Idioma preferido para o painel e notificações.",
   "Added by admin · Unverified": "Adicionado pelo administrador · Não verificado",
-  "Unverified": "Não verificado"
+  "Unverified": "Não verificado",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Jobs aguardando um horário futuro de execução, incluindo jobs cron recorrentes agendados e novas tentativas atrasadas. Uma contagem igual aos seus jobs recorrentes agendados é normal.",
+  "{{count}} scheduled repeatable jobs": "{{count}} jobs recorrentes agendados",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} job recorrente agendado"
 }

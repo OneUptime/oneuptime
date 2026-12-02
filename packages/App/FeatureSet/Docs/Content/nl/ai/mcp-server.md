@@ -84,6 +84,23 @@ Voeg dit toe aan je MCP-configuratie (zie [VS Code met GitHub Copilot](#vs-code-
   }
 }
 ```
+@tab ChatGPT
+Open in ChatGPT Instellingen > Apps en connectors, kies Maken en voer `https://oneuptime.com/mcp` in. ChatGPT vraagt u zich bij OneUptime aan te melden zodra het uw gegevens voor het eerst nodig heeft.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Voer daarna `codex mcp login oneuptime` uit om u aan te melden.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 Elke andere client die MCP-autorisatie ondersteunt, werkt op dezelfde manier: geef hem het adres en hij ontdekt de rest zelf. Zie [Aanmelden (OAuth 2.1)](#aanmelden-oauth-21) voor het protocol.
@@ -205,6 +222,32 @@ De invoervariabele met `"password": true` vraagt om de sleutel wanneer de server
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

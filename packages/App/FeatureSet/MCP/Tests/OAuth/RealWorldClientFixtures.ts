@@ -2,11 +2,11 @@
  * Client ID Metadata Documents published by real MCP clients.
  *
  * Each `document` is the JSON served at its `clientId` URL, copied as fetched
- * on 2026-10-01 (ChatGPT's on 2026-11-17) - including the fields this server
- * does not use (`logo_uri`, `application_type`, `jwks_uri`) and the grant
- * types and authentication methods it does not offer (device code, JWT
- * bearer, `private_key_jwt`), because tolerating those is part of what is
- * being pinned.
+ * on 2026-10-01 (ChatGPT's on 2026-11-17, Antigravity's on 2026-12-02) -
+ * including the fields this server does not use (`logo_uri`,
+ * `application_type`, `jwks_uri`) and the grant types and authentication
+ * methods it does not offer (device code, JWT bearer, `private_key_jwt`),
+ * because tolerating those is part of what is being pinned.
  *
  * `requestedAtRuntime` are redirect URIs the client really sends when it
  * starts authorization; `neverRequested` are near misses that must not match.
@@ -187,9 +187,49 @@ export const CHATGPT: RealWorldClientFixture = {
   ],
 };
 
+/*
+ * Google Antigravity's App, CLI and IDE (2.6.0 and later), which use this
+ * document with a server whose metadata says it reads one, as this one's
+ * does. Its Remote Agents use no document: they register a client of their
+ * own, "Google Antigravity Remote", whose callback is
+ * https://antigravity.google.com/oauth/callback (RegistrationEndpoint.test.ts).
+ */
+export const ANTIGRAVITY: RealWorldClientFixture = {
+  name: "Google Antigravity",
+  clientId: "https://antigravity.google/oauth/client-metadata.json",
+  document: {
+    client_id: "https://antigravity.google/oauth/client-metadata.json",
+    client_name: "Google Antigravity",
+    client_uri: "https://antigravity.google",
+    logo_uri:
+      "https://antigravity.google/assets/image/brand/antigravity-icon__full-color.png",
+    redirect_uris: ["https://antigravity.google/oauth-callback"],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  },
+  expected: {
+    clientName: "Google Antigravity",
+    clientUri: "https://antigravity.google/",
+    redirectUris: ["https://antigravity.google/oauth-callback"],
+  },
+  requestedAtRuntime: ["https://antigravity.google/oauth-callback"],
+  neverRequested: [
+    // Remote Agents' callback belongs to the client they register.
+    "https://antigravity.google.com/oauth/callback",
+    "https://antigravity.google/oauth-callback/",
+    "https://antigravity.google/oauth/callback",
+    "http://antigravity.google/oauth-callback",
+    "https://antigravity.google:8443/oauth-callback",
+    "https://antigravity.google.evil.example/oauth-callback",
+    "https://antigravity.google/oauth-callback?next=https://evil.example",
+  ],
+};
+
 export const REAL_WORLD_CLIENTS: Array<RealWorldClientFixture> = [
   VS_CODE,
   CLAUDE,
   CLAUDE_CODE,
   CHATGPT,
+  ANTIGRAVITY,
 ];

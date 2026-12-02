@@ -38,6 +38,7 @@ export interface LoginResponse {
     email: string;
     name: string;
     isMasterAdmin: boolean;
+    timezone?: string;
   };
   twoFactorRequired?: boolean;
 

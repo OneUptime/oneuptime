@@ -3,7 +3,9 @@ import {
   buildOverrideRequest,
   describeOverride,
   describePolicyScope,
+  getScheduledWindowPresets,
   type BuildOverrideResult,
+  type ScheduledWindowPreset,
 } from "./overrideDraft";
 
 /*
@@ -484,5 +486,44 @@ describe("describePolicyScope", () => {
     expect(describePolicyScope(["Payments", "Checkout", "Platform"])).toBe(
       "Only on Payments, Checkout and Platform.",
     );
+  });
+});
+
+describe("rotation skip overrides and scheduled presets", () => {
+  test("builds a cover-me skip override with routeAlertsToUserId=null when useRotation is true", () => {
+    const result: Extract<BuildOverrideResult, { ok: true }> = expectOk(
+      buildOverrideRequest(
+        {
+          direction: "cover-me",
+          projectId: "project-1",
+          counterpartUserId: null,
+          useRotation: true,
+          durationHours: 4,
+        },
+        ME,
+        NOW,
+      ),
+    );
+
+    expect(result.input.overrideUserId).toBe(ME);
+    expect(result.input.routeAlertsToUserId).toBeNull();
+    expect(describeOverride("cover-me", "a teammate", 4, null, true)).toBe(
+      "Your on-call turns go to the next person in the rotation for the next 4 hours.",
+    );
+  });
+
+  test("returns three valid future scheduled window presets", () => {
+    const presets: ScheduledWindowPreset[] = getScheduledWindowPresets(NOW);
+    expect(
+      presets.map((p: ScheduledWindowPreset) => {
+        return p.key;
+      }),
+    ).toEqual(["tonight", "tomorrow", "weekend"]);
+    for (const preset of presets) {
+      expect(preset.window.startsAt.getTime()).toBeGreaterThan(NOW);
+      expect(preset.window.endsAt.getTime()).toBeGreaterThan(
+        preset.window.startsAt.getTime(),
+      );
+    }
   });
 });

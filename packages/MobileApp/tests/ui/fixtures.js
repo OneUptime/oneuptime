@@ -381,6 +381,211 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
       return reply({ pages: open ? [{ executionLogId: "page-again-" + onCallPage[2], preview: { policyName: "Primary response" }, sentence: "This will immediately page level 2, without waiting.", isPageAgain: true }] : [] });
     }
     if (url.pathname === "/api/status") { return reply({ status: "ok" }); }
+    if (url.pathname === `/api/user/${user._id}/get-item`) {
+      return reply({
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        timezone: "America/Los_Angeles",
+        isMasterAdmin: false,
+      });
+    }
+    if (url.pathname.startsWith("/api/monitor/uptime-summary/")) {
+      const monitorId = decodeURIComponent(url.pathname.split("/").pop() || "monitor-1");
+      const endMs = new Date(now).getTime();
+      const dayMs = 24 * 60 * 60 * 1000;
+      const buckets = Array.from({ length: 90 }, (_, index) => {
+        const daysAgo = 89 - index;
+        const start = new Date(endMs - (daysAgo + 1) * dayMs);
+        const end = new Date(endMs - daysAgo * dayMs);
+        const isDegradedDay = monitorId === "monitor-1" && (daysAgo === 0 || daysAgo === 4 || daysAgo === 19 || daysAgo === 52);
+        const degradedSeconds = daysAgo === 0 ? 1800 : isDegradedDay ? 900 : 0;
+        const operationalSeconds = 86400 - degradedSeconds;
+        return {
+          bucketStart: start.toISOString(),
+          bucketEnd: end.toISOString(),
+          daySeconds: 86400,
+          coveredSeconds: 86400,
+          statusDurations: degradedSeconds > 0
+            ? [
+                { monitorStatusId: "up", seconds: operationalSeconds },
+                { monitorStatusId: "down", seconds: degradedSeconds },
+              ]
+            : [{ monitorStatusId: "up", seconds: 86400 }],
+        };
+      });
+      const makeWindow = (key, days, downSeconds) => {
+        const windowSeconds = days * 86400;
+        return {
+          key,
+          startDate: new Date(endMs - days * dayMs).toISOString(),
+          endDate: now,
+          windowSeconds,
+          coveredSeconds: windowSeconds,
+          statusDurations: downSeconds > 0
+            ? [
+                { monitorStatusId: "up", seconds: windowSeconds - downSeconds },
+                { monitorStatusId: "down", seconds: downSeconds },
+              ]
+            : [{ monitorStatusId: "up", seconds: windowSeconds }],
+        };
+      };
+      const isPrimary = monitorId === "monitor-1";
+      return reply({
+        monitorId,
+        timezone: url.searchParams.get("timezone") || "UTC",
+        generatedAt: now,
+        startDate: buckets[0].bucketStart,
+        endDate: now,
+        buckets,
+        windows: [
+          makeWindow("24h", 1, isPrimary ? 1800 : 0),
+          makeWindow("7d", 7, isPrimary ? 2700 : 0),
+          makeWindow("30d", 30, isPrimary ? 3600 : 0),
+          makeWindow("90d", 90, isPrimary ? 4500 : 0),
+        ],
+        isComplete: true,
+        completeFrom: buckets[0].bucketStart,
+        statuses: [
+          { id: "up", name: "Operational", color: "#16a34a", isOperationalState: true, isOfflineState: false, priority: 1 },
+          { id: "down", name: "Degraded", color: "#f59e0b", isOperationalState: false, isOfflineState: false, priority: 2 },
+        ],
+      });
+    }
+    if (url.pathname === "/api/monitor-probe/get-list") {
+      return reply({
+        data: [
+          {
+            _id: "mp-1",
+            probeId: "probe-us",
+            probe: { _id: "probe-us", name: "US East (Virginia)" },
+            lastMonitoringLog: {
+              "step-1": { isOnline: true, responseTimeInMs: 142, responseCode: 200, monitoredAt: "2026-09-10T09:59:00Z" },
+            },
+          },
+          {
+            _id: "mp-2",
+            probeId: "probe-eu",
+            probe: { _id: "probe-eu", name: "EU West (Frankfurt)" },
+            lastMonitoringLog: {
+              "step-1": { isOnline: true, responseTimeInMs: 186, responseCode: 200, monitoredAt: "2026-09-10T09:59:00Z" },
+            },
+          },
+          {
+            _id: "mp-3",
+            probeId: "probe-ap",
+            probe: { _id: "probe-ap", name: "AP South (Singapore)" },
+            lastMonitoringLog: {
+              "step-1": { isOnline: false, responseTimeInMs: 612, responseCode: 503, failureCause: "Upstream HTTP 503 Service Unavailable", monitoredAt: "2026-09-10T09:59:00Z" },
+            },
+          },
+        ],
+        count: 3,
+      });
+    }
+    if (url.pathname === "/api/monitor-status-timeline/get-list") {
+      return reply({
+        data: [
+          { _id: "mst-1", createdAt: "2026-09-10T09:30:00Z", startsAt: "2026-09-10T09:30:00Z", monitorStatus: statuses[0], rootCause: "AP South probe returned HTTP 503." },
+          { _id: "mst-2", createdAt: "2026-09-06T14:15:00Z", startsAt: "2026-09-06T14:15:00Z", endsAt: "2026-09-10T09:30:00Z", monitorStatus: statuses[1] },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/incident-member/get-list") {
+      return reply({
+        data: [
+          { _id: "im-1", userId: user._id, user, incidentRoleId: "role-ic", incidentRole: { _id: "role-ic", name: "Incident Commander", color: { r: 99, g: 102, b: 241 }, isPrimaryRole: true } },
+          { _id: "im-2", userId: priyaUser._id, user: priyaUser, incidentRoleId: "role-comms", incidentRole: { _id: "role-comms", name: "Communications Lead", color: { r: 14, g: 165, b: 233 }, isPrimaryRole: false } },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/incident-video-call/get-list") {
+      return reply({
+        data: [
+          { _id: "ivc-1", title: "Checkout Latency War Room", joinUrl: "https://zoom.example.test/j/123456789", provider: "Zoom", createdAt: "2026-09-10T09:44:00Z" },
+        ],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/incident-note-template/get-list" || url.pathname === "/api/alert-note-template/get-list") {
+      return reply({
+        data: [
+          { _id: "nt-1", templateName: "Investigating update", note: "We are actively investigating elevated latency and will provide the next update in 15 minutes." },
+          { _id: "nt-2", templateName: "Mitigation deployed", note: "A mitigation has been deployed and metrics are recovering. Monitoring closely." },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/incident-templates/get-list") {
+      return reply({
+        data: [
+          { _id: "it-1", templateName: "API Latency Degradation", title: "API latency above SLO threshold", description: "Elevated p99 latency detected on core API endpoints.", incidentSeverityId: critical._id },
+        ],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/incident-episode-member/get-list") {
+      return reply({
+        data: [
+          { _id: "iem-1", incidentId: data.incidents[0]._id, addedAt: "2026-09-10T09:42:00Z", incident: data.incidents[0] },
+          { _id: "iem-2", incidentId: data.incidents[1]._id, addedAt: "2026-09-10T09:10:00Z", incident: data.incidents[1] },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/alert-episode-member/get-list") {
+      return reply({
+        data: [
+          { _id: "aem-1", alertId: data.alerts[0]._id, addedAt: "2026-09-10T09:42:00Z", alert: data.alerts[0] },
+          { _id: "aem-2", alertId: data.alerts[1]._id, addedAt: "2026-09-10T09:10:00Z", alert: data.alerts[1] },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/on-call-duty-policy/get-list") {
+      return reply({
+        data: [
+          { _id: "policy-1", name: "Primary response" },
+          { _id: "policy-2", name: "Database escalation" },
+        ],
+        count: 2,
+      });
+    }
+    if (url.pathname === "/api/user-push/get-list") {
+      return reply({
+        data: [{ _id: "up-1", deviceName: "Alex's iPhone 16 Pro", deviceType: "iOS", isVerified: true, isCriticalAlertEnabled: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-email/get-list") {
+      return reply({
+        data: [{ _id: "ue-1", email: user.email, isVerified: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-sms/get-list") {
+      return reply({
+        data: [{ _id: "us-1", phone: "+1 415-555-0142", isVerified: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-call/get-list") {
+      return reply({
+        data: [{ _id: "uc-1", phone: "+1 415-555-0142", isVerified: true }],
+        count: 1,
+      });
+    }
+    if (url.pathname === "/api/user-notification-rule/get-list") {
+      return reply({
+        data: [
+          { _id: "unr-1", ruleType: "When Incident Created (Critical)", userPush: { _id: "up-1", deviceName: "Alex's iPhone 16 Pro" } },
+          { _id: "unr-2", ruleType: "When On-Call Page Escalates", userCall: { _id: "uc-1", phone: "+1 415-555-0142" } },
+        ],
+        count: 2,
+      });
+    }
     if (url.pathname === "/identity/login") {
       if (loginMode === "two-factor") { return reply({ ...user, _miscData: { totpAuthList: [{ _id: "totp-1", name: "Authenticator app" }], backupCodeCount: 8 } }); }
       if (loginMode === "enrolment") { return reply({ ...user, _miscData: { twoFactorEnrolmentRequired: true, twoFactorAuthId: "totp-1", twoFactorOtpUrl: "otpauth://totp/OneUptime:alex%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=OneUptime" } }); }

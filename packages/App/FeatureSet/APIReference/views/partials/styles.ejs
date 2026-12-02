@@ -232,10 +232,10 @@
       display: block;
    }
 
-   /* Inline code, in prose and in property tables. */
+   /* Inline code, in prose and in property tables (never inside .not-prose studios/cards). */
    .inline-code,
    .model-inline-code,
-   .prose :where(code):not(pre code) {
+   .prose :where(code):not(pre code):not(.not-prose *) {
       border-radius: 0.375rem;
       padding: 0.125rem 0.375rem;
       font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, monospace;

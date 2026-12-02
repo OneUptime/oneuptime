@@ -69,6 +69,7 @@ const mockNavigate: { calls: Array<[string, unknown]> } = { calls: [] };
 const mockMyShifts: { current: UseMyShiftsResult } = {
   current: emptyMyShifts(),
 };
+const mockMyShiftsDaysAhead: number[] = [];
 
 const mockCalendarFeed: {
   current: { isAvailable: boolean; isChecking: boolean };
@@ -183,7 +184,8 @@ jest.mock("../hooks/useOnCallOverrides", () => {
 
 jest.mock("../hooks/useMyShifts", () => {
   return {
-    useMyShifts: () => {
+    useMyShifts: (options?: { daysAhead?: number }) => {
+      mockMyShiftsDaysAhead.push(options?.daysAhead ?? 14);
       return mockMyShifts.current;
     },
   };
@@ -1047,6 +1049,32 @@ describe("OnCallOverviewScreen surfaces", () => {
     } finally {
       mockColorScheme = "light";
     }
+  });
+
+  test("switches shift window between 14d, 30d and 60d and opens policies from Standing assignments", async (): Promise<void> => {
+    mockMyShiftsDaysAhead.length = 0;
+    mockNavigate.calls = [];
+    mockDuty.current = {
+      ...mockDuty.current,
+      summary: {
+        ...emptySummary(),
+        standingAssignmentCount: 2,
+      },
+    };
+
+    await render(<OnCallOverviewScreen />);
+
+    expect(screen.getByTestId("shift-window-selector")).toBeTruthy();
+    expect(mockMyShiftsDaysAhead[mockMyShiftsDaysAhead.length - 1]).toBe(14);
+
+    await fireEvent.press(screen.getByText("Next 30d"));
+    expect(mockMyShiftsDaysAhead[mockMyShiftsDaysAhead.length - 1]).toBe(30);
+
+    await fireEvent.press(screen.getByText("Next 60d"));
+    expect(mockMyShiftsDaysAhead[mockMyShiftsDaysAhead.length - 1]).toBe(60);
+
+    await fireEvent.press(screen.getByTestId("standing-assignments-card"));
+    expect(mockNavigate.calls).toContainEqual(["OnCallList", undefined]);
   });
 });
 

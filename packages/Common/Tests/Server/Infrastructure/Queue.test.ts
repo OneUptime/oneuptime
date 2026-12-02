@@ -19,6 +19,8 @@ type MockBullQueue = {
   getWaitingCount: jest.Mock;
   getDelayedCount: jest.Mock;
   getActiveCount: jest.Mock;
+  getCompletedCount: jest.Mock;
+  getFailedCount: jest.Mock;
   getJobSchedulersCount: jest.Mock;
   client: Promise<{ on: jest.Mock }>;
 };
@@ -28,6 +30,7 @@ type MockBullQueue = {
  * reference out-of-scope variables that aren't so named.
  */
 const mockBullQueueInstances: Array<MockBullQueue> = [];
+const mockSharedClient: { on: jest.Mock } = { on: jest.fn() };
 
 jest.mock("bullmq", () => {
   return {
@@ -42,8 +45,10 @@ jest.mock("bullmq", () => {
         getWaitingCount: jest.fn().mockResolvedValue(0),
         getDelayedCount: jest.fn().mockResolvedValue(0),
         getActiveCount: jest.fn().mockResolvedValue(0),
+        getCompletedCount: jest.fn().mockResolvedValue(0),
+        getFailedCount: jest.fn().mockResolvedValue(0),
         getJobSchedulersCount: jest.fn().mockResolvedValue(0),
-        client: Promise.resolve({ on: jest.fn() }),
+        client: Promise.resolve(mockSharedClient),
       };
       mockBullQueueInstances.push(instance);
       return instance;
@@ -632,6 +637,145 @@ describe("Queue.getQueueBacklogSize", () => {
       ).resolves.toBe(700_010);
     } finally {
       delete withPrioritized.getPrioritizedCount;
+    }
+  });
+});
+
+describe("Queue.getQueueStats — repeatable job counts", () => {
+  let queue: MockBullQueue;
+
+  beforeAll(() => {
+    Queue.getQueue(QueueName.Worker);
+    queue = mockBullQueueInstances[0] as MockBullQueue;
+  });
+
+  beforeEach(() => {
+    queue.getWaitingCount.mockReset().mockResolvedValue(0);
+    queue.getActiveCount.mockReset().mockResolvedValue(0);
+    queue.getCompletedCount.mockReset().mockResolvedValue(0);
+    queue.getFailedCount.mockReset().mockResolvedValue(0);
+    queue.getDelayedCount.mockReset().mockResolvedValue(0);
+    queue.getJobSchedulersCount.mockReset().mockResolvedValue(0);
+  });
+
+  it("includes repeatable scheduler count without double-counting into total", async () => {
+    queue.getWaitingCount.mockResolvedValue(3);
+    queue.getActiveCount.mockResolvedValue(2);
+    queue.getCompletedCount.mockResolvedValue(10);
+    queue.getFailedCount.mockResolvedValue(1);
+    queue.getDelayedCount.mockResolvedValue(130);
+    queue.getJobSchedulersCount.mockResolvedValue(127);
+
+    await expect(Queue.getQueueStats(QueueName.Worker)).resolves.toEqual({
+      waiting: 3,
+      active: 2,
+      completed: 10,
+      failed: 1,
+      delayed: 130,
+      repeatable: 127,
+      total: 146,
+    });
+  });
+
+  it("falls back to repeatable: 0 when getJobSchedulersCount is unavailable", async () => {
+    queue.getDelayedCount.mockResolvedValue(5);
+    const original: jest.Mock = queue.getJobSchedulersCount;
+    delete (queue as Partial<MockBullQueue>).getJobSchedulersCount;
+
+    try {
+      await expect(Queue.getQueueStats(QueueName.Worker)).resolves.toEqual({
+        waiting: 0,
+        active: 0,
+        completed: 0,
+        failed: 0,
+        delayed: 5,
+        repeatable: 0,
+        total: 5,
+      });
+    } finally {
+      queue.getJobSchedulersCount = original;
+    }
+  });
+});
+
+describe("Queue.cleanAllQueuesOnStartup and consolidated reconnect listener", () => {
+  type QueueInternals = {
+    cleanedQueueNames: Set<string>;
+    repeatableJobs: Record<
+      string,
+      Record<string, { jobName: string; data: unknown; options: unknown }>
+    >;
+  };
+
+  it("preserves failed jobs newer than 24h while sweeping completed jobs on startup", async () => {
+    const internals: QueueInternals = Queue as unknown as QueueInternals;
+    internals.cleanedQueueNames.clear();
+
+    for (const instance of mockBullQueueInstances) {
+      instance.clean.mockReset().mockResolvedValue([]);
+    }
+
+    await Queue.cleanAllQueuesOnStartup();
+
+    expect(Queue.FAILED_JOB_STARTUP_CLEANUP_GRACE_MS).toBe(24 * 60 * 60 * 1000);
+    expect(Queue.COMPLETED_JOB_STARTUP_CLEANUP_GRACE_MS).toBe(0);
+    expect(mockBullQueueInstances.length).toBe(Object.values(QueueName).length);
+
+    for (const instance of mockBullQueueInstances) {
+      expect(instance.clean).toHaveBeenCalledWith(0, 1000, "completed");
+      expect(instance.clean).toHaveBeenCalledWith(
+        24 * 60 * 60 * 1000,
+        1000,
+        "failed",
+      );
+      expect(instance.clean).not.toHaveBeenCalledWith(0, 1000, "failed");
+    }
+  });
+
+  it("attaches only a single ready listener on the shared BullMQ client across all 11 queues", async () => {
+    // Allow every setupReconnectListener promise from getQueue() to settle.
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+
+    const readyRegistrations: Array<Array<unknown>> =
+      mockSharedClient.on.mock.calls.filter((call: Array<unknown>) => {
+        return call[0] === "ready";
+      });
+
+    expect(readyRegistrations).toHaveLength(1);
+
+    // Triggering the single ready handler re-adds repeatable jobs for every queue.
+    const internals: QueueInternals = Queue as unknown as QueueInternals;
+    const prevRepeatable: QueueInternals["repeatableJobs"] =
+      internals.repeatableJobs;
+    try {
+      const workerQueue: MockBullQueue = Queue.getQueue(
+        QueueName.Worker,
+      ) as unknown as MockBullQueue;
+      const workflowQueue: MockBullQueue = Queue.getQueue(
+        QueueName.Workflow,
+      ) as unknown as MockBullQueue;
+      workerQueue.add.mockClear();
+      workflowQueue.add.mockClear();
+
+      internals.repeatableJobs = {
+        [QueueName.Worker]: {
+          "job-w": { jobName: "WorkerJob", data: {}, options: {} },
+        },
+        [QueueName.Workflow]: {
+          "job-wf": { jobName: "WorkflowJob", data: {}, options: {} },
+        },
+      };
+
+      const onReady: () => Promise<void> =
+        readyRegistrations[0]![1] as () => Promise<void>;
+      await onReady();
+
+      expect(workerQueue.add).toHaveBeenCalledWith("WorkerJob", {}, {});
+      expect(workflowQueue.add).toHaveBeenCalledWith("WorkflowJob", {}, {});
+    } finally {
+      internals.repeatableJobs = prevRepeatable;
     }
   });
 });

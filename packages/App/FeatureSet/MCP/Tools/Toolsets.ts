@@ -532,6 +532,52 @@ function toolMatchesToolset(
   return rule.tools.has(tool.name) || rule.tables.has(tool.tableName);
 }
 
+const DOMAIN_TOOLSET_NAMES: ReadonlyArray<
+  Exclude<McpToolsetName, "core" | "all">
+> = Object.keys(DOMAIN_TOOLSET_RULES) as Array<
+  Exclude<McpToolsetName, "core" | "all">
+>;
+
+/**
+ * Return the toolset names (excluding "all") that include the given tool,
+ * listing specific domain toolsets before "core" so callers know the most
+ * targeted `?toolsets=<name>` to add.
+ */
+export function getToolsetsForTool(tool: McpToolInfo): McpToolsetName[] {
+  const directToolMatches: McpToolsetName[] = [];
+  const tableMatches: McpToolsetName[] = [];
+
+  for (const name of DOMAIN_TOOLSET_NAMES) {
+    const rule: DomainToolsetRule = DOMAIN_TOOLSET_RULES[name];
+    if (rule.tools.has(tool.name)) {
+      directToolMatches.push(name);
+    } else if (rule.tables.has(tool.tableName)) {
+      tableMatches.push(name);
+    }
+  }
+
+  const ordered: McpToolsetName[] = [...directToolMatches, ...tableMatches];
+
+  if (CORE_TOOL_NAMES.has(tool.name)) {
+    ordered.push("core");
+  }
+
+  return ordered;
+}
+
+/**
+ * Return the domain toolsets (excluding "core" and "all") that cover a table.
+ */
+export function getDomainToolsetsForTable(
+  tableName: string,
+): Array<Exclude<McpToolsetName, "core" | "all">> {
+  return DOMAIN_TOOLSET_NAMES.filter(
+    (name: Exclude<McpToolsetName, "core" | "all">): boolean => {
+      return DOMAIN_TOOLSET_RULES[name].tables.has(tableName);
+    },
+  );
+}
+
 /**
  * Filter a tool catalog down to the union of the requested toolsets, preserving
  * original tool ordering.

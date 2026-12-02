@@ -51,7 +51,7 @@ const Header: FunctionComponent<ComponentProps> = (
          * flex-shrink-0 keeps the buttons at full size and pushes the squeeze
          * onto the left side, which can truncate.
          */}
-        <div className="relative z-20 ml-2 flex flex-shrink-0 items-center gap-2 lg:z-10 lg:ml-4">
+        <div className="relative z-20 ms-2 flex flex-shrink-0 items-center gap-2 lg:z-10 lg:ms-4">
           {props.rightComponents}
         </div>
       </div>

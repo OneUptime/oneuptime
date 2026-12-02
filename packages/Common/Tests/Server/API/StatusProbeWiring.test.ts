@@ -165,12 +165,6 @@ describe.each(SERVICES)("$name", ({ file }: { file: string }) => {
   test("its liveness check reaches no datastore", () => {
     expect(datastoresReachedBy(probeCheck(source, "liveCheck"))).toEqual([]);
   });
-
-  test("its readiness check checks a datastore", () => {
-    expect(
-      datastoresCheckedBy(probeCheck(source, "readyCheck")).length,
-    ).toBeGreaterThan(0);
-  });
 });
 
 /*
@@ -190,6 +184,23 @@ describe("App's readiness", () => {
     expect(
       datastoresCheckedBy(probeCheck(source, "readyCheck")).sort(),
     ).toEqual(["checkPostgresStatus", "checkRedisStatus"]);
+  });
+});
+
+/*
+ * Nginx's readiness must NOT depend on Postgres, Valkey or ClickHouse
+ * (issue #12032): the ingress proxies traffic and serves TLS certificates
+ * already written to disk while background certificate jobs retry Postgres
+ * on their own. Checking Postgres on /status/ready ejected the entire ingress
+ * tier from the LoadBalancer on any brief Postgres hiccup.
+ */
+describe("Nginx's readiness", () => {
+  const source: ts.SourceFile = parse(
+    fs.readFileSync(path.join(REPO_ROOT, "packages/Nginx/Index.ts"), "utf8"),
+  );
+
+  test("is decoupled from Postgres, Valkey and ClickHouse", () => {
+    expect(datastoresCheckedBy(probeCheck(source, "readyCheck"))).toEqual([]);
   });
 });
 

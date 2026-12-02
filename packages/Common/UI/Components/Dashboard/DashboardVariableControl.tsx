@@ -1,13 +1,13 @@
 import React, {
   FunctionComponent,
   ReactElement,
-  useEffect,
   useRef,
   useState,
 } from "react";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
+import LayeredPopover from "../Tooltip/LayeredPopover";
 import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
 import {
   findDropdownOption,
@@ -68,22 +68,8 @@ const MultiSelectPopover: FunctionComponent<{
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const [open, setOpen] = useState<boolean>(false);
-  const wrapRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-    const onDocClick: (e: MouseEvent) => void = (e: MouseEvent): void => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-    };
-  }, [open]);
+  const buttonRef: React.RefObject<HTMLButtonElement> =
+    useRef<HTMLButtonElement>(null);
 
   const buttonText: string =
     selected.length === 0
@@ -111,8 +97,9 @@ const MultiSelectPopover: FunctionComponent<{
   };
 
   return (
-    <div className="relative" ref={wrapRef}>
+    <div className="relative">
       <button
+        ref={buttonRef}
         type="button"
         className="text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-white text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-colors flex items-center gap-1"
         disabled={isLoading}
@@ -129,72 +116,82 @@ const MultiSelectPopover: FunctionComponent<{
         </span>
       </button>
       {open && (
-        <div className="absolute z-30 mt-1 right-0 w-56 max-h-72 overflow-auto rounded-md border border-gray-200 bg-white shadow-lg py-1">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-gray-100 text-xs text-gray-500">
-            <span>
-              {translator.translatePlural(
-                { one: "{{count}} selected", other: "{{count}} selected" },
-                selected.length,
-              )}
-            </span>
-            <button
-              type="button"
-              className={`text-blue-600 ${getHandDrawnButtonStateClassName({
-                isLocked: selected.length === 0,
-                hoverClassName: "hover:underline",
-              })}`}
-              disabled={selected.length === 0}
-              onClick={() => {
-                onChange([]);
-              }}
-            >
-              {translator.translateText("Clear")}
-            </button>
-          </div>
-          {maxSelections !== undefined && selected.length >= maxSelections && (
-            <p className="px-3 py-1 text-xs text-gray-500">
-              {translator.translatePlural(
-                {
-                  one: "Choose up to {{count}} label.",
-                  other: "Choose up to {{count}} labels.",
-                },
-                maxSelections,
-              )}
-            </p>
-          )}
-          {options.length === 0 ? (
-            <div className="px-3 py-2 text-xs text-gray-500">
-              {translator.translateText(
-                isLoading ? "Loading options…" : "No options available",
-              )}
+        <LayeredPopover
+          anchorRef={buttonRef}
+          align="end"
+          gap={4}
+          onClose={() => {
+            setOpen(false);
+          }}
+        >
+          <div className="w-56 max-w-[calc(100vw-1rem)] max-h-72 overflow-auto rounded-md border border-gray-200 bg-white shadow-lg py-1">
+            <div className="flex items-center justify-between px-3 py-1.5 border-b border-gray-100 text-xs text-gray-500">
+              <span>
+                {translator.translatePlural(
+                  { one: "{{count}} selected", other: "{{count}} selected" },
+                  selected.length,
+                )}
+              </span>
+              <button
+                type="button"
+                className={`text-blue-600 ${getHandDrawnButtonStateClassName({
+                  isLocked: selected.length === 0,
+                  hoverClassName: "hover:underline",
+                })}`}
+                disabled={selected.length === 0}
+                onClick={() => {
+                  onChange([]);
+                }}
+              >
+                {translator.translateText("Clear")}
+              </button>
             </div>
-          ) : (
-            options.map((option: DashboardVariableOption) => {
-              const checked: boolean = selected.includes(option.value);
-              return (
-                <label
-                  key={option.value}
-                  className="flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    className="h-3.5 w-3.5"
-                    checked={checked}
-                    disabled={
-                      !checked &&
-                      maxSelections !== undefined &&
-                      selected.length >= maxSelections
-                    }
-                    onChange={() => {
-                      toggle(option.value);
-                    }}
-                  />
-                  <span className="truncate">{option.label}</span>
-                </label>
-              );
-            })
-          )}
-        </div>
+            {maxSelections !== undefined &&
+              selected.length >= maxSelections && (
+                <p className="px-3 py-1 text-xs text-gray-500">
+                  {translator.translatePlural(
+                    {
+                      one: "Choose up to {{count}} label.",
+                      other: "Choose up to {{count}} labels.",
+                    },
+                    maxSelections,
+                  )}
+                </p>
+              )}
+            {options.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-gray-500">
+                {translator.translateText(
+                  isLoading ? "Loading options…" : "No options available",
+                )}
+              </div>
+            ) : (
+              options.map((option: DashboardVariableOption) => {
+                const checked: boolean = selected.includes(option.value);
+                return (
+                  <label
+                    key={option.value}
+                    className="flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-3.5 w-3.5"
+                      checked={checked}
+                      disabled={
+                        !checked &&
+                        maxSelections !== undefined &&
+                        selected.length >= maxSelections
+                      }
+                      onChange={() => {
+                        toggle(option.value);
+                      }}
+                    />
+                    <span className="truncate">{option.label}</span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </LayeredPopover>
       )}
     </div>
   );

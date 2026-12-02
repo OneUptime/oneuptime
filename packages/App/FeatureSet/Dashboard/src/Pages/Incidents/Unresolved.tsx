@@ -42,6 +42,7 @@ const IncidentsPage: FunctionComponent<
       }}
       title="Active Incidents"
       description="Incidents that are not resolved yet: problems affecting your users right now. View an incident to see who is responding and to post updates."
+      isActiveQueue={true}
     />
   );
 };

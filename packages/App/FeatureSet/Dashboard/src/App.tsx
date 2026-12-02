@@ -754,6 +754,9 @@ const App: () => JSX.Element = () => {
       <DashboardCommandPalette
         projects={projects}
         onProjectSelected={onProjectSelected}
+        onCreateProject={() => {
+          setShowProjectModal(true);
+        }}
       />
       <DashboardKeyboardShortcuts />
       <HowOneUptimeWorksDialog />

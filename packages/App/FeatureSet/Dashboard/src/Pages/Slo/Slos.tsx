@@ -18,6 +18,7 @@ import {
 import "./SloMetricQueryFieldElements";
 import SloStatusPill from "../../Components/Slo/SloStatusPill";
 import SloDeploymentsCell from "../../Components/Slo/SloDeploymentsCell";
+import SloBudgetRemainingCell from "../../Components/Slo/SloBudgetRemainingCell";
 import SloStatusSummaryCards from "../../Components/Slo/SloStatusSummaryCards";
 import {
   applySloStatusSummaryTile,
@@ -49,7 +50,6 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Gray500, Slate500 } from "Common/Types/BrandColors";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
-import { getSloBudgetTier, SloBudgetTier } from "Common/Utils/Slo/SloHealth";
 import {
   formatSloBurnRate,
   formatSloPercent,
@@ -149,19 +149,6 @@ const formatPercent: FormatPercentFunction = (
     formatSloPercent(value, SLI_DECIMALS, getGlobalTranslator()) ??
     EMPTY_VALUE_MARK
   );
-};
-
-/*
- * Tailwind classes per budget tier. The tier itself comes from the shared,
- * unit-tested helper so the colour always agrees with the SLO's own at-risk
- * threshold — the previous hardcoded `remaining <= 20` rendered an SLO with a
- * 50% threshold green while the worker had already moved it to At Risk.
- */
-const BUDGET_TIER_TEXT_CLASS: Record<SloBudgetTier, string> = {
-  [SloBudgetTier.Healthy]: "text-emerald-700",
-  [SloBudgetTier.AtRisk]: "text-amber-700",
-  [SloBudgetTier.Exhausted]: "text-red-700",
-  [SloBudgetTier.Unknown]: "text-gray-400",
 };
 
 export type GetSloTableColumnsFunction = () => Columns<ServiceLevelObjective>;
@@ -316,25 +303,7 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
         title: "Budget Remaining",
         type: FieldType.Element,
         getElement: (item: ServiceLevelObjective): ReactElement => {
-          const remaining: number | undefined | null =
-            item.errorBudgetRemainingPercentage;
-
-          if (remaining === undefined || remaining === null) {
-            return <TableEmptyValue />;
-          }
-
-          const tier: SloBudgetTier = getSloBudgetTier({
-            errorBudgetRemainingPercentage: remaining,
-            atRiskThresholdPercentage: item.atRiskThresholdPercentage,
-          });
-
-          return (
-            <span
-              className={`text-sm font-medium ${BUDGET_TIER_TEXT_CLASS[tier]}`}
-            >
-              {getValueOrQuietDash(formatPercent(remaining))}
-            </span>
-          );
+          return <SloBudgetRemainingCell slo={item} />;
         },
       },
       {
@@ -483,6 +452,10 @@ export const SLO_TABLE_SELECT_MORE_FIELDS: Select<ServiceLevelObjective> = {
   isEnabled: true,
   isArchived: true,
   atRiskThresholdPercentage: true,
+  errorBudgetRemainingSeconds: true,
+  errorBudgetTotalSeconds: true,
+  errorBudgetRemainingEvents: true,
+  errorBudgetTotalEvents: true,
   // What It Measures: a request SLO's services, in place of monitors.
   sliType: true,
   services: {

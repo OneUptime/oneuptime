@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contact",
-    "privacyAndTerms": "Privacy & voorwaarden"
+    "privacyAndTerms": "Privacy & voorwaarden",
+    "theme": {
+      "label": "Thema",
+      "light": "Licht",
+      "dark": "Donker",
+      "system": "Systeem"
+    }
   },
   "captcha": {
     "title": "Menselijke verificatie",
@@ -128,7 +134,10 @@
       "none": "Als u uw authenticator-app of beveiligingssleutel verliest, moet een beheerder tweefactorauthenticatie resetten voordat u zich weer kunt aanmelden.",
       "generate": "Back-upcodes genereren",
       "skip": "Voorlopig overslaan",
-      "generateFailed": "Er zijn geen back-upcodes ontvangen. Probeer het opnieuw via Gebruikersprofiel > Tweefactorauthenticatie."
+      "generateFailed": "Er zijn geen back-upcodes ontvangen. Probeer het opnieuw via Gebruikersprofiel > Tweefactorauthenticatie.",
+      "copy": "Codes kopiëren",
+      "copied": "Gekopieerd",
+      "copyFailed": "Je browser liet deze pagina de codes niet kopiëren. Ze zijn hierboven geselecteerd, zodat je ze zelf kunt kopiëren."
     },
     "magicLink": {
       "title": "Inloggen voltooien",
@@ -187,7 +196,9 @@
     "submitButton": "Wachtwoordresetlink verzenden",
     "rememberPasswordPrompt": "Herinnert u uw wachtwoord?",
     "loginLink": "Inloggen.",
-    "cannotEmail": "Deze server kan nog geen e-mail versturen en kan u dus geen link sturen om uw wachtwoord opnieuw in te stellen. Vraag uw serverbeheerder om uw wachtwoord opnieuw in te stellen."
+    "cannotEmail": "Deze server kan nog geen e-mail versturen en kan u dus geen link sturen om uw wachtwoord opnieuw in te stellen. Vraag uw serverbeheerder om uw wachtwoord opnieuw in te stellen.",
+    "sentTitle": "Controleer uw e-mail",
+    "tryAnotherEmail": "Probeer een ander e-mailadres"
   },
   "magicLink": {
     "title": "Inloggen met een link",

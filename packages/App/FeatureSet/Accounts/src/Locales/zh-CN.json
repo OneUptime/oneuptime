@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "联系方式",
-    "privacyAndTerms": "隐私和条款"
+    "privacyAndTerms": "隐私和条款",
+    "theme": {
+      "label": "主题",
+      "light": "浅色",
+      "dark": "深色",
+      "system": "系统"
+    }
   },
   "captcha": {
     "title": "人机验证",
@@ -128,7 +134,10 @@
       "none": "如果您丢失了身份验证器应用或安全密钥，管理员必须先重置双因素身份验证，您才能重新登录。",
       "generate": "生成备用代码",
       "skip": "暂时跳过",
-      "generateFailed": "未返回任何备用代码。请在“用户配置 > 双因素身份验证”中重试。"
+      "generateFailed": "未返回任何备用代码。请在“用户配置 > 双因素身份验证”中重试。",
+      "copy": "复制代码",
+      "copied": "已复制",
+      "copyFailed": "您的浏览器不允许此页面复制代码。代码已在上方选中，您可以自行复制。"
     },
     "magicLink": {
       "title": "完成登录",
@@ -187,7 +196,9 @@
     "submitButton": "发送密码重置链接",
     "rememberPasswordPrompt": "记得您的密码？",
     "loginLink": "登录。",
-    "cannotEmail": "此服务器尚不能发送电子邮件，因此无法向您发送重置密码的链接。请联系服务器管理员为您重置密码。"
+    "cannotEmail": "此服务器尚不能发送电子邮件，因此无法向您发送重置密码的链接。请联系服务器管理员为您重置密码。",
+    "sentTitle": "请查收电子邮件",
+    "tryAnotherEmail": "尝试其他电子邮件"
   },
   "magicLink": {
     "title": "使用链接登录",

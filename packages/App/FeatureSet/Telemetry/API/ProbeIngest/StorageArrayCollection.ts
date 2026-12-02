@@ -15,6 +15,8 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import { StorageArrayCollectionReportOutcome } from "Common/Server/Utils/StorageArray/StorageArrayProbeCollectionStore";
 import StorageArrayProbeMetrics, {
   StorageArrayProbeMetricsPayload,
@@ -189,6 +191,10 @@ router.post(
         readBody(req)["runningStorageArrayConnectionIds"],
       );
 
+      const collectionClaimLimit: number = getStorageArrayCollectionClaimLimit(
+        runningIds.length,
+      );
+
       /*
        * With telemetry ingestion switched off on this instance, a
        * collection could only be thrown away: none is handed out. Tests
@@ -200,7 +206,7 @@ router.post(
           : await StorageArrayConnectionService.claimForCollection({
               probeId: probeId,
               runningStorageArrayConnectionIds: runningIds,
-              limit: getStorageArrayCollectionClaimLimit(runningIds.length),
+              limit: collectionClaimLimit,
             });
 
       const tests: Array<StorageArrayConnectionTestJob> =
@@ -208,6 +214,19 @@ router.post(
           probeId: probeId,
           limit: STORAGE_ARRAY_PROBE_TEST_BATCH_SIZE,
         });
+
+      const hasWork: boolean = collections.length > 0 || tests.length > 0;
+      if (
+        hasWork ||
+        collectionClaimLimit > 0 ||
+        TelemetryIngestionDisabled.isDisabled()
+      ) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.StorageArray,
+          hasWork,
+        ).catch(() => {});
+      }
 
       return Response.sendJsonObjectResponse(req, res, {
         collections: collections as unknown as Array<JSONObject>,

@@ -7,6 +7,10 @@ import LocalFile from "Common/Server/Utils/LocalFile";
 import logger from "Common/Server/Utils/Logger";
 import Domain from "Common/Types/Domain";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import AtomicCertificateWriter, {
+  NGINX_WORKER_USER,
+  PRIVATE_KEY_FILE_MODE,
+} from "../Utils/AtomicCertificateWriter";
 import NginxConfigurator from "../Utils/NginxConfigurator";
 
 const JOB_NAME: string = "CoreSSL:WritePrimaryHostCertificateToDisk";
@@ -95,6 +99,10 @@ export default class WriteServerCertToDiskJob {
           existingKey !== certificateKeyPem;
 
         if (!certificateChanged) {
+          await LocalFile.ensurePermissions(keyPath, {
+            mode: PRIVATE_KEY_FILE_MODE,
+            ownerUser: NGINX_WORKER_USER,
+          });
           logger.debug(
             `${JOB_NAME}: certificate for ${hostnameOnly} already up to date; no changes written.`,
           );
@@ -112,8 +120,16 @@ export default class WriteServerCertToDiskJob {
           return;
         }
 
-        await LocalFile.write(certificatePath, certificatePem);
-        await LocalFile.write(keyPath, certificateKeyPem);
+        await AtomicCertificateWriter.writeFile({
+          filePath: certificatePath,
+          content: certificatePem,
+          isPrivateKey: false,
+        });
+        await AtomicCertificateWriter.writeFile({
+          filePath: keyPath,
+          content: certificateKeyPem,
+          isPrivateKey: true,
+        });
 
         logger.debug(
           `${JOB_NAME}: wrote certificate for ${hostnameOnly} to disk.`,

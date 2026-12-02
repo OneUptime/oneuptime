@@ -759,4 +759,41 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
       12,
     );
   });
+
+  it("elevates all 7 Guide pages with multi-language Auth, Pagination loop, live Permissions filter & copy, OpenAPI builder, Errors retry/refusalCodes, Data Types catalog, and Master Admin copy/Try It (#11975)", async () => {
+    const authHtml: string = await renderPage(PAGE_FIXTURES["authentication"]!);
+    expect(authHtml).toContain('class="code-tabs-container');
+    expect(authHtml).toContain('id="troubleshooting"');
+
+    const paginationHtml: string = await renderPage(
+      PAGE_FIXTURES["pagination"]!,
+    );
+    expect(paginationHtml).toContain('id="paginating-all-records"');
+    expect(paginationHtml).toContain("listAllMonitors");
+
+    const permissionsHtml: string = await renderPage(
+      PAGE_FIXTURES["permissions"]!,
+    );
+    expect(permissionsHtml).toContain('id="permissions-filter-input"');
+    expect(permissionsHtml).toContain("data-permissions-explorer");
+    expect(countOccurrences(permissionsHtml, "data-copy-scope")).toBe(
+      countOccurrences(permissionsHtml, "data-copy-button"),
+    );
+
+    const openApiHtml: string = await renderPage(PAGE_FIXTURES["openapi"]!);
+    expect(openApiHtml).toContain('id="openapi-builder"');
+    expect(openApiHtml).toContain("data-openapi-builder");
+    expect(openApiHtml).toContain('id="openapi-builder-url"');
+    expect(openApiHtml).toContain('id="openapi-builder-download"');
+
+    const errorsHtml: string = await renderPage(PAGE_FIXTURES["errors"]!);
+    expect(errorsHtml).toContain('id="refusal-codes"');
+    expect(errorsHtml).toContain('id="retry-strategy"');
+    expect(errorsHtml).toContain("fetchWithRetry");
+
+    const dataTypesHtml: string = await renderPage(DATA_TYPES_GUIDE_PAGE);
+    expect(dataTypesHtml).toContain('href="#equal-to-or-null"');
+    expect(dataTypesHtml).toContain('id="all-data-types"');
+    expect(dataTypesHtml).toContain("/reference/en/object-id");
+  });
 });

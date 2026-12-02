@@ -926,7 +926,10 @@ describe("the lane each scheduling endpoint asks for", () => {
   const ROUTES: Array<{ uri: string; lane: ProbeSchedulingLane }> = [
     { uri: "/monitor/list", lane: ProbeSchedulingLane.MonitorList },
     { uri: "/monitor-test/list", lane: ProbeSchedulingLane.MonitorTests },
-    { uri: "/probe/network-device/list", lane: ProbeSchedulingLane.Work },
+    {
+      uri: "/probe/network-device/list",
+      lane: ProbeSchedulingLane.NetworkDevices,
+    },
   ];
 
   for (const route of ROUTES) {
@@ -953,7 +956,7 @@ describe("the lane each scheduling endpoint asks for", () => {
     });
   }
 
-  test("/monitor/list and Test Monitor fetches go on to their handlers while every work slot is held and the work queue is full", async () => {
+  test("/monitor/list, /probe/network-device/list, and Test Monitor fetches go on to their handlers while every work slot is held and the work queue is full", async () => {
     const work: number = ProbeSchedulingLimiterInstance.limits.maxRunning;
     const waiting: number =
       ProbeSchedulingLimiterInstance.limits.maxWaitingPerKey;
@@ -980,7 +983,7 @@ describe("the lane each scheduling endpoint asks for", () => {
 
     try {
       await settle();
-      // An auxiliary work-lane fetch of the same probe is answered busy now.
+      // /probe/network-device/list runs in its isolated NetworkDevices lane and goes on at once (#12027).
       const deviceRes: FakeResponse = new FakeResponse();
       const deviceNext: AnyMock = jest.fn() as unknown as AnyMock;
       await (
@@ -991,8 +994,37 @@ describe("the lane each scheduling endpoint asks for", () => {
         asExpress(deviceRes),
         deviceNext as NextFunction,
       );
-      expect(deviceRes.statusCode).toBe(429);
-      expect(deviceNext).not.toHaveBeenCalled();
+      expect(deviceNext).toHaveBeenCalledWith();
+      expect(
+        ProbeSchedulingLimiterInstance.runningCount(
+          PROBE_ID.toString(),
+          ProbeSchedulingLane.NetworkDevices,
+        ),
+      ).toBe(1);
+
+      deviceRes.send({ devices: [] });
+      expect(
+        ProbeSchedulingLimiterInstance.runningCount(
+          undefined,
+          ProbeSchedulingLane.NetworkDevices,
+        ),
+      ).toBe(0);
+
+      // An auxiliary work-lane fetch of the same probe is answered busy now.
+      const workRes: FakeResponse = new FakeResponse();
+      const workNext: AnyMock = jest.fn() as unknown as AnyMock;
+      await ProbeSchedulingMiddleware.limit(
+        (_req: ExpressRequest, res: ExpressResponse): void => {
+          res.status(200).send({});
+        },
+        { retriesWhenBusy: ProbeCapability.RetryAllWorkWhenBusy },
+      )(
+        makeRequest({ capabilities: [ProbeCapability.RetryAllWorkWhenBusy] }),
+        asExpress(workRes),
+        workNext as NextFunction,
+      );
+      expect(workRes.statusCode).toBe(429);
+      expect(workNext).not.toHaveBeenCalled();
 
       // Core /monitor/list runs in its isolated MonitorList lane and goes on at once (#11745).
       const monitorRes: FakeResponse = new FakeResponse();

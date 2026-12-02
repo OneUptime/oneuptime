@@ -2117,6 +2117,22 @@ export default class AppMetrics {
   private static probeIngestDroppedCounter: TelemetryCounter | null = null;
   private static probeIngestQueueGaugeRegistered: boolean = false;
 
+  private static probeNetworkDeviceIngestBatchCounter: TelemetryCounter | null =
+    null;
+  private static probeNetworkDeviceIngestBatchDuration: TelemetryHistogram | null =
+    null;
+  private static probeNetworkDeviceIngestBatchSize: TelemetryHistogram | null =
+    null;
+  private static probeNetworkDeviceIngestBatchBytesCounter: TelemetryCounter | null =
+    null;
+  private static probeNetworkDeviceIngestDroppedCounter: TelemetryCounter | null =
+    null;
+  private static probeNetworkDeviceIngestQueueGaugeRegistered: boolean = false;
+
+  private static probeSyntheticRejectedCounter: TelemetryCounter | null = null;
+  private static probeSyntheticSlotGaugesRegistered: boolean = false;
+  private static probeTracerouteSkippedCounter: TelemetryCounter | null = null;
+
   private static runnerJobCounter: TelemetryCounter | null = null;
   private static runnerJobDuration: TelemetryHistogram | null = null;
   private static runnerJobsActive: TelemetryUpDownCounter | null = null;
@@ -2218,6 +2234,164 @@ export default class AppMetrics {
         result.observe(read().queuedBytes);
       },
     });
+  }
+
+  public static getProbeNetworkDeviceIngestBatchCounter(): TelemetryCounter {
+    if (!this.probeNetworkDeviceIngestBatchCounter) {
+      this.probeNetworkDeviceIngestBatchCounter = Telemetry.getCounter({
+        name: "probe.network_device.ingest.batch.count",
+        description:
+          "Number of network device poll batches flushed to OneUptime, partitioned by outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.probeNetworkDeviceIngestBatchCounter;
+  }
+
+  public static getProbeNetworkDeviceIngestBatchDuration(): TelemetryHistogram {
+    if (!this.probeNetworkDeviceIngestBatchDuration) {
+      this.probeNetworkDeviceIngestBatchDuration = Telemetry.getHistogram({
+        name: "probe.network_device.ingest.batch.duration",
+        description:
+          "Duration of network device poll batch flush requests to OneUptime.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.HTTP_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.probeNetworkDeviceIngestBatchDuration;
+  }
+
+  public static getProbeNetworkDeviceIngestBatchSize(): TelemetryHistogram {
+    if (!this.probeNetworkDeviceIngestBatchSize) {
+      this.probeNetworkDeviceIngestBatchSize = Telemetry.getHistogram({
+        name: "probe.network_device.ingest.batch.size",
+        description:
+          "Number of network device poll results per flushed probe batch.",
+        unit: "1",
+        explicitBucketBoundaries: [...this.PROBE_INGEST_BATCH_SIZE_BUCKETS],
+      });
+    }
+
+    return this.probeNetworkDeviceIngestBatchSize;
+  }
+
+  public static getProbeNetworkDeviceIngestBatchBytesCounter(): TelemetryCounter {
+    if (!this.probeNetworkDeviceIngestBatchBytesCounter) {
+      this.probeNetworkDeviceIngestBatchBytesCounter = Telemetry.getCounter({
+        name: "probe.network_device.ingest.batch.bytes",
+        description:
+          "Estimated payload bytes flushed by NetworkDeviceResponseBatcher to OneUptime.",
+        unit: "By",
+      });
+    }
+
+    return this.probeNetworkDeviceIngestBatchBytesCounter;
+  }
+
+  public static getProbeNetworkDeviceIngestDroppedCounter(): TelemetryCounter {
+    if (!this.probeNetworkDeviceIngestDroppedCounter) {
+      this.probeNetworkDeviceIngestDroppedCounter = Telemetry.getCounter({
+        name: "probe.network_device.ingest.dropped.count",
+        description:
+          "Number of network device poll results rejected or undeliverable in NetworkDeviceResponseBatcher, partitioned by reason.",
+        unit: "1",
+      });
+    }
+
+    return this.probeNetworkDeviceIngestDroppedCounter;
+  }
+
+  public static registerProbeNetworkDeviceIngestQueueGauge(
+    read: () => { pending: number; queuedBytes: number },
+  ): void {
+    if (
+      this.probeNetworkDeviceIngestQueueGaugeRegistered ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    this.probeNetworkDeviceIngestQueueGaugeRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "probe.network_device.ingest.queue.size",
+      description:
+        "Number of network device poll results currently buffered in NetworkDeviceResponseBatcher.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().pending);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.network_device.ingest.queue.bytes",
+      description:
+        "Estimated bytes currently buffered in NetworkDeviceResponseBatcher.",
+      unit: "By",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().queuedBytes);
+      },
+    });
+  }
+
+  public static getProbeSyntheticRejectedCounter(): TelemetryCounter {
+    if (!this.probeSyntheticRejectedCounter) {
+      this.probeSyntheticRejectedCounter = Telemetry.getCounter({
+        name: "probe.synthetic.rejected.count",
+        description:
+          "Number of synthetic monitor checks or claim iterations rejected due to synthetic queue backpressure.",
+        unit: "1",
+      });
+    }
+
+    return this.probeSyntheticRejectedCounter;
+  }
+
+  public static registerProbeSyntheticSlotGauges(
+    read: () => { running: number; waiting: number },
+  ): void {
+    if (
+      this.probeSyntheticSlotGaugesRegistered ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    this.probeSyntheticSlotGaugesRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "probe.synthetic.slots.running",
+      description: "Number of synthetic monitor checks currently executing.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().running);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.synthetic.slots.waiting",
+      description:
+        "Number of synthetic monitor checks queued waiting for a synthetic slot.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().waiting);
+      },
+    });
+  }
+
+  public static getProbeTracerouteSkippedCounter(): TelemetryCounter {
+    if (!this.probeTracerouteSkippedCounter) {
+      this.probeTracerouteSkippedCounter = Telemetry.getCounter({
+        name: "probe.traceroute.skipped.count",
+        description:
+          "Number of post-failure network path traceroutes skipped because concurrent traceroute capacity was saturated.",
+        unit: "1",
+      });
+    }
+
+    return this.probeTracerouteSkippedCounter;
   }
 
   public static getRunnerJobCounter(): TelemetryCounter {

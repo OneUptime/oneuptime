@@ -258,6 +258,24 @@ html.dark [class~="focus-visible:bg-gray-50"]:focus-visible {
   background-color: var(--ou-surface-secondary) !important;
 }
 
+/*
+ * Controls resting on bg-gray-50 (mapped to --ou-surface-secondary) with
+ * hover:bg-white would otherwise produce no visible hover shift in dark mode;
+ * step them up to --ou-surface-tertiary on hover instead. Pressed indigo
+ * controls keep their indigo wash on hover.
+ */
+html.dark .bg-gray-50[class~="hover:bg-white"]:hover {
+  background-color: var(--ou-surface-tertiary) !important;
+}
+
+html.dark .bg-indigo-50[class~="hover:bg-white"]:hover {
+  background-color: rgb(49 46 129 / 48%) !important;
+}
+
+html.dark [class~="active:bg-gray-200/70"]:active {
+  background-color: var(--ou-surface-quaternary) !important;
+}
+
 html.dark :is(
     [class~="hover:bg-gray-100"],
     [class*="hover:bg-gray-100/"],
@@ -513,7 +531,10 @@ html.dark :is(
  * exception and not a different token on the component.
  * Must stay after the scale: equal specificity, so source order decides.
  */
-html.dark [class~="lg:divide-gray-200"] > :not([hidden]) ~ :not([hidden]) {
+html.dark :is(
+    [class~="md:divide-gray-200"],
+    [class~="lg:divide-gray-200"]
+  ) > :not([hidden]) ~ :not([hidden]) {
   border-color: var(--ou-border-subtle);
 }
 
@@ -2607,6 +2628,19 @@ html.dark .border-t-gray-400,
 html.dark .border-t-gray-500,
 html.dark .border-t-gray-600 {
   border-top-color: var(--ou-text-muted) !important;
+}
+
+/*
+ * Keyboard shortcut hint chips drawn on filled buttons (PRIMARY / DANGER):
+ * translucent white pill with pale indigo ink reads cleanly on filled
+ * buttons in both light and dark themes.
+ */
+html.dark .bg-white\/15 {
+  background-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+html.dark .text-indigo-50 {
+  color: #eef2ff !important;
 }
 
 /*

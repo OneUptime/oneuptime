@@ -32,6 +32,7 @@ import {
   type SsoCallbackResult,
   type SsoCallbackSuccess,
 } from "./callbackUrl";
+import { setLastSsoSignInUser } from "./ssoUserCache";
 import {
   clearPendingSsoHandOff,
   getCachedPendingSsoHandOff,
@@ -162,6 +163,10 @@ async function persistSsoSignIn(
    */
   if (signIn.globalSsoToken) {
     clearAllSsoDenials();
+  }
+
+  if (signIn.user) {
+    setLastSsoSignInUser(signIn.user);
   }
 
   return {

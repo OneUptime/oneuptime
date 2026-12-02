@@ -22,8 +22,8 @@ import {
  *
  * An entry says only what can be checked: the company's name, where it is,
  * its own website, and one line on what it does in the words of that
- * website. No logo until the reseller supplies one (logoPath), and no
- * quotes, services or claims on its behalf.
+ * website, and its logo as that website shows it (logoPath). No quotes,
+ * services or claims on its behalf.
  */
 
 export type ResellerRegion =
@@ -54,8 +54,8 @@ export interface Reseller {
   summary: string;
   /*
    * The company's logo under Static/img/resellers (for example
-   * "/img/resellers/slexn.svg"), once the company has supplied one. Without
-   * it the card is text only.
+   * "/img/resellers/slexn.png"), the one its own website shows. Without it
+   * the card is text only.
    */
   logoPath?: string | undefined;
 }
@@ -74,6 +74,8 @@ export const Resellers: Array<Reseller> = [
     region: "Asia Pacific",
     websiteUrl: "https://www.slexn.com",
     summary: "Software solutions and consulting.",
+    // The header logo of https://www.slexn.com.
+    logoPath: "/img/resellers/slexn.png",
   },
   {
     /*
@@ -88,6 +90,8 @@ export const Resellers: Array<Reseller> = [
     websiteUrl: "https://www.qbssoftware.com",
     summary:
       "Software distribution, through more than 6,000 reseller partners across EMEA.",
+    // The header logo of https://www.qbssoftware.com.
+    logoPath: "/img/resellers/qbs-software.svg",
   },
 ];
 

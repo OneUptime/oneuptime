@@ -10,7 +10,11 @@ import {
   readCliVersion,
   registerUtilityCommands,
 } from "./Commands/UtilityCommands";
-import { createJsonOption, createOutputOption } from "./Core/OutputFormatter";
+import {
+  createJsonOption,
+  createOutputOption,
+  createQuietOption,
+} from "./Core/OutputFormatter";
 import { useHelpLayout } from "./Core/HelpLayout";
 
 /*
@@ -31,6 +35,7 @@ export function buildProgram(): Command {
     .option("--context <name>", "Use a specific context")
     .addOption(createOutputOption())
     .addOption(createJsonOption())
+    .addOption(createQuietOption())
     .option("--no-color", "Disable colored output");
 
   /*

@@ -5,7 +5,7 @@ import {
   SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_DESCRIPTION,
 } from "../../../Types/Serverless/ServerlessFunctionStatus";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import type { SpyInstance } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 import fs from "fs";
 import path from "path";
 
@@ -28,14 +28,6 @@ const SERVICE_MODULE: string =
 const COVERAGE_MODULE: string =
   "../../../Server/Utils/Telemetry/ReceivingCoverage";
 
-// The value a QueryHelper.lessThan(...) was built with.
-function lessThanValue(operator: unknown): unknown {
-  const parameters: Record<string, unknown> =
-    (operator as { objectLiteralParameters?: Record<string, unknown> })
-      ?.objectLiteralParameters || {};
-  return Object.values(parameters)[0];
-}
-
 afterEach(() => {
   jest.restoreAllMocks();
 });
@@ -46,15 +38,14 @@ describe("the serverless sweep's silence is the status's number", () => {
       jest
         .spyOn(ReceivingCoverage, "getSilenceCutoff")
         .mockResolvedValue(SENTINEL_CUTOFF);
-    const findBy: SpyInstance<(...args: Array<unknown>) => Promise<unknown>> =
-      jest
-        .spyOn(
-          ServerlessFunctionService as unknown as {
-            findBy: (...args: Array<unknown>) => Promise<unknown>;
-          },
-          "findBy",
-        )
-        .mockResolvedValue([]);
+    const query: Mock<
+      (sql: string, parameters: Array<unknown>) => Promise<unknown>
+    > = jest.fn(async () => {
+      return [];
+    });
+    jest.spyOn(ServerlessFunctionService, "getRepository").mockReturnValue({
+      manager: { query },
+    } as unknown as ReturnType<typeof ServerlessFunctionService.getRepository>);
 
     await ServerlessFunctionService.markDisconnectedFunctions();
 
@@ -62,12 +53,13 @@ describe("the serverless sweep's silence is the status's number", () => {
     expect(cutoffSpy).toHaveBeenCalledWith({
       silenceInMinutes: SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES,
     });
-    const query: Record<string, unknown> = (
-      findBy.mock.calls[0]![0] as { query: Record<string, unknown> }
-    ).query;
+    expect(query).toHaveBeenCalledTimes(1);
+    const sql: string = query.mock.calls[0]![0];
     // Only what is still "connected" turns, and only once older than the cutoff.
-    expect(query["otelCollectorStatus"]).toBe("connected");
-    expect(lessThanValue(query["lastSeenAt"])).toEqual(SENTINEL_CUTOFF);
+    expect(sql).toContain(`UPDATE "ServerlessFunction"`);
+    expect(sql).toContain(`"otelCollectorStatus" = 'connected'`);
+    expect(sql).toContain(`"lastSeenAt" < $1`);
+    expect(query.mock.calls[0]![1]).toEqual([SENTINEL_CUTOFF]);
   });
 
   test("the number is the one the words say", () => {
@@ -105,14 +97,13 @@ describe("the serverless sweep's silence is the status's number", () => {
       isolatedCutoff = jest
         .spyOn(coverage, "getSilenceCutoff")
         .mockResolvedValue(SENTINEL_CUTOFF);
-      jest
-        .spyOn(
-          service as unknown as {
-            findBy: (...args: Array<unknown>) => Promise<unknown>;
-          },
-          "findBy",
-        )
-        .mockResolvedValue([]);
+      jest.spyOn(service, "getRepository").mockReturnValue({
+        manager: {
+          query: jest.fn(async () => {
+            return [];
+          }),
+        },
+      } as unknown as ReturnType<typeof service.getRepository>);
       run = (): Promise<void> => {
         return service.markDisconnectedFunctions();
       };

@@ -1,4 +1,4 @@
-import React, { ReactElement } from "react";
+import React, { ReactElement, RefObject, useEffect, useRef } from "react";
 import {
   NOTIFICATION_BELL_SECTIONS,
   NotificationBellSection as NotificationBellSectionName,
@@ -8,6 +8,8 @@ import {
 import NotificationBellItem from "./NotificationBellItem";
 import NotificationBellSection from "./NotificationBellSection";
 import { HeaderAlertType } from "../HeaderAlert";
+import Icon from "../../Icon/Icon";
+import IconProp from "../../../../Types/Icon/IconProp";
 import { Translator } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 
@@ -16,7 +18,14 @@ export interface ComponentProps {
   onItemClick: (item: NotificationItem) => void;
   // Drawn first, under the panel's title (NotificationBell's notice).
   notice?: ReactElement | undefined;
+  /** Optional sticky footer link to the user's notification settings page. */
+  onNotificationSettingsClick?: (() => void) | undefined;
+  /** Focus the first or last actionable row when opened via ArrowDown/ArrowUp. */
+  initialFocus?: "first" | "last" | null | undefined;
+  onInitialFocusHandled?: (() => void) | undefined;
 }
+
+const ACTION_BUTTON_SELECTOR: string = '[data-notification-bell-action="true"]';
 
 // The colour each section's heading is drawn in.
 const SECTION_ALERT_TYPES: Record<
@@ -32,6 +41,96 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const dropdownRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+
+  const getActionButtons: () => Array<HTMLElement> = (): Array<HTMLElement> => {
+    const container: HTMLDivElement | null = dropdownRef.current;
+    if (!container) {
+      return [];
+    }
+
+    return Array.from(
+      container.querySelectorAll<HTMLElement>(ACTION_BUTTON_SELECTOR),
+    );
+  };
+
+  useEffect(() => {
+    if (!props.initialFocus) {
+      return;
+    }
+
+    const buttons: Array<HTMLElement> = getActionButtons();
+    if (buttons.length > 0) {
+      const target: HTMLElement | undefined =
+        props.initialFocus === "last"
+          ? buttons[buttons.length - 1]
+          : buttons[0];
+      target?.focus();
+    }
+
+    props.onInitialFocusHandled?.();
+  }, [props.initialFocus, props.onInitialFocusHandled]);
+
+  const handleKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ): void => {
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+
+    const buttons: Array<HTMLElement> = getActionButtons();
+    if (buttons.length === 0) {
+      return;
+    }
+
+    event.preventDefault();
+
+    if (event.key === "Home") {
+      buttons[0]?.focus();
+      return;
+    }
+
+    if (event.key === "End") {
+      buttons[buttons.length - 1]?.focus();
+      return;
+    }
+
+    const activeElement: Element | null = document.activeElement;
+    let currentIndex: number =
+      activeElement instanceof HTMLElement
+        ? buttons.indexOf(activeElement)
+        : -1;
+
+    if (currentIndex === -1 && activeElement instanceof HTMLElement) {
+      const enclosingBox: Element | null = activeElement.closest(
+        '[data-testid$="-box"]',
+      );
+      const rowButton: HTMLElement | null =
+        enclosingBox?.querySelector<HTMLElement>(ACTION_BUTTON_SELECTOR) ||
+        null;
+      if (rowButton) {
+        currentIndex = buttons.indexOf(rowButton);
+      }
+    }
+
+    if (event.key === "ArrowDown") {
+      const nextIndex: number =
+        currentIndex < 0 ? 0 : (currentIndex + 1) % buttons.length;
+      buttons[nextIndex]?.focus();
+      return;
+    }
+
+    const prevIndex: number =
+      currentIndex < 0
+        ? buttons.length - 1
+        : (currentIndex - 1 + buttons.length) % buttons.length;
+    buttons[prevIndex]?.focus();
+  };
 
   // Each section's items with something to show, in the order given.
   const sections: Array<{
@@ -64,18 +163,22 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
 
   return (
     /*
-     * w-64 below sm: the panel hangs off the bell, which sits a couple of
-     * button widths in from the right edge, so a fixed 20rem runs past the
-     * left edge of a phone screen.
+     * w-64 below sm: kept comfortably inside a phone screen, and placed on
+     * the shared tooltip layer by NotificationBell's LayeredPopover.
      */
-    <div className="absolute right-0 z-10 mt-2 w-64 rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-96 overflow-y-auto sm:w-80">
-      <div className="py-2">
-        <div className="px-4 py-2 border-b border-gray-100">
-          <span className="text-sm font-semibold text-gray-900">
-            {translator.translateText("Notifications")}
-          </span>
-        </div>
+    <div
+      ref={dropdownRef}
+      data-testid="notification-bell-dropdown"
+      onKeyDown={handleKeyDown}
+      className="flex flex-col w-64 max-w-[calc(100vw-1rem)] rounded-xl bg-white shadow-lg ring-1 ring-gray-200 max-h-96 overflow-hidden ou-animate-menu-in sm:w-80"
+    >
+      <div className="flex-shrink-0 px-4 py-2.5 border-b border-gray-100">
+        <span className="text-sm font-semibold text-gray-900">
+          {translator.translateText("Notifications")}
+        </span>
+      </div>
 
+      <div className="flex-1 overflow-y-auto overscroll-contain">
         {props.notice ? (
           <div
             className="border-b border-gray-100"
@@ -88,8 +191,24 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
         )}
 
         {!hasItems && !props.notice && (
-          <div className="px-4 py-6 text-center text-sm text-gray-500">
-            {translator.translateText("No notifications")}
+          <div
+            className="flex flex-col items-center px-4 py-7 text-center"
+            data-testid="notification-bell-empty"
+          >
+            <span
+              aria-hidden="true"
+              className="mb-2 flex h-9 w-9 items-center justify-center rounded-full bg-emerald-50 text-emerald-600"
+            >
+              <Icon icon={IconProp.CheckCircle} className="h-5 w-5" />
+            </span>
+            <p className="text-sm font-medium text-gray-900">
+              {translator.translateText("You're all caught up")}
+            </p>
+            <p className="mt-0.5 text-xs text-gray-500">
+              {translator.translateText(
+                "No active incidents, alerts, or pending items.",
+              )}
+            </p>
           </div>
         )}
 
@@ -120,6 +239,32 @@ const NotificationBellDropdown: (props: ComponentProps) => ReactElement = (
           },
         )}
       </div>
+
+      {props.onNotificationSettingsClick && (
+        <div className="flex-shrink-0 border-t border-gray-100 p-1.5">
+          <button
+            type="button"
+            data-testid="notification-bell-settings"
+            data-notification-bell-action="true"
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium text-gray-600 hover:bg-gray-50 hover:text-gray-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            onClick={props.onNotificationSettingsClick}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Icon
+                icon={IconProp.Settings}
+                className="h-3.5 w-3.5 text-gray-400"
+              />
+              <span>{translator.translateText("Notification settings")}</span>
+            </span>
+            <span aria-hidden="true">
+              <Icon
+                icon={IconProp.ChevronRight}
+                className="h-3.5 w-3.5 text-gray-400"
+              />
+            </span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

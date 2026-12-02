@@ -397,6 +397,101 @@ describe("useTableHeaderSearchShortcut", () => {
 
     expect(second).toHaveBeenCalledTimes(1);
   });
+
+  test('"/" is suppressed while a modal dialog is open or inside a select/contenteditable', () => {
+    const onOpen: MockFunction = getJestMockFunction();
+
+    render(
+      <div>
+        <Harness isEnabled={true} onOpen={onOpen} />
+        <select data-testid="other-select">
+          <option>One</option>
+        </select>
+        <div role="dialog" aria-modal="true" data-testid="open-modal">
+          Modal content
+        </div>
+      </div>,
+    );
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // Remove the modal, then check select and contentEditable suppression.
+    screen.getByTestId("open-modal").remove();
+    fireEvent.keyDown(screen.getByTestId("other-select"), { key: "/" });
+    fireEvent.keyDown(screen.getByTestId("editable"), { key: "/" });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  test('with multiple mounted tables, "/" opens only the first visible in-viewport table', () => {
+    const firstOpen: MockFunction = getJestMockFunction();
+    const secondOpen: MockFunction = getJestMockFunction();
+    const thirdOpen: MockFunction = getJestMockFunction();
+
+    function MultiHarness(): ReactElement {
+      const hiddenRef: React.RefObject<HTMLDivElement> =
+        React.useRef<HTMLDivElement>(null);
+      const offscreenRef: React.RefObject<HTMLDivElement> =
+        React.useRef<HTMLDivElement>(null);
+      const visibleRef: React.RefObject<HTMLDivElement> =
+        React.useRef<HTMLDivElement>(null);
+
+      useTableHeaderSearchShortcut(true, firstOpen, hiddenRef);
+      useTableHeaderSearchShortcut(true, secondOpen, offscreenRef);
+      useTableHeaderSearchShortcut(true, thirdOpen, visibleRef);
+
+      return (
+        <div>
+          <div ref={hiddenRef} hidden data-testid="hidden-anchor" />
+          <div ref={offscreenRef} data-testid="offscreen-anchor" />
+          <div ref={visibleRef} data-testid="visible-anchor" />
+        </div>
+      );
+    }
+
+    render(<MultiHarness />);
+
+    // Put the second anchor above the viewport and the third anchor in-viewport.
+    screen.getByTestId("offscreen-anchor").getBoundingClientRect = () => {
+      return {
+        top: -400,
+        bottom: -200,
+        left: 0,
+        right: 300,
+        width: 300,
+        height: 200,
+        x: 0,
+        y: -400,
+        toJSON: () => {
+          return {};
+        },
+      };
+    };
+    screen.getByTestId("visible-anchor").getBoundingClientRect = () => {
+      return {
+        top: 120,
+        bottom: 320,
+        left: 0,
+        right: 300,
+        width: 300,
+        height: 200,
+        x: 0,
+        y: 120,
+        toJSON: () => {
+          return {};
+        },
+      };
+    };
+
+    fireEvent.keyDown(document.body, { key: "/" });
+
+    expect(firstOpen).not.toHaveBeenCalled();
+    expect(secondOpen).not.toHaveBeenCalled();
+    expect(thirdOpen).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("TableHeaderSearchSlot", () => {

@@ -571,9 +571,11 @@ export async function waitForSessionRenewal(): Promise<void> {
 
 let cachedRequestBaseUrl: string | null = null;
 
-subscribeServerUrlChange((url: string): void => {
-  cachedRequestBaseUrl = url;
-});
+if (typeof subscribeServerUrlChange === "function") {
+  subscribeServerUrlChange((url: string): void => {
+    cachedRequestBaseUrl = url;
+  });
+}
 
 // Forgets when the last renewal started, and opens renewals a sign-out closed. For tests.
 export function resetSessionRenewalForTests(): void {

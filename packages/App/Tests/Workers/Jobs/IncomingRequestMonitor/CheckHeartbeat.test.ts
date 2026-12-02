@@ -154,6 +154,7 @@ import MonitorHeartbeatState, {
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import IncomingRequestCriteria from "Common/Server/Utils/Monitor/Criteria/IncomingRequestCriteria";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import "../../../../FeatureSet/Workers/Jobs/IncomingRequestMonitor/CheckHeartbeat";
@@ -2005,5 +2006,61 @@ describe("IncomingRequestMonitor:CheckHeartbeat writes and evaluates only when s
     const args: FindByArgs = monitorService.findBy.mock
       .calls[0]![0] as FindByArgs;
     expect(args.select["currentMonitorStatusId"]).toBe(true);
+  });
+
+  test("skips heartbeat monitors within ReceivingCoverage.getSilenceCutoff outage grace while still evaluating genuinely stale monitors (#12027)", async () => {
+    /*
+     * Monitor A has a 5-min heartbeat window, last arrived 8 min ago (during a 10-min outage -> protected).
+     * Monitor B has a 5-min heartbeat window, last arrived 20 min ago (even excluding 10-min outage -> stale).
+     */
+    const monitorA: Monitor = heartbeatMonitor({
+      id: MONITOR_A_ID,
+      monitorSteps: stepsWithWindow(5),
+    });
+    const monitorB: Monitor = heartbeatMonitor({
+      id: MONITOR_B_ID,
+      monitorSteps: stepsWithWindow(5),
+    });
+
+    const arrivedA: Date = new Date(NOW.getTime() - 8 * 60_000);
+    const arrivedB: Date = new Date(NOW.getTime() - 20 * 60_000);
+    monitorA.incomingMonitorRequestAsReceived = {
+      incomingRequestReceivedAt: arrivedA,
+    } as IncomingMonitorRequest;
+    monitorB.incomingMonitorRequestAsReceived = {
+      incomingRequestReceivedAt: arrivedB,
+    } as IncomingMonitorRequest;
+
+    trackMock.mockImplementation(
+      async (input: { receivedAt: Date }): Promise<Date> => {
+        return input.receivedAt;
+      },
+    );
+
+    // 10-minute receiving outage: 5-min receiving cutoff shifts back to NOW - 15 min.
+    const cutoffSpy: jest.SpyInstance = jest
+      .spyOn(ReceivingCoverage, "getSilenceCutoff")
+      .mockImplementation(
+        async (args: {
+          silenceInMinutes: number;
+          now?: Date | undefined;
+        }): Promise<Date> => {
+          const base: Date = args.now || NOW;
+          return new Date(
+            base.getTime() - (args.silenceInMinutes + 10) * 60_000,
+          );
+        },
+      );
+
+    await sweepAt(NOW, [monitorA, monitorB]);
+
+    expect(cutoffSpy).toHaveBeenCalledWith({
+      silenceInMinutes: 5,
+      now: NOW,
+    });
+    expect(monitorResourceMock).toHaveBeenCalledTimes(1);
+    const evaluated: IncomingMonitorRequest = monitorResourceMock.mock
+      .calls[0]![0] as IncomingMonitorRequest;
+    expect(evaluated.monitorId.toString()).toBe(MONITOR_B_ID.toString());
   });
 });

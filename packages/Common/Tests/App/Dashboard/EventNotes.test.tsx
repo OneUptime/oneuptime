@@ -831,6 +831,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   getListMock.mockReset();
   createMock.mockReset();
   updateMock.mockReset();

@@ -292,5 +292,38 @@ describe("instance-health jobs use the probes in ee/", () => {
 
       expect(readOnlyView).not.toHaveBeenCalled();
     });
+
+    test("evaluates a separate Queue Valkey via getQueueRedisHealthSnapshot when split", async () => {
+      jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+      // Primary has no evictions; separate Queue Valkey evicted 7 keys.
+      const primaryClient: FakeRedisClient = makeRedisClient(17);
+      const queueClient: FakeRedisClient & { status: string } = {
+        ...makeRedisClient(10),
+        status: "ready",
+      };
+      jest.spyOn(Redis, "getClient").mockReturnValue(primaryClient as never);
+      jest
+        .spyOn(Redis, "getBullMqClient")
+        .mockReturnValue(queueClient as never);
+
+      const queueProbe: jest.SpyInstance = jest.spyOn(
+        RedisHealth,
+        "getQueueRedisHealthSnapshot",
+      );
+
+      await evaluateRedisHealth();
+
+      expect(queueProbe).toHaveBeenCalledTimes(1);
+      expect(queueClient.get).toHaveBeenCalledWith(COUNTER_SAMPLE_KEY);
+      expect(createdEventTypes()).toEqual([
+        InstanceHealthLogEventType.RedisKeyEvictionNotification,
+      ]);
+      expect(MailService.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: expect.stringContaining("Queue Valkey is evicting keys"),
+        }),
+        expect.anything(),
+      );
+    });
   });
 });

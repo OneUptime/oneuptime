@@ -1,4 +1,8 @@
-import { PROBE_INGEST_URL, PROBE_MONITOR_RETRY_LIMIT } from "../../Config";
+import {
+  PROBE_INGEST_URL,
+  PROBE_MAX_CONCURRENT_TRACEROUTES,
+  PROBE_MONITOR_RETRY_LIMIT,
+} from "../../Config";
 import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
 import ProbeResponseBatcher from "./ProbeResponseBatcher";
@@ -81,7 +85,38 @@ import PositiveNumber from "Common/Types/PositiveNumber";
 import ObjectID from "Common/Types/ObjectID";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 
+export const TRACEROUTE_SATURATED_WARNING_EVERY_MS: number = 60 * 1000;
+
 export default class MonitorUtil {
+  private static maxConcurrentTraceroutes: number =
+    PROBE_MAX_CONCURRENT_TRACEROUTES;
+  private static activeTraceroutes: number = 0;
+  private static skippedTraceroutes: number = 0;
+  private static lastTracerouteSaturatedWarnAt: number | null = null;
+
+  public static getMaxConcurrentTraceroutes(): number {
+    return MonitorUtil.maxConcurrentTraceroutes;
+  }
+
+  public static getActiveTracerouteCount(): number {
+    return MonitorUtil.activeTraceroutes;
+  }
+
+  public static getSkippedTracerouteCount(): number {
+    return MonitorUtil.skippedTraceroutes;
+  }
+
+  public static setMaxConcurrentTraceroutesForTesting(max: number): void {
+    MonitorUtil.maxConcurrentTraceroutes = Math.max(1, Math.floor(max) || 1);
+  }
+
+  public static resetTracerouteConcurrencyForTesting(): void {
+    MonitorUtil.maxConcurrentTraceroutes = PROBE_MAX_CONCURRENT_TRACEROUTES;
+    MonitorUtil.activeTraceroutes = 0;
+    MonitorUtil.skippedTraceroutes = 0;
+    MonitorUtil.lastTracerouteSaturatedWarnAt = null;
+  }
+
   // Replace dynamic URL placeholders like {{timestamp}} and {{random}} with actual values.
   public static resolveUrlPlaceholders(url: URL): URL {
     let urlString: string = url.toString();
@@ -952,19 +987,78 @@ export default class MonitorUtil {
       result.isOnline === false &&
       monitorStep.data?.monitorDestination
     ) {
-      try {
-        result.networkPathTrace = await NetworkPathMonitor.trace(
-          monitorStep.data.monitorDestination,
-          {
-            timeout: 20000,
-            maxHops: 20,
+      /*
+       * Bound concurrent traceroute child processes (#12027): during an
+       * egress outage hundreds of checks fail simultaneously, and forking a
+       * 20-second traceroute for each would exhaust PIDs/FDs/CPU. When the
+       * semaphore is saturated, skip traceroute immediately with a clear note.
+       */
+      if (
+        MonitorUtil.activeTraceroutes >= MonitorUtil.maxConcurrentTraceroutes
+      ) {
+        MonitorUtil.skippedTraceroutes++;
+
+        if (
+          typeof Telemetry.isMetricsEnabled === "function" &&
+          Telemetry.isMetricsEnabled() &&
+          typeof AppMetrics.getProbeTracerouteSkippedCounter === "function"
+        ) {
+          try {
+            AppMetrics.getProbeTracerouteSkippedCounter().add(1);
+          } catch {
+            // Ignore metrics errors.
+          }
+        }
+
+        const nowMs: number = Date.now();
+        if (
+          MonitorUtil.lastTracerouteSaturatedWarnAt === null ||
+          nowMs - MonitorUtil.lastTracerouteSaturatedWarnAt >=
+            TRACEROUTE_SATURATED_WARNING_EVERY_MS
+        ) {
+          MonitorUtil.lastTracerouteSaturatedWarnAt = nowMs;
+          logger.warn(
+            `Skipping network path traceroute: probe already has ${MonitorUtil.activeTraceroutes}/${MonitorUtil.maxConcurrentTraceroutes} concurrent traceroutes in flight (${MonitorUtil.skippedTraceroutes} skipped). Raise PROBE_MAX_CONCURRENT_TRACEROUTES if needed.`,
+          );
+        } else {
+          logger.debug(
+            `Skipped network path traceroute for monitor ${monitorId.toString()}: concurrency limit (${MonitorUtil.maxConcurrentTraceroutes}) reached.`,
+          );
+        }
+
+        result.networkPathTrace = {
+          timestamp: new Date(),
+          traceRoute: {
+            hops: [],
+            destinationAddress: monitorStep.data.monitorDestination.toString(),
+            destinationHostName: undefined,
+            isComplete: false,
+            totalHops: 0,
+            failedHop: undefined,
+            failureMessage: `Network path trace skipped: probe reached its limit of ${MonitorUtil.maxConcurrentTraceroutes} concurrent traceroutes.`,
           },
-        );
-      } catch (err) {
-        // Diagnostics must never turn a completed check into a failed one.
-        logger.error(
-          `Failed to capture network path for monitor ${monitorId.toString()}: ${err}`,
-        );
+        };
+      } else {
+        MonitorUtil.activeTraceroutes++;
+        try {
+          result.networkPathTrace = await NetworkPathMonitor.trace(
+            monitorStep.data.monitorDestination,
+            {
+              timeout: 20000,
+              maxHops: 20,
+            },
+          );
+        } catch (err) {
+          // Diagnostics must never turn a completed check into a failed one.
+          logger.error(
+            `Failed to capture network path for monitor ${monitorId.toString()}: ${err}`,
+          );
+        } finally {
+          MonitorUtil.activeTraceroutes = Math.max(
+            0,
+            MonitorUtil.activeTraceroutes - 1,
+          );
+        }
       }
     }
 

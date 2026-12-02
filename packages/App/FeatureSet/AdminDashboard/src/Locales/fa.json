@@ -4868,5 +4868,8 @@
   "Not set (English)": "تنظیم‌نشده (انگلیسی)",
   "Preferred language for the Dashboard and notifications.": "زبان ترجیحی برای داشبورد و اعلان‌ها.",
   "Added by admin · Unverified": "افزوده‌شده توسط مدیر · تأییدنشده",
-  "Unverified": "تأییدنشده"
+  "Unverified": "تأییدنشده",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "کارهایی که در انتظار زمان اجرای آینده هستند، از جمله کارهای تکرارشونده زمان‌بندی‌شده کرون و تلاش‌های مجدد به تعویق افتاده. تعدادی که با کارهای تکرارشونده زمان‌بندی‌شده شما مطابقت دارد عادی است.",
+  "{{count}} scheduled repeatable jobs": "{{count}} کار تکرارشونده زمان‌بندی‌شده",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} کار تکرارشونده زمان‌بندی‌شده"
 }

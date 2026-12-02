@@ -183,7 +183,18 @@
       "authWithApiKey": "Autentisering med API Key",
       "authWithApiKeyBody": "Du kan använda OneUptime API Key i Request Header när du gör en förfrågan. Du kan använda <code>ApiKey</code>-headern med din API Key när du gör en förfrågan.",
       "exampleApiRequest": "Exempelförfrågan med API Key",
-      "warning": "Vänligen committa inte din OneUptime API Key till GitHub eller något annat versionshanteringssystem. Generera en ny API Key om din API Key av misstag har committats."
+      "warning": "Vänligen committa inte din OneUptime API Key till GitHub eller något annat versionshanteringssystem. Generera en ny API Key om din API Key av misstag har committats.",
+      "step1Title": "Skapa nyckel",
+      "step1Body": "Öppna Projektinställningar, gå till API-nycklar och skapa en ny nyckel.",
+      "step2Title": "Tilldela behörigheter",
+      "step2Body": "Ge endast de läs-, skapande-, uppdaterings- eller raderingsbehörigheter som ditt skript behöver.",
+      "step3Title": "Skicka ApiKey-huvud",
+      "step3Body": "Inkludera ApiKey: YOUR_API_KEY och Content-Type: application/json i varje anrop.",
+      "troubleshootingTitle": "Vanliga autentiseringsfel",
+      "err401Title": "Obehörig",
+      "err401Body": "Ditt ApiKey-huvud saknas, har gått ut, återkallats eller tillhör en annan instans.",
+      "err403Title": "Förbjuden",
+      "err403Body": "Din API-nyckel är giltig men saknar den behörighet som krävs för denna resurs eller åtgärd."
     },
     "pagination": {
       "metaTitle": "Paginering",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "Exempel på pagineringsförfrågan",
       "exampleResponseTitle": "Exempel på pagineringssvar",
       "typeNumber": "Tal",
-      "typeJsonArray": "JSON-array"
+      "typeJsonArray": "JSON-array",
+      "statDefaultLimit": "Standardgräns",
+      "statMaxLimit": "Maxgräns",
+      "statOffsetParam": "Förskjutning",
+      "statTotalField": "Totalt antal",
+      "loopHeading": "Paginera alla poster",
+      "loopBody": "För att hämta alla matchande poster tillförlitligt ökar du skip med antalet returnerade objekt tills skip når count.",
+      "loopCodeTitle": "Hämta alla sidor (TypeScript)"
     },
     "permissions": {
       "metaTitle": "Behörigheter",
@@ -211,7 +229,10 @@
       "badge": "Guide",
       "title": "Behörigheter",
       "intro": "Din API-token behöver behörigheter för att skapa, uppdatera, läsa eller ta bort någon resurs. Om du inte har behörigheter att göra en förfrågan kommer en <code>4xx</code>-status att skickas som svar. Du kan hantera behörigheter för din API Key i Projektinställningar > Avancerad > API-nycklar.",
-      "jumpToCategory": "Hoppa till en kategori"
+      "jumpToCategory": "Hoppa till en kategori",
+      "filterPlaceholder": "Filtrera behörigheter efter nyckel, titel, beskrivning eller kategori...",
+      "filterClear": "Rensa behörighetsfilter",
+      "filterEmpty": "Inga behörigheter matchar din sökning."
     },
     "errors": {
       "metaTitle": "Fel",
@@ -235,7 +256,16 @@
       "status402": "Payment Required: den begärda funktionen eller kvoten kräver en aktiv prenumeration eller en högre plan.",
       "status404": "Not Found: den begärda posten eller slutpunkten finns inte, tillhör ett annat projekt eller kan inte läsas med den aktuella API-nyckeln.",
       "status413": "Content Too Large: begärandets nyttolast överstiger gränsen på 50 MB. Skicka mindre batchar eller minska kroppens storlek.",
-      "status422": "Unprocessable Entity: API-nyckeln eller sessionen saknas, är ogiltig, har löpt ut eller saknar behörighet för åtgärden. Kontrollera rubriken <code>ApiKey</code> och behörigheterna på din API-nyckel."
+      "status422": "Unprocessable Entity: API-nyckeln eller sessionen saknas, är ogiltig, har löpt ut eller saknar behörighet för åtgärden. Kontrollera rubriken <code>ApiKey</code> och behörigheterna på din API-nyckel.",
+      "refusalCodesTitle": "Vanliga refusalCode-värden",
+      "refusalCodesBody": "När en åtgärd nekas bör du kontrollera refusalCode i JSON-svaret så att klienten kan reagera programmatiskt i stället för att tolka text.",
+      "refusalNameTaken": "En annan resurs i projektet använder redan samma unika namn eller slug.",
+      "refusalInUse": "Posten kan inte raderas eftersom aktiva resurser fortfarande refererar till den.",
+      "refusalInvalidInput": "Ett eller flera fält i begäran misslyckades med schemavalidering eller typkontroll.",
+      "refusalPermissionDenied": "Den autentiserade API-nyckeln har inte den behörighet som krävs för den här åtgärden.",
+      "retryTitle": "Omförsök och exponentiell backoff",
+      "retryBody": "Försök igen vid tillfälliga 429- och 5xx-svar med exponentiell backoff och respektera Retry-After-huvudet när det finns.",
+      "retryCodeTitle": "Hjälpfunktion för exponentiell backoff (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI-specifikation",
@@ -262,7 +292,12 @@
       "benefit4Title": "Importera till verktyg:",
       "benefit4Body": "Använd med Postman, Insomnia eller andra API-testverktyg",
       "scopedSpecsHeading": "Avgränsade specifikations-URL:er (Rekommenderat)",
-      "scopedSpecsBody": "Skicka <code>?group=&lt;category&gt;</code> (eller en kommaseparerad lista som <code>?group=incidents,monitors,telemetry</code>) för att bara läsa in de slutpunkter och scheman du behöver:"
+      "scopedSpecsBody": "Skicka <code>?group=&lt;category&gt;</code> (eller en kommaseparerad lista som <code>?group=incidents,monitors,telemetry</code>) för att bara läsa in de slutpunkter och scheman du behöver:",
+      "builderTitle": "Bygg en domänavgränsad spec-URL",
+      "builderSubtitle": "Välj en eller flera produktdomäner för att skapa en mindre och snabbare OpenAPI 3.0-URL för kodgeneratorer och API-klienter.",
+      "builderFullSpec": "Full specifikation (Alla)",
+      "builderDownload": "Ladda ned JSON",
+      "builderOpenJson": "Öppna JSON"
     },
     "dataTypesGuide": {
       "metaTitle": "Datatyper",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "Mindre än eller null",
       "lessThanOrNullBody": "Så här använder du <code>less than or null</code> för att hitta poster där fältet är mindre än ett värde eller är null:",
       "lessThanOrNullDescription": "Matchar poster där fältet är mindre än det angivna värdet eller är null.",
-      "exampleLessThanOrNullTitle": "Exempel på LessThanOrNull-förfrågningskropp"
+      "exampleLessThanOrNullTitle": "Exempel på LessThanOrNull-förfrågningskropp",
+      "quickJumpAria": "Hoppa till frågeoperator",
+      "quickJumpHeading": "Snabbhopp — Fråge- och urvalsoperatorer",
+      "catalogTitle": "Alla datatyper",
+      "catalogSubtitle": "Bläddra bland varje typad wrapper och strukturerat objekt som accepteras av OneUptimes API-endpoints."
     },
     "model": {
       "badge": "Resurs",
@@ -494,7 +533,7 @@
       "queueNamesBody": "Sökvägsparametern <code>{queueName}</code> måste vara en av <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> eller <code>Runbook</code>. Allt annat avvisas med <code>400</code>.",
       "editions": "Utgåvor",
       "editionsBody": "De flesta master admin-API:er ingår i OneUptime Enterprise Edition och motsvarar den OneUptime Health-panel som de ligger bakom. På en Community-instans returnerar de <code>402 Payment Required</code> i stället för data.",
-      "editionsCommunityBody": "<code>/migrations</code> och <code>/support-bundle</code> är medvetet tillgängliga i alla utgåvor, Community inkluderat: att bekräfta att ditt schema är migrerat och att samla in ett supportpaket är precis vad du behöver när en uppgradering går fel.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code> och <code>/support-bundle</code> är avsiktligt tillgängliga i alla utgåvor, inklusive Community, så att egenhostade operatörer kan felsöka problem, övervaka lagringskapacitet, bekräfta migreringar och samla in supportpaket.",
       "exampleResponse": "Exempelsvar",
       "exampleResponseBody": "Varje slutpunkt returnerar ett vanligt JSON-objekt. Datalagersonderingarna misslyckas mjukt - ett datalager som inte går att nå kommer tillbaka som <code>connected: false</code> med null-fält i stället för att hela förfrågan misslyckas - så en död komponent tömmer aldrig resten av svaret.",
       "exampleResponseNote": "Detta är overview-slutpunkten. De övriga slutpunkterna returnerar sina egna strukturer, och supportpaketet nästlar in de flesta av dem i ett enda dokument.",

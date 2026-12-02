@@ -34,7 +34,13 @@
   "footer": {
     "copyright": "OneUptime",
     "contact": "Contact",
-    "privacyAndTerms": "Privacy & Terms"
+    "privacyAndTerms": "Privacy & Terms",
+    "theme": {
+      "label": "Theme",
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    }
   },
   "captcha": {
     "title": "Human Verification",
@@ -128,7 +134,10 @@
       "none": "If you lose your authenticator app or security key, an administrator will have to reset two factor authentication before you can sign in again.",
       "generate": "Generate Backup Codes",
       "skip": "Skip for now",
-      "generateFailed": "No backup codes were returned. Please try again from User Profile > Two Factor Authentication."
+      "generateFailed": "No backup codes were returned. Please try again from User Profile > Two Factor Authentication.",
+      "copy": "Copy codes",
+      "copied": "Copied",
+      "copyFailed": "Your browser didn't let this page copy the codes. They are selected above, so you can copy them yourself."
     },
     "magicLink": {
       "title": "Finish signing in",
@@ -187,7 +196,9 @@
     "submitButton": "Send Password Reset Link",
     "rememberPasswordPrompt": "Remember your password?",
     "loginLink": "Sign in.",
-    "cannotEmail": "This server cannot send email yet, so it cannot email you a link to reset your password. Ask your server's admin to reset your password."
+    "cannotEmail": "This server cannot send email yet, so it cannot email you a link to reset your password. Ask your server's admin to reset your password.",
+    "sentTitle": "Check your email",
+    "tryAnotherEmail": "Try another email"
   },
   "magicLink": {
     "title": "Sign in with a link",

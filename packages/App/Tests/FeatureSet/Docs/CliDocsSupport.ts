@@ -233,6 +233,11 @@ export function jsonOptionFlags(): string {
   return builtOptionFlags("createJsonOption");
 }
 
+// The flags of the -q/--quiet global option added with .addOption(createQuietOption()).
+export function quietOptionFlags(): string {
+  return builtOptionFlags("createQuietOption");
+}
+
 // The options every command takes, documented once, with the global ones.
 export function everyCommandsOptionFlags(): Array<string> {
   return [outputOptionFlags(), jsonOptionFlags()];
@@ -254,6 +259,10 @@ function addedOptionFlags(added: ts.Expression | undefined): string {
 
     if (added.expression.text === "createJsonOption") {
       return jsonOptionFlags();
+    }
+
+    if (added.expression.text === "createQuietOption") {
+      return quietOptionFlags();
     }
   }
 

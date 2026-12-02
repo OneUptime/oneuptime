@@ -206,6 +206,45 @@ describe("POST /mcp/oauth/register", () => {
     });
   });
 
+  /*
+   * Google Antigravity registers a client of its own from each surface: its
+   * App, CLI and IDE as "Google Antigravity" (they read its metadata document
+   * instead where a server takes one, as this one does), and its Remote
+   * Agents as "Google Antigravity Remote", always
+   * (antigravity.google/docs/mcp#redirect-uris-and-dynamic-client-registration).
+   * Each callback is a web page of Antigravity's, which registration takes as
+   * it takes any https address: neither needs to be allowed by name.
+   */
+  describe("Antigravity's clients", () => {
+    it.each([
+      ["Google Antigravity", "https://antigravity.google/oauth-callback"],
+      [
+        "Google Antigravity Remote",
+        "https://antigravity.google.com/oauth/callback",
+      ],
+    ])(
+      "%s is registered with its callback, %s",
+      async (clientName: string, redirectUri: string) => {
+        const response: HttpResult = await register({
+          client_name: clientName,
+          redirect_uris: [redirectUri],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        });
+
+        expect(response.status).toBe(201);
+        expect(response.json.client_name).toBe(clientName);
+        expect(response.json.redirect_uris).toEqual([redirectUri]);
+        expect(
+          harness.store.requireRow("client", response.json.client_id)[
+            "redirectUris"
+          ],
+        ).toEqual([redirectUri]);
+      },
+    );
+  });
+
   describe("a confidential client", () => {
     it.each([["client_secret_post"], ["client_secret_basic"]])(
       "that asks for %s is issued a secret that does not expire",

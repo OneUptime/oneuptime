@@ -541,6 +541,7 @@ beforeEach(() => {
     completed: 0,
     failed: 0,
     delayed: 0,
+    repeatable: 0,
     total: 0,
   });
   jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
@@ -940,8 +941,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(Object.keys(components).sort()).toEqual(
         ["clickhouse", "postgres", "queues", "redis"].sort(),
       );
-      expect(components["queues"]).toHaveLength(4);
-      expect(result.body["queueDiagnostics"]).toHaveLength(4);
+      expect(components["queues"]).toHaveLength(11);
+      expect(result.body["queueDiagnostics"]).toHaveLength(11);
       expect(Object.keys(result.body["logs"] as JSONObject).sort()).toEqual(
         [
           "application",

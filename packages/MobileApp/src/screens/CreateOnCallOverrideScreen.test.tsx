@@ -756,8 +756,8 @@ describe("readPrefilledWindow", () => {
     const params: CreateOnCallOverrideParams = prefill();
 
     expect(readPrefilledWindow(params)).toEqual({
-      startsAt: new Date(params.startsAt),
-      endsAt: new Date(params.endsAt),
+      startsAt: new Date(params.startsAt ?? ""),
+      endsAt: new Date(params.endsAt ?? ""),
     });
   });
 
@@ -2093,5 +2093,32 @@ describe("CreateOnCallOverrideScreen for someone who manages their own team's ov
 
     expect(lastCreateInput().onCallDutyPolicyId).toBe(PAYMENTS.policyId);
     expect(lastCreateInput().routeAlertsToUserId).toBe(TEAMMATE);
+  });
+
+  test("allows creating a rotation skip override (routeAlertsToUserId=null) and scheduling with quick presets", async (): Promise<void> => {
+    mockProjects.current = [PROJECTS[0]!];
+    mockRouteParams.current = undefined;
+    mockCreateOverride.mockClear();
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    await fireEvent.press(screen.getByText("The rotation"));
+    expect(screen.getByTestId("create-override-rotation-covers")).toBeTruthy();
+    expect(screen.queryByTestId("open-user-picker")).toBeNull();
+
+    await fireEvent.press(screen.getByText("Schedule for later"));
+    expect(screen.getByTestId("future-override-presets")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("override-preset-tomorrow"));
+
+    // Verify 48pt touch target on steppers
+    const stepperStyle: { minHeight?: number } = StyleSheet.flatten(
+      screen.getByTestId("override-start-adjust-60").props.style,
+    ) as { minHeight?: number };
+    expect(stepperStyle.minHeight).toBe(48);
+
+    await fireEvent.press(screen.getByTestId("submit-override"));
+    expect(mockCreateOverride).toHaveBeenCalledTimes(1);
+    expect(lastCreateInput().overrideUserId).toBe(ME);
+    expect(lastCreateInput().routeAlertsToUserId).toBeNull();
   });
 });

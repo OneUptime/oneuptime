@@ -23,6 +23,10 @@ import {
   ProjectPickerMenuPlacement,
   ProjectPickerMenuPlacementInput,
 } from "../../../UI/Components/Header/ProjectPicker/ProjectPickerMenuPlacement";
+import {
+  LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
+  LAYERED_POPOVER_CLASS_NAME,
+} from "../../../UI/Components/Tooltip/LayeredPopover";
 import getJestMockFunction from "../../MockType";
 import {
   describeVisibility,
@@ -114,14 +118,27 @@ function menu(): HTMLElement {
   return screen.getByTestId("project-picker-menu");
 }
 
-// The list as wide as the picker (w-full): no width or offset of its own.
+// The list as wide as the picker: uses the anchor-width custom property with no inline width or offset.
 function expectListAsWideAsThePicker(): void {
   expect({
     width: menu().style.width,
     left: menu().style.left,
     right: menu().style.right,
   }).toEqual({ width: "", left: "", right: "" });
-  expect(menu().className.split(/\s+/)).toContain("w-full");
+  expect(menu().className.split(/\s+/)).toContain(
+    LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
+  );
+  expect(menu()).not.toHaveClass("absolute", "mt-2");
+}
+
+function menuLayer(): HTMLElement {
+  const layer: HTMLElement | null = menu().closest<HTMLElement>(
+    `.${LAYERED_POPOVER_CLASS_NAME}`,
+  );
+
+  expect(layer).not.toBeNull();
+
+  return layer!;
 }
 
 // The class attribute's tokens.
@@ -359,20 +376,25 @@ describe("where the list opens", () => {
 });
 
 describe("the picker's list on a phone, a tablet and a wide screen", () => {
-  test("on a 375px phone it opens 320px wide, moved back inside the window", () => {
+  test("on a 375px phone it opens 320px wide on the tooltip layer, clamped inside the window", () => {
     setWindowWidth(375);
     placeButtons(60, 222);
 
     fireEvent.click(renderPicker());
 
+    expect(menuLayer().parentElement).toBe(document.body);
+    expect(menuLayer()).toHaveAttribute(
+      "data-popper-placement",
+      "bottom-start",
+    );
     expect(menu().style.width).toBe("320px");
-    expect(menu().style.left).toBe("-21px");
+    expect(menu().style.left).toBe("");
     expect(menu().style.right).toBe("");
     // The names are drawn whole: Create New Project and both projects.
     expect(screen.getByText("Acme Staging")).toBeInTheDocument();
   });
 
-  test("on a 375px phone that reads right to left it opens from the picker's right edge", () => {
+  test("on a 375px phone that reads right to left it opens from the picker's right edge on the tooltip layer", () => {
     setWindowWidth(375);
     placeButtons(375 - 222, 375 - 60);
 
@@ -381,8 +403,9 @@ describe("the picker's list on a phone, a tablet and a wide screen", () => {
 
     fireEvent.click(picker);
 
+    expect(menuLayer()).toHaveAttribute("data-popper-placement", "bottom-end");
     expect(menu().style.width).toBe("320px");
-    expect(menu().style.right).toBe("-21px");
+    expect(menu().style.right).toBe("");
     expect(menu().style.left).toBe("");
   });
 
@@ -392,8 +415,12 @@ describe("the picker's list on a phone, a tablet and a wide screen", () => {
 
     fireEvent.click(renderPicker());
 
+    expect(menuLayer()).toHaveAttribute(
+      "data-popper-placement",
+      "bottom-start",
+    );
     expect(menu().style.width).toBe("320px");
-    expect(menu().style.left).toBe("0px");
+    expect(menu().style.left).toBe("");
     expect(menu().style.right).toBe("");
   });
 
@@ -406,37 +433,33 @@ describe("the picker's list on a phone, a tablet and a wide screen", () => {
     expectListAsWideAsThePicker();
   });
 
-  test("a phone turned to a tablet's width while it is open: the list is placed again, and back", () => {
+  test("a phone turned to a tablet's width while it is open: the list is sized again, and back", () => {
     setWindowWidth(390);
     placeButtons(60, 237);
 
     fireEvent.click(renderPicker());
     expect(menu().style.width).toBe("320px");
-    expect(menu().style.left).toBe("-6px");
 
     act(() => {
       setWindowWidth(800);
       window.dispatchEvent(new Event("resize"));
     });
-    // Room for the whole list from the picker's start: no offset now.
     expect(menu().style.width).toBe("320px");
-    expect(menu().style.left).toBe("0px");
 
     act(() => {
       setWindowWidth(320);
       window.dispatchEvent(new Event("resize"));
     });
     expect(menu().style.width).toBe("288px");
-    expect(menu().style.left).toBe("-44px");
   });
 
-  test("closed and opened again, it is placed afresh for the window it opens in", () => {
+  test("closed and opened again, it is sized afresh for the window it opens in", () => {
     setWindowWidth(390);
     placeButtons(60, 237);
 
     const picker: HTMLElement = renderPicker();
     fireEvent.click(picker);
-    expect(menu().style.left).toBe("-6px");
+    expect(menu().style.width).toBe("320px");
     fireEvent.click(picker);
     expect(screen.queryByTestId("project-picker-menu")).toBeNull();
 

@@ -441,9 +441,8 @@ describe("dashboard header on small screens", () => {
 
     fireEvent.click(getButton(/View notifications/));
 
-    const panel: HTMLElement = (
-      await screen.findByText(`${INCIDENT_COUNT} Active Incidents`)
-    ).closest("div.absolute") as HTMLElement;
+    await screen.findByText(`${INCIDENT_COUNT} Active Incidents`);
+    const panel: HTMLElement = screen.getByTestId("notification-bell-dropdown");
 
     expect(panel).not.toBeNull();
     expect(panel.className).toContain("w-64");

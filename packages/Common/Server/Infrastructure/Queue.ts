@@ -71,6 +71,16 @@ export enum QueueName {
 export type QueueJob = Job;
 type BullBoardQueues = Parameters<typeof createBullBoard>[0]["queues"];
 
+export type QueueStats = {
+  waiting: number;
+  active: number;
+  completed: number;
+  failed: number;
+  delayed: number;
+  repeatable: number;
+  total: number;
+};
+
 export interface QueueBulkJobInput {
   jobId: string;
   jobName: string;
@@ -95,6 +105,16 @@ export default class Queue {
   // track queues we have already run initial cleanup on
   private static cleanedQueueNames: Set<string> = new Set<string>();
   private static queueSizeMetricRegistered: boolean = false;
+  /*
+   * Consolidate reconnect handling to a single "ready" listener per ioredis
+   * client (all 11 queues share Redis.getBullMqClient() in production), so
+   * attaching reconnect handling never hits Node's EventEmitter
+   * MaxListenersExceededWarning.
+   */
+  private static reconnectQueuesByClient: WeakMap<
+    Awaited<BullQueue["client"]>,
+    Set<QueueName>
+  > = new WeakMap<Awaited<BullQueue["client"]>, Set<QueueName>>();
   // store repeatable jobs to re-add on reconnect
   private static repeatableJobs: Dictionary<
     Dictionary<{
@@ -412,12 +432,15 @@ export default class Queue {
     return jobId.replace(/:/g, "-");
   }
 
-  private static async setupReconnectListener(
-    queue: BullQueue,
-    queueName: QueueName,
+  private static async readdRepeatableJobsForQueues(
+    queueNames: Array<QueueName>,
   ): Promise<void> {
-    const client: Awaited<typeof queue.client> = await queue.client;
-    client.on("ready", async () => {
+    for (const queueName of queueNames) {
+      const queue: BullQueue | undefined = this.queueDict[queueName];
+      if (!queue) {
+        continue;
+      }
+
       logger.debug(`Queue ${queueName} reconnected, re-adding repeatable jobs`);
       const jobs:
         | Dictionary<{
@@ -483,6 +506,28 @@ export default class Queue {
           }
         }
       }
+    }
+  }
+
+  private static async setupReconnectListener(
+    queue: BullQueue,
+    queueName: QueueName,
+  ): Promise<void> {
+    const client: Awaited<typeof queue.client> = await queue.client;
+    let trackedQueues: Set<QueueName> | undefined =
+      this.reconnectQueuesByClient.get(client);
+
+    if (trackedQueues) {
+      trackedQueues.add(queueName);
+      return;
+    }
+
+    trackedQueues = new Set<QueueName>([queueName]);
+    this.reconnectQueuesByClient.set(client, trackedQueues);
+
+    const registeredQueues: Set<QueueName> = trackedQueues;
+    client.on("ready", async () => {
+      await Queue.readdRepeatableJobsForQueues(Array.from(registeredQueues));
     });
   }
 
@@ -545,12 +590,14 @@ export default class Queue {
   }
 
   /**
-   * Eagerly sweeps every queue's terminal (completed/failed) jobs at process
-   * startup, so the Completed/Failed counts on the admin Health page reset on a
-   * pod (re)start regardless of when — or whether — each queue next produces a
-   * job. Call once during service boot (see App/Index.ts). Each queue is swept
-   * at most once per process via the cleanedQueueNames gate, so this is safe to
-   * call alongside the lazy getQueue() path and from any service role.
+   * Eagerly sweeps stale terminal (completed/failed) jobs across every queue
+   * at process startup. Completed jobs are swept immediately while failed jobs
+   * newer than FAILED_JOB_STARTUP_CLEANUP_GRACE_MS (24 hours) are preserved so
+   * KEDA scale-ups and rolling deploys never wipe forensic failure history
+   * cluster-wide (#12024). Call once during service boot (see App/Index.ts).
+   * Each queue is swept at most once per process via the cleanedQueueNames
+   * gate, so this is safe to call alongside the lazy getQueue() path and from
+   * any service role.
    */
   @CaptureSpan()
   public static async cleanAllQueuesOnStartup(): Promise<void> {
@@ -562,25 +609,28 @@ export default class Queue {
   }
 
   /*
-   * How old (in ms) a completed/failed job must be before the startup sweep
-   * removes it. 0 means "remove all terminal jobs on every restart", which
-   * resets the Completed/Failed counts on the admin Health page so operators
-   * stop seeing stale failures after a deploy/restart. Raise this (e.g. to
-   * 24 * 60 * 60 * 1000) if you'd rather keep recent failures around for
-   * crash-loop debugging.
+   * How old (in ms) a completed or failed job must be before the startup sweep
+   * removes it. Completed jobs can be swept immediately on startup (bounded by
+   * batch size and max batches), whereas recent failed jobs are retained for
+   * 24 hours so KEDA scale-ups and rolling restarts never erase recent failed
+   * jobs from the Failed Jobs Inspector and support bundle cluster-wide.
    */
-  private static readonly STARTUP_CLEANUP_GRACE_MS: number = 0;
+  public static readonly COMPLETED_JOB_STARTUP_CLEANUP_GRACE_MS: number = 0;
+  public static readonly FAILED_JOB_STARTUP_CLEANUP_GRACE_MS: number =
+    24 * 60 * 60 * 1000;
   // Number of jobs removed per clean() call; we loop until the state is drained.
   private static readonly STARTUP_CLEANUP_BATCH_SIZE: number = 1000;
   // Safety cap so a pathologically large backlog can't loop forever.
   private static readonly STARTUP_CLEANUP_MAX_BATCHES: number = 1000;
 
   /**
-   * Removes terminal (completed/failed) jobs for a single queue, at most once
-   * per process (gated by cleanedQueueNames). Drains in batches because
+   * Removes stale terminal (completed/failed) jobs for a single queue, at most
+   * once per process (gated by cleanedQueueNames). Drains in batches because
    * BullMQ's clean() caps each call at `limit` removals. Leaves live states
-   * (waiting/active/delayed) untouched. Best-effort: any error is logged and
-   * swallowed so a transient Redis hiccup at boot never breaks queue setup.
+   * (waiting/active/delayed) and failed jobs newer than
+   * FAILED_JOB_STARTUP_CLEANUP_GRACE_MS untouched. Best-effort: any error is
+   * logged and swallowed so a transient Redis hiccup at boot never breaks
+   * queue setup.
    */
   private static async cleanQueueOnStartup(
     queueName: QueueName,
@@ -596,12 +646,21 @@ export default class Queue {
 
     const queue: BullQueue = this.getQueue(queueName);
 
-    const terminalStates: Array<"completed" | "failed"> = [
-      "completed",
-      "failed",
+    const cleanupTargets: Array<{
+      state: "completed" | "failed";
+      graceMs: number;
+    }> = [
+      {
+        state: "completed",
+        graceMs: this.COMPLETED_JOB_STARTUP_CLEANUP_GRACE_MS,
+      },
+      {
+        state: "failed",
+        graceMs: this.FAILED_JOB_STARTUP_CLEANUP_GRACE_MS,
+      },
     ];
 
-    for (const state of terminalStates) {
+    for (const { state, graceMs } of cleanupTargets) {
       try {
         let removedTotal: number = 0;
 
@@ -611,7 +670,7 @@ export default class Queue {
           batch++
         ) {
           const removed: string[] = await queue.clean(
-            this.STARTUP_CLEANUP_GRACE_MS,
+            graceMs,
             this.STARTUP_CLEANUP_BATCH_SIZE,
             state,
           );
@@ -1140,14 +1199,9 @@ export default class Queue {
                    * Use unspanned readQueueStats() here so periodic metric
                    * scrapes do not generate orphan root traces per queue.
                    */
-                  const stats: {
-                    waiting: number;
-                    active: number;
-                    completed: number;
-                    failed: number;
-                    delayed: number;
-                    total: number;
-                  } = await this.readQueueStats(queueName as QueueName);
+                  const stats: QueueStats = await this.readQueueStats(
+                    queueName as QueueName,
+                  );
 
                   const baseAttrs: Attributes = {
                     "messaging.system": "bullmq",
@@ -1369,36 +1423,28 @@ export default class Queue {
   }
 
   @CaptureSpan()
-  public static async getQueueStats(queueName: QueueName): Promise<{
-    waiting: number;
-    active: number;
-    completed: number;
-    failed: number;
-    delayed: number;
-    total: number;
-  }> {
+  public static async getQueueStats(queueName: QueueName): Promise<QueueStats> {
     return this.readQueueStats(queueName);
   }
 
-  private static async readQueueStats(queueName: QueueName): Promise<{
-    waiting: number;
-    active: number;
-    completed: number;
-    failed: number;
-    delayed: number;
-    total: number;
-  }> {
+  private static async readQueueStats(
+    queueName: QueueName,
+  ): Promise<QueueStats> {
     const queue: BullQueue = this.getQueue(queueName);
 
     if (typeof queue.getJobCounts === "function") {
-      const counts: Record<string, number> = await queue.getJobCounts(
-        "waiting",
-        "prioritized",
-        "active",
-        "completed",
-        "failed",
-        "delayed",
-      );
+      const [counts, repeatableCount]: [Record<string, number>, number] =
+        await Promise.all([
+          queue.getJobCounts(
+            "waiting",
+            "prioritized",
+            "active",
+            "completed",
+            "failed",
+            "delayed",
+          ),
+          this.getJobSchedulerCount(queue),
+        ]);
 
       const waitingCount: number =
         (counts["waiting"] || 0) + (counts["prioritized"] || 0);
@@ -1413,6 +1459,7 @@ export default class Queue {
         completed: completedCount,
         failed: failedCount,
         delayed: delayedCount,
+        repeatable: repeatableCount,
         total:
           waitingCount +
           activeCount +
@@ -1430,14 +1477,17 @@ export default class Queue {
       completedCount,
       failedCount,
       delayedCount,
-    ]: [number, number, number, number, number, number] = await Promise.all([
-      queue.getWaitingCount(),
-      this.getPrioritizedJobCount(queue),
-      queue.getActiveCount(),
-      queue.getCompletedCount(),
-      queue.getFailedCount(),
-      queue.getDelayedCount(),
-    ]);
+      repeatableCount,
+    ]: [number, number, number, number, number, number, number] =
+      await Promise.all([
+        queue.getWaitingCount(),
+        this.getPrioritizedJobCount(queue),
+        queue.getActiveCount(),
+        queue.getCompletedCount(),
+        queue.getFailedCount(),
+        queue.getDelayedCount(),
+        this.getJobSchedulerCount(queue),
+      ]);
     const waitingCount: number = rawWaitingCount + prioritizedCount;
 
     return {
@@ -1446,6 +1496,7 @@ export default class Queue {
       completed: completedCount,
       failed: failedCount,
       delayed: delayedCount,
+      repeatable: repeatableCount,
       total:
         waitingCount +
         activeCount +

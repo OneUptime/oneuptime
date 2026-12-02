@@ -1,5 +1,6 @@
 import { AnalyticsServices } from "Common/Server/Services/Index";
 import AnalyticsDatabaseService, {
+  ClickhouseExecuteOptions,
   DbJSONResponse,
   MigrationExecuteOptions,
   Results,
@@ -30,6 +31,23 @@ type ExistingColumn = {
 };
 
 export default class AnalyticsTableManagement {
+  /*
+   * Read system.* schema metadata from the primary ClickhouseMigrationInstance
+   * pool when connected so schema reconciliation never inspects a lagging
+   * read replica (CLICKHOUSE_READ_HOST) right after issuing DDL. Falls back
+   * to service.database when the migration pool is not connected.
+   */
+  private static getSchemaMetadataQueryOptions(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+  ): ClickhouseExecuteOptions | undefined {
+    const hasMigrationClient: boolean = Boolean(
+      service.migrationDatabaseClient ||
+        service.migrationDatabase?.getDataSource?.(),
+    );
+
+    return hasMigrationClient ? MigrationExecuteOptions : undefined;
+  }
+
   public static async createTables(): Promise<void> {
     for (const service of AnalyticsServices) {
       // create a table if it does not exist
@@ -353,6 +371,7 @@ export default class AnalyticsTableManagement {
     try {
       result = await service.executeQuery(
         `SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = '${escaped}' LIMIT 1`,
+        this.getSchemaMetadataQueryOptions(service),
       );
     } catch (error) {
       logger.error({
@@ -383,6 +402,7 @@ export default class AnalyticsTableManagement {
     const escaped: string = this.escapeForQuery(tableName);
     const result: Results = await service.executeQuery(
       `SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = '${escaped}'`,
+      this.getSchemaMetadataQueryOptions(service),
     );
 
     const response: DbJSONResponse = await result.json<{
@@ -422,6 +442,7 @@ export default class AnalyticsTableManagement {
     try {
       result = await service.executeQuery(
         `SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '${escapedTableName}' LIMIT 1`,
+        this.getSchemaMetadataQueryOptions(service),
       );
     } catch (error) {
       logger.error({
@@ -518,6 +539,7 @@ export default class AnalyticsTableManagement {
 
     const result: Results = await service.executeQuery(
       `SELECT name, type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = '${escapedTableName}'`,
+      this.getSchemaMetadataQueryOptions(service),
     );
 
     const response: DbJSONResponse = await result.json<{
@@ -618,6 +640,7 @@ export default class AnalyticsTableManagement {
 
     const result: Results = await service.executeQuery(
       `SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = '${escapedTableName}'`,
+      this.getSchemaMetadataQueryOptions(service),
     );
 
     const response: DbJSONResponse = await result.json<{
@@ -1026,7 +1049,10 @@ export default class AnalyticsTableManagement {
 
     const statement: string = `SELECT create_table_query FROM system.tables WHERE database = '${escapedDatabaseName}' AND name = '${escapedViewName}' AND engine = 'MaterializedView' LIMIT 1`;
 
-    const result: Results = await service.executeQuery(statement);
+    const result: Results = await service.executeQuery(
+      statement,
+      this.getSchemaMetadataQueryOptions(service),
+    );
 
     const response: DbJSONResponse = await result.json<{
       data?: Array<JSONObject>;
@@ -1226,7 +1252,7 @@ export default class AnalyticsTableManagement {
         );
 
         await service.execute(
-          `ALTER TABLE ${escapedDatabase}.${escapedTable} ADD PROJECTION IF NOT EXISTS ${escapedProjection} (${projection.query})`,
+          `ALTER TABLE ${escapedDatabase}.${escapedTable}${onClusterClause()} ADD PROJECTION IF NOT EXISTS ${escapedProjection} (${projection.query})`,
           MigrationExecuteOptions,
         );
 
@@ -1238,7 +1264,7 @@ export default class AnalyticsTableManagement {
          * block boot. New and merged parts get the projection automatically.
          */
         await service.execute(
-          `ALTER TABLE ${escapedDatabase}.${escapedTable} MATERIALIZE PROJECTION ${escapedProjection} SETTINGS mutations_sync=0`,
+          `ALTER TABLE ${escapedDatabase}.${escapedTable}${onClusterClause()} MATERIALIZE PROJECTION ${escapedProjection} SETTINGS mutations_sync=0`,
           MigrationExecuteOptions,
         );
       } catch (error) {
@@ -1272,7 +1298,10 @@ export default class AnalyticsTableManagement {
     let result: Results;
 
     try {
-      result = await service.executeQuery(statement);
+      result = await service.executeQuery(
+        statement,
+        this.getSchemaMetadataQueryOptions(service),
+      );
     } catch (error) {
       logger.error({
         message: `Failed to verify projection ${projectionName} on ${service.model.tableName}`,
@@ -1308,7 +1337,7 @@ export default class AnalyticsTableManagement {
     );
     const escapedProjection: string = this.escapeIdentifier(projectionName);
 
-    const statement: string = `ALTER TABLE ${escapedDatabase}.${escapedTable} MATERIALIZE PROJECTION ${escapedProjection}`;
+    const statement: string = `ALTER TABLE ${escapedDatabase}.${escapedTable}${onClusterClause()} MATERIALIZE PROJECTION ${escapedProjection}`;
 
     logger.debug(
       `Materializing projection ${projectionName} on ${service.model.tableName}`,
@@ -1357,7 +1386,10 @@ export default class AnalyticsTableManagement {
     let result: Results;
 
     try {
-      result = await service.executeQuery(statement);
+      result = await service.executeQuery(
+        statement,
+        this.getSchemaMetadataQueryOptions(service),
+      );
     } catch (error) {
       logger.error({
         message: `Failed to verify materialized view ${viewName} on ${service.model.tableName}`,

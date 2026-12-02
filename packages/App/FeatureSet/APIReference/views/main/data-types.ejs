@@ -14,6 +14,34 @@
             <p class="text-lg text-ink-muted leading-relaxed max-w-2xl"><%= t('pages.dataTypesGuide.intro') %></p>
         </div>
 
+        <!-- Operator Quick-Jump Pills -->
+        <nav aria-label="<%= t('pages.dataTypesGuide.quickJumpAria') %>" class="not-prose mb-10 rounded-xl border border-line bg-surface-soft p-4">
+            <div class="mb-2.5 text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('pages.dataTypesGuide.quickJumpHeading') %></div>
+            <div class="flex flex-wrap gap-1.5">
+                <% [
+                    { href: '#select', label: 'Select' },
+                    { href: '#sort', label: 'Sort' },
+                    { href: '#equal-to', label: 'EqualTo' },
+                    { href: '#not-equal-to', label: 'NotEqual' },
+                    { href: '#equal-to-or-null', label: 'EqualToOrNull' },
+                    { href: '#is-null', label: 'IsNull' },
+                    { href: '#is-not-null', label: 'NotNull' },
+                    { href: '#greater-than', label: 'GreaterThan' },
+                    { href: '#greater-than-or-equal', label: 'GreaterThanOrEqual' },
+                    { href: '#greater-than-or-null', label: 'GreaterThanOrNull' },
+                    { href: '#less-than', label: 'LessThan' },
+                    { href: '#less-than-or-equal', label: 'LessThanOrEqual' },
+                    { href: '#less-than-or-null', label: 'LessThanOrNull' },
+                    { href: '#includes', label: 'Includes' }
+                ].forEach(function(op) { %>
+                <a href="<%= op.href %>" dir="ltr"
+                    class="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-xs font-medium text-ink-muted transition-colors hover:border-accent/40 hover:bg-accent-soft hover:text-accent">
+                    <%= op.label %>
+                </a>
+                <% }); %>
+            </div>
+        </nav>
+
         <h2 id="select" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12">
             <%= t('pages.dataTypesGuide.select') %>
         </h2>
@@ -404,6 +432,40 @@
                 <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleIncludesTitle'), requestUrl: "" , requestType: "" , code: pageData.includesCode }) -%>
             </div>
         </div>
+
+        <%
+            var dataTypeNavSection = (typeof navSections !== 'undefined' && navSections)
+                ? navSections.find(function(s) { return s.id === 'data-types'; })
+                : null;
+            var dataTypeCatalogGroups = dataTypeNavSection && Array.isArray(dataTypeNavSection.groups)
+                ? dataTypeNavSection.groups.filter(function(g) { return g.items && g.items.length > 0; })
+                : [];
+        %>
+        <% if (dataTypeCatalogGroups.length > 0) { %>
+        <!-- All Data Types Catalog -->
+        <h2 id="all-data-types" class="mt-12 mb-2 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+            <%= t('pages.dataTypesGuide.catalogTitle') %>
+        </h2>
+        <p class="mb-6 text-sm text-ink-subtle"><%= t('pages.dataTypesGuide.catalogSubtitle') %></p>
+        <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <% dataTypeCatalogGroups.forEach(function(group) { %>
+            <div class="rounded-xl border border-line bg-surface p-4">
+                <div class="mb-3 flex items-center justify-between gap-2">
+                    <h3 class="text-sm font-semibold text-ink"><%= group.title || t('ui.dataTypes') %></h3>
+                    <span class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-medium text-ink-subtle"><%= group.items.length %></span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    <% group.items.forEach(function(item) { %>
+                    <a href="/reference/<%= lang %>/<%= item.slug %>" dir="ltr"
+                        class="rounded-md border border-line bg-surface-soft px-2 py-1 font-mono text-xs text-ink-muted transition-colors hover:border-accent/40 hover:bg-accent-soft hover:text-accent">
+                        <%= item.name %>
+                    </a>
+                    <% }); %>
+                </div>
+            </div>
+            <% }); %>
+        </div>
+        <% } %>
 
     </article>
 </div>

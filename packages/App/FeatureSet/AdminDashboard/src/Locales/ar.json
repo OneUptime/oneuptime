@@ -4868,5 +4868,8 @@
   "Not set (English)": "غير مُعيّنة (الإنجليزية)",
   "Preferred language for the Dashboard and notifications.": "اللغة المفضلة للوحة التحكم والإشعارات.",
   "Added by admin · Unverified": "أضافه المسؤول · غير مؤكد",
-  "Unverified": "غير متحقق منه"
+  "Unverified": "غير متحقق منه",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "مهام تنتظر وقت تشغيل مستقبلي، بما في ذلك مهام cron المتكررة المجدولة ومحاولات إعادة التشغيل المؤجلة. يُعد العدد المطابق لمهامك المتكررة المجدولة أمرًا طبيعيًا.",
+  "{{count}} scheduled repeatable jobs": "المهام المتكررة المجدولة: {{count}}",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} مهمة متكررة مجدولة"
 }

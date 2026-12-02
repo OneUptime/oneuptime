@@ -37,8 +37,15 @@ const mockedCron: { schedule: jest.Mock } = cron as unknown as {
   schedule: jest.Mock;
 };
 
-const mockedLogger: { debug: jest.Mock; error: jest.Mock } =
-  logger as unknown as { debug: jest.Mock; error: jest.Mock };
+const mockedLogger: {
+  debug: jest.Mock;
+  warn: jest.Mock;
+  error: jest.Mock;
+} = logger as unknown as {
+  debug: jest.Mock;
+  warn: jest.Mock;
+  error: jest.Mock;
+};
 
 const EVERY_FIVE_MINUTES: string = "*/5 * * * *";
 
@@ -252,23 +259,12 @@ describe("BasicCron", () => {
     });
 
     /*
-     * DELIBERATE ASYMMETRY, pinned so a later reader does not "fix" it by
-     * reflex: unlike a scheduled tick, a startup failure is NOT swallowed. It
-     * rejects out of BasicCron.
-     *
-     * That is the right way round. A scheduled run fails against a live
-     * system and the next tick is a genuine retry, so surviving it is what
-     * keeps the job alive. A startup run fails against a process that is
-     * still coming up - usually because configuration or a dependency is
-     * wrong - and a boot that swallowed that would come up looking healthy
-     * with a job that never worked.
-     *
-     * Note the callers' side of this: BasicCronFunction is typed as returning
-     * void, so a caller that does not await gets an unhandled rejection
-     * rather than a thrown error. Loud either way, which is the intent.
+     * BasicCronFunction returns void and callers do not await it, so a
+     * startup failure must be caught and logged rather than leaking as an
+     * unhandled promise rejection that crashes the process.
      */
-    test("a startup failure propagates rather than being swallowed", async () => {
-      const run: RunMock = failingRun("bad configuration at boot");
+    test("a startup failure is caught and logged instead of leaking as an unhandled rejection", async () => {
+      const run: RunMock = failingRun("transient failure at boot");
 
       await expect(
         startCron({
@@ -277,7 +273,75 @@ describe("BasicCron", () => {
           runOnStartup: true,
           runFunction: run,
         }),
-      ).rejects.toThrow("bad configuration at boot");
+      ).resolves.toBeUndefined();
+
+      expect(mockedLogger.error).toHaveBeenCalled();
+
+      // Recurring schedule still runs cleanly on the next tick.
+      run.mockImplementationOnce((): Promise<void> => {
+        return Promise.resolve();
+      });
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("overlap guard", () => {
+    test("skips overlapping scheduled ticks while a previous run is still in progress", async () => {
+      let releaseFirstRun: (() => void) | null = null;
+      const run: RunMock = jest.fn(() => {
+        return new Promise<void>((resolve: () => void) => {
+          releaseFirstRun = resolve;
+        });
+      }) as unknown as RunMock;
+
+      await startCron({
+        jobName: "SlowJob",
+        schedule: EVERY_FIVE_MINUTES,
+        runOnStartup: false,
+        runFunction: run,
+      });
+
+      const firstTick: Promise<void> = scheduledTick()();
+      await Promise.resolve();
+
+      // Second tick fires while first is still running: must be skipped.
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(mockedLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("Skipping overlapping run"),
+        { jobName: "SlowJob" },
+      );
+
+      // Once the first run finishes, subsequent ticks execute normally.
+      releaseFirstRun!();
+      await firstTick;
+
+      run.mockImplementationOnce((): Promise<void> => {
+        return Promise.resolve();
+      });
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+
+    test("clears the overlap guard even when a tick throws", async () => {
+      const run: RunMock = failingRun("boom");
+
+      await startCron({
+        jobName: "FlakyJob",
+        schedule: EVERY_FIVE_MINUTES,
+        runOnStartup: false,
+        runFunction: run,
+      });
+
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(1);
+
+      run.mockImplementationOnce((): Promise<void> => {
+        return Promise.resolve();
+      });
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(2);
     });
   });
 });

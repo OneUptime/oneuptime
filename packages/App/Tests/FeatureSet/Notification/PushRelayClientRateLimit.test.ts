@@ -1,4 +1,7 @@
-import PushRelayRouter from "../../../FeatureSet/Notification/API/PushRelay";
+import PushRelayRouter, {
+  RELAY_RATE_LIMITER_MAX_ENTRIES,
+  RelayRateLimiter,
+} from "../../../FeatureSet/Notification/API/PushRelay";
 import PushNotificationService from "Common/Server/Services/PushNotificationService";
 import logger from "Common/Server/Utils/Logger";
 import {
@@ -402,5 +405,50 @@ describe("an IPv4 client is its address", () => {
     expect(rateLimitWarnings()).toEqual([
       "Push relay: more than 60 receipts requests in a minute from 198.51.100.40. Refusing them until the minute is over.",
     ]);
+  });
+});
+
+describe("RelayRateLimiter memory cap and cleanup lifecycle (#12031)", () => {
+  test("caps entries map at maxEntries (default 10,000) with oldest-entry eviction", () => {
+    expect(RELAY_RATE_LIMITER_MAX_ENTRIES).toBe(10_000);
+
+    const limiter: RelayRateLimiter = new RelayRateLimiter(5, 3);
+    const now: number = Date.UTC(2032, 0, 1, 0, 0, 0);
+
+    expect(limiter.isRateLimited("k1", now)).toBe(false);
+    expect(limiter.isRateLimited("k2", now)).toBe(false);
+    expect(limiter.isRateLimited("k3", now)).toBe(false);
+    expect(limiter.size).toBe(3);
+
+    // Exhaust k1 so it would be over limit if retained.
+    for (let i: number = 0; i < 6; i++) {
+      limiter.isRateLimited("k1", now);
+    }
+    expect(limiter.isOverLimit("k1", now)).toBe(true);
+
+    // Inserting k4 evicts oldest key (k1) while keeping size capped at 3.
+    expect(limiter.isRateLimited("k4", now)).toBe(false);
+    expect(limiter.size).toBe(3);
+    expect(limiter.isOverLimit("k1", now)).toBe(false);
+  });
+
+  test("refreshing an expired key updates insertion order without shrinking capacity", () => {
+    const limiter: RelayRateLimiter = new RelayRateLimiter(2, 2);
+    const t0: number = Date.UTC(2032, 0, 1, 0, 0, 0);
+    const t1: number = t0 + 2 * 60 * 1000;
+
+    limiter.isRateLimited("k1", t0);
+    limiter.isRateLimited("k2", t0);
+
+    // Refresh k1 after window expires -> k1 becomes newest, k2 becomes oldest.
+    limiter.isRateLimited("k1", t1);
+    limiter.isRateLimited("k1", t1);
+    limiter.isRateLimited("k1", t1);
+    expect(limiter.isOverLimit("k1", t1)).toBe(true);
+
+    // Adding k3 evicts k2, preserving active k1.
+    limiter.isRateLimited("k3", t1);
+    expect(limiter.size).toBe(2);
+    expect(limiter.isOverLimit("k1", t1)).toBe(true);
   });
 });

@@ -1679,11 +1679,11 @@ describe("Output Formats", () => {
   const formatter: string = cliSource("Core/OutputFormatter.ts");
   const page: string = englishPage(OUTPUT_FORMATS);
 
-  it("offers json, table and wide, and picks JSON when the output is not a terminal", () => {
+  it("offers json, table, wide and yaml, and picks JSON when the output is not a terminal", () => {
     const types: string = cliSource("Types/CLITypes.ts");
 
     expect(flat(types)).toContain(
-      'export enum OutputFormat { JSON = "json", Table = "table", Wide = "wide", }',
+      'export enum OutputFormat { JSON = "json", Table = "table", Wide = "wide", YAML = "yaml", }',
     );
     expect(formatter).toContain(".choices(Object.values(OutputFormat));");
     expect(flat(formatter)).toContain(

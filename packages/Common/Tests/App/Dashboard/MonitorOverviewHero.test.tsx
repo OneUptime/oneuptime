@@ -743,19 +743,32 @@ describe("MonitorOverviewHero run states", () => {
     expect(screen.queryByRole("link", { name: "Change status" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Change status" })).toBeNull();
 
-    // Refresh is at the top right of every hero; the ⋯ only on a manual one.
+    // Refresh is at the top right of every hero; the ⋯ shows Change status on manual monitors and quick actions on live automated monitors.
     const actions: HTMLElement = screen.getByRole("group", {
       name: "Monitor actions",
     });
     expect(
       within(actions).getByRole("button", { name: "Refresh" }),
     ).toBeInTheDocument();
+    const isArchivedAutomated: boolean =
+      !testCase.hasChangeStatusMenu &&
+      Boolean(testCase.overrides?.pause?.isArchived);
     expect(
       within(actions).queryAllByRole("button", { name: "More actions" }),
-    ).toHaveLength(testCase.hasChangeStatusMenu ? 1 : 0);
-    expect(presentation.moreActions).toEqual(
-      testCase.hasChangeStatusMenu ? ["changeStatus"] : [],
-    );
+    ).toHaveLength(isArchivedAutomated ? 0 : 1);
+    if (testCase.hasChangeStatusMenu) {
+      expect(presentation.moreActions).toEqual(["changeStatus"]);
+    } else if (isArchivedAutomated) {
+      expect(presentation.moreActions).toEqual([]);
+    } else {
+      expect(presentation.moreActions).toEqual([
+        testCase.overrides?.pause?.isDisabled
+          ? "resumeMonitoring"
+          : "pauseMonitoring",
+        "declareIncident",
+        "editCriteria",
+      ]);
+    }
 
     // The tile carries the hero's tone, whatever the badge says.
     const tileClass: Record<string, string> = {

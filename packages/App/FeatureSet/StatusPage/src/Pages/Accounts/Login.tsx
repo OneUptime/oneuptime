@@ -151,6 +151,7 @@ const LoginPage: FunctionComponent<ComponentProps> = (
             // The sign-in password: password managers fill it.
             autoComplete: "current-password",
             isOwnCredential: true,
+            showPasswordToggle: true,
             sideLink: {
               text: t("accounts.login.forgotPassword"),
               url: new Route(

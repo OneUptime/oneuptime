@@ -3,16 +3,20 @@
  * THE PRODUCT DOES.
  *
  * Scripts/MCP/BuildCodingAgentPlugin.js builds the folder OneUptime publishes
- * for Cursor's Marketplace and the Claude directory from CodingAgentPlugin/ and
- * the ChatGPT package's listing. Both directories refuse a plugin only once it
- * is submitted, and a skill that names a tool the server does not have fails
- * only in front of someone. These run the build and hold what it writes:
+ * for Cursor's Marketplace, the Claude directory and Antigravity's Marketplace
+ * from CodingAgentPlugin/ and the ChatGPT package's listing. The directories
+ * refuse a plugin only once it is submitted, and a skill that names a tool the
+ * server does not have fails only in front of someone. These run the build and
+ * hold what it writes:
  *
  * - plugin.json and mcp.json to the Agent Plugins 1.0.0 schemas (copied in
  *   AgentPlugins/), which Cursor's checklist asks of a root manifest;
  * - .cursor-plugin/plugin.json and .claude-plugin/plugin.json to the fields
  *   each client documents, and the folder to the Claude directory's automated
  *   checks (claude.com/docs/plugins/pre-submission-checklist);
+ * - .antigravity-plugin/plugin.json to Antigravity's schema (copied in
+ *   Antigravity/) and to what its Marketplace asks of a listing, and its logo
+ *   and mcp_config.json to antigravity.google/docs/build-plugins;
  * - every skill to the Agent Skills format, every tool one names to those the
  *   server lists at the plugin's address (an agent calls only tools it is
  *   shown), every JSON example in one to the server, and what one says about
@@ -78,7 +82,15 @@ const PACKAGES_DIRECTORY: string = path.resolve(MCP_DIRECTORY, "../../..");
 const REPO_ROOT: string = path.resolve(PACKAGES_DIRECTORY, "..");
 const CHATGPT_DIRECTORY: string = path.join(MCP_DIRECTORY, "ChatGPTPlugin");
 const SCHEMA_DIRECTORY: string = path.join(__dirname, "AgentPlugins");
+const ANTIGRAVITY_SCHEMA_DIRECTORY: string = path.join(
+  __dirname,
+  "Antigravity",
+);
 const CLI_DIRECTORY: string = path.join(PACKAGES_DIRECTORY, "CLI");
+const BRAND_ICON: string = path.join(
+  PACKAGES_DIRECTORY,
+  "Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg",
+);
 const OPEN_TELEMETRY_GUIDES: string = path.join(
   PACKAGES_DIRECTORY,
   "Home/Utils/Integrations/OpenTelemetry/GuideShared.ts",
@@ -142,7 +154,15 @@ const CHATGPT_MENTION_PATTERN: RegExp = /ChatGPT|OpenAI|com\.openai/;
 const REFUSED_FILE_NAME_PATTERN: RegExp = /[:*?"<>|]|[. ]$/;
 
 const PUBLISHED_FILE_PATTERN: RegExp =
-  /\.(?:json|md|png)$|\/?(?:LICENSE|NOTICE)$/;
+  /\.(?:json|md|png|svg)$|\/?(?:LICENSE|NOTICE)$/;
+
+// What an image shown on someone else's page must not do: run or fetch.
+const ACTIVE_SVG_PATTERN: RegExp =
+  /<script|<foreignObject|<image|\shref=|\son[a-z]+=|url\(|@import/i;
+
+// An SVG document's opening tag, and each attribute in it.
+const SVG_ROOT_PATTERN: RegExp = /^<svg [^>]*>/;
+const SVG_ATTRIBUTE_PATTERN: RegExp = / ([A-Za-z]+)="([^"]*)"/g;
 
 // The package launchers the Claude directory holds or blocks.
 const LAUNCHER_PATTERN: RegExp =
@@ -188,10 +208,35 @@ function filesUnder(
     });
 }
 
-function schemaValidator(file: string): ValidateFunction {
+function schemaValidator(
+  file: string,
+  directory: string = SCHEMA_DIRECTORY,
+): ValidateFunction {
   return new Ajv2020({ strict: false, allErrors: true }).compile(
-    readJson(SCHEMA_DIRECTORY, file),
+    readJson(directory, file),
   );
+}
+
+// The opening tag of an SVG document, and the sizes it gives.
+function svgRoot(svg: string): {
+  tag: string;
+  width: number;
+  height: number;
+  viewBox: Array<number>;
+} {
+  const tag: string = SVG_ROOT_PATTERN.exec(svg)?.[0] || "";
+  const attributes: Record<string, string> = {};
+
+  for (const match of tag.matchAll(SVG_ATTRIBUTE_PATTERN)) {
+    attributes[match[1]!] = match[2]!;
+  }
+
+  return {
+    tag,
+    width: Number(attributes["width"]),
+    height: Number(attributes["height"]),
+    viewBox: (attributes["viewBox"] || "").split(" ").map(Number),
+  };
 }
 
 function schemaErrors(validate: ValidateFunction, value: unknown): unknown {
@@ -240,8 +285,16 @@ const CLAUDE_MANIFEST: JSONObject = readJson(
   PLUGIN_DIRECTORY,
   ".claude-plugin/plugin.json",
 );
+const ANTIGRAVITY_MANIFEST: JSONObject = readJson(
+  PLUGIN_DIRECTORY,
+  ".antigravity-plugin/plugin.json",
+);
 const AGENT_PLUGINS_MCP: JSONObject = readJson(PLUGIN_DIRECTORY, "mcp.json");
 const CLAUDE_MCP: JSONObject = readJson(PLUGIN_DIRECTORY, ".mcp.json");
+const ANTIGRAVITY_MCP: JSONObject = readJson(
+  PLUGIN_DIRECTORY,
+  "mcp_config.json",
+);
 const README: string = readText(PLUGIN_DIRECTORY, "README.md");
 
 const CHATGPT_MANIFEST: JSONObject = readJson(CHATGPT_DIRECTORY, "plugin.json");
@@ -461,6 +514,144 @@ describe("the coding agent plugin", () => {
     });
   });
 
+  describe("as an Antigravity plugin", () => {
+    const validate: ValidateFunction = schemaValidator(
+      "plugin.schema.json",
+      ANTIGRAVITY_SCHEMA_DIRECTORY,
+    );
+
+    test(".antigravity-plugin/plugin.json meets Antigravity's published schema", () => {
+      expect(schemaErrors(validate, ANTIGRAVITY_MANIFEST)).toEqual([]);
+    });
+
+    test("the schema check is not vacuous: the Claude manifest's own fields fail it", () => {
+      expect(schemaErrors(validate, CLAUDE_MANIFEST)).not.toEqual([]);
+    });
+
+    test("sets every field the Marketplace requires, with a name and a display name it takes", () => {
+      for (const field of [
+        "name",
+        "displayName",
+        "description",
+        "version",
+        "logo",
+        "suggestedPrompts",
+        "author",
+      ]) {
+        expect([field, Boolean(ANTIGRAVITY_MANIFEST[field])]).toEqual([
+          field,
+          true,
+        ]);
+      }
+
+      expect(ANTIGRAVITY_MANIFEST["name"]).toMatch(
+        /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+      );
+      expect(ANTIGRAVITY_MANIFEST["displayName"]).toBe(
+        CHATGPT_LISTING["displayName"],
+      );
+      expect(ANTIGRAVITY_MANIFEST["displayName"]).not.toMatch(
+        /^(?:Antigravity|Gemini|Claude|Cursor)|(?:Plugin|MCP)$/i,
+      );
+    });
+
+    test("describes itself in 120 to 160 characters: the ChatGPT listing's sentence, naming no client", () => {
+      const description: string = ANTIGRAVITY_MANIFEST["description"] as string;
+
+      expect(description.length).toBeGreaterThanOrEqual(120);
+      expect(description.length).toBeLessThanOrEqual(160);
+      expect(description).toBe(
+        (CHATGPT_MANIFEST["description"] as string).replace(
+          " from ChatGPT",
+          "",
+        ),
+      );
+    });
+
+    test("offers the ChatGPT listing's starter prompts, which Antigravity shows as chips", () => {
+      expect(ANTIGRAVITY_MANIFEST["suggestedPrompts"]).toEqual(
+        CHATGPT_LISTING["defaultPrompt"],
+      );
+    });
+
+    test("names its author, home page and repository by https addresses, and searches by lowercase keywords", () => {
+      const author: JSONObject = ANTIGRAVITY_MANIFEST["author"] as JSONObject;
+      const chatGptAuthor: JSONObject = CHATGPT_MANIFEST[
+        "author"
+      ] as JSONObject;
+
+      expect(author).toEqual({
+        name: chatGptAuthor["name"],
+        url: chatGptAuthor["url"],
+      });
+
+      for (const url of [
+        author["url"],
+        ANTIGRAVITY_MANIFEST["homepage"],
+        ANTIGRAVITY_MANIFEST["repository"],
+      ] as Array<string>) {
+        expect([url, new URL(url).protocol]).toEqual([url, "https:"]);
+      }
+
+      for (const keyword of ANTIGRAVITY_MANIFEST["keywords"] as Array<string>) {
+        expect(keyword).toBe(keyword.toLowerCase());
+      }
+    });
+
+    test("keeps nothing but the manifest in .antigravity-plugin", () => {
+      expect(fs.readdirSync(pluginFile(".antigravity-plugin"))).toEqual([
+        "plugin.json",
+      ]);
+    });
+
+    test("mcp_config.json gives the same server by its address alone: Antigravity signs in from the server's OAuth metadata", () => {
+      expect(ANTIGRAVITY_MCP).toEqual({
+        mcpServers: { oneuptime: { serverUrl: REGISTRY_URL } },
+      });
+    });
+
+    test("shows OneUptime's own icon, a square of 512 px with a tenth of it transparent on every side", () => {
+      const logo: string = ANTIGRAVITY_MANIFEST["logo"] as string;
+
+      expect(logo).toBe("assets/antigravity-logo.svg");
+
+      const svg: string = readText(PLUGIN_DIRECTORY, logo);
+      const icon: string = readText(BRAND_ICON);
+      const root: ReturnType<typeof svgRoot> = svgRoot(svg);
+      const iconRoot: ReturnType<typeof svgRoot> = svgRoot(icon);
+
+      // The icon itself, byte for byte: only its opening tag differs.
+      expect(svg.slice(root.tag.length)).toBe(icon.slice(iconRoot.tag.length));
+
+      expect(root.width).toBe(512);
+      expect(root.height).toBe(512);
+
+      /*
+       * The icon draws a rounded square that fills its own view, so the
+       * wider view leaves the rest transparent: a margin of a tenth of the
+       * logo on every side.
+       */
+      const side: number = iconRoot.viewBox[2]!;
+      const margin: number = -root.viewBox[0]!;
+
+      expect(iconRoot.viewBox).toEqual([0, 0, side, side]);
+      expect(icon).toContain(`<rect width="${side}" height="${side}" rx=`);
+      expect(root.viewBox).toEqual([
+        -margin,
+        -margin,
+        side + 2 * margin,
+        side + 2 * margin,
+      ]);
+      expect(margin / (side + 2 * margin)).toBeCloseTo(0.1, 10);
+    });
+
+    test("is an image that neither runs anything nor fetches anything", () => {
+      expect(
+        readText(PLUGIN_DIRECTORY, ANTIGRAVITY_MANIFEST["logo"] as string),
+      ).not.toMatch(ACTIVE_SVG_PATTERN);
+    });
+  });
+
   describe("across its manifests", () => {
     test("is the same plugin, at the release's version, from its own repository", () => {
       for (const field of [
@@ -472,6 +663,14 @@ describe("the coding agent plugin", () => {
       ]) {
         expect(CURSOR_MANIFEST[field]).toBe(PLUGIN_MANIFEST[field]);
         expect(CLAUDE_MANIFEST[field]).toBe(PLUGIN_MANIFEST[field]);
+      }
+
+      // Antigravity's description is shorter, as its Marketplace asks.
+      for (const field of ["name", "version", "license", "repository"]) {
+        expect([field, ANTIGRAVITY_MANIFEST[field]]).toEqual([
+          field,
+          PLUGIN_MANIFEST[field],
+        ]);
       }
 
       expect(PLUGIN_MANIFEST["version"]).toBe(
@@ -611,7 +810,7 @@ describe("the coding agent plugin", () => {
       }
     });
 
-    test("holds only text and PNG images", () => {
+    test("holds only text, SVG and PNG images", () => {
       for (const file of files) {
         expect([file, PUBLISHED_FILE_PATTERN.test(file)]).toEqual([file, true]);
       }
@@ -642,9 +841,9 @@ describe("the coding agent plugin", () => {
     });
 
     test("carries no credential, in a header or anywhere else", () => {
-      expect(JSON.stringify([AGENT_PLUGINS_MCP, CLAUDE_MCP])).not.toContain(
-        "headers",
-      );
+      expect(
+        JSON.stringify([AGENT_PLUGINS_MCP, CLAUDE_MCP, ANTIGRAVITY_MCP]),
+      ).not.toMatch(/headers|oauth|variables|clientSecret/);
 
       for (const file of files.filter((name: string): boolean => {
         return !name.endsWith(".png");

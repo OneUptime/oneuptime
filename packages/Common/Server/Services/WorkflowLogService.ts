@@ -3,6 +3,7 @@ import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/WorkflowLog";
 import ObjectID from "../../Types/ObjectID";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
+import { UpdateQueryBuilder } from "typeorm";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -22,6 +23,7 @@ export class Service extends DatabaseService<Model> {
     logLine: string;
     completedAt?: Date | undefined;
     clearResumeState?: boolean | undefined;
+    expectedStatus?: WorkflowStatus | undefined;
   }): Promise<void> {
     const setValues: Record<string, unknown> = {
       workflowStatus: WorkflowStatus.Error,
@@ -39,15 +41,22 @@ export class Service extends DatabaseService<Model> {
       setValues["resumeAt"] = null;
     }
 
-    await this.getRepository()
+    const queryBuilder: UpdateQueryBuilder<Model> = this.getRepository()
       .createQueryBuilder()
       .update(Model)
       .set(setValues as never)
       .where("_id = :id", {
         id: data.id.toString(),
         logSuffix: data.logLine,
-      })
-      .execute();
+      });
+
+    if (data.expectedStatus) {
+      queryBuilder.andWhere('"workflowStatus" = :expectedStatus', {
+        expectedStatus: data.expectedStatus,
+      });
+    }
+
+    await queryBuilder.execute();
   }
 }
 export default new Service();

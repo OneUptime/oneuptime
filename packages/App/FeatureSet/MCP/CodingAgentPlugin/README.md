@@ -1,6 +1,6 @@
 # Coding agent plugin
 
-The plugin OneUptime lists for coding agents in [Cursor's Marketplace](https://cursor.com/marketplace) and the [Claude directory](https://claude.ai/directory). It contains the hosted MCP server, `https://oneuptime.com/mcp`, and four skills: adding OpenTelemetry, setting up monitors and a status page, investigating an incident, and using the CLI in scripts and CI. Both directories read a plugin from a public Git repository, not from an upload, so this package builds a folder that becomes the root of one: [OneUptime/oneuptime-agent-plugin](https://github.com/OneUptime/oneuptime-agent-plugin). Each release that changes the plugin publishes it there, as the Terraform provider is published to its own repository. The listing's words, links and icon come from the ChatGPT plugin and are read from [`../ChatGPTPlugin/`](../ChatGPTPlugin/README.md) at build time, so the two listings stay the same.
+The plugin OneUptime lists for coding agents in [Cursor's Marketplace](https://cursor.com/marketplace), the [Claude directory](https://claude.ai/directory) and [Google Antigravity's Marketplace](https://antigravity.google/docs/marketplace). It contains the hosted MCP server, `https://oneuptime.com/mcp`, and four skills: adding OpenTelemetry, setting up monitors and a status page, investigating an incident, and using the CLI in scripts and CI. Cursor and Claude read a plugin from a public Git repository, not from an upload, and Antigravity installs one from there too, so this package builds a folder that becomes the root of one: [OneUptime/oneuptime-agent-plugin](https://github.com/OneUptime/oneuptime-agent-plugin). Each release that changes the plugin publishes it there, as the Terraform provider is published to its own repository. The listing's words, links and icon come from the ChatGPT plugin and are read from [`../ChatGPTPlugin/`](../ChatGPTPlugin/README.md) at build time, so the two listings stay the same.
 
 | File          | What it holds                                                                                                                                                                                                                     |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -22,10 +22,13 @@ This writes `build/coding-agent-plugin/oneuptime/`. Given a path, it writes ther
 | `plugin.json`, `mcp.json`                 | Clients of the Agent Plugins 1.0.0 standard, Cursor among them. The server is `streamable-http`, with nothing but its address.  |
 | `.cursor-plugin/plugin.json`              | Cursor. It adds the logo, which the standard's closed manifest has no field for, and points at `.mcp.json`.                     |
 | `.claude-plugin/plugin.json`, `.mcp.json` | Claude. The manifest carries the directory's listing fields, and the server is `type: "http"`, the type the directory requires. |
+| `.antigravity-plugin/plugin.json`         | Antigravity, instead of the root `plugin.json`. It adds the starter prompts, the logo and a shorter description.                |
+| `mcp_config.json`                         | Antigravity. The same server, as a `serverUrl` alone: Antigravity finds the sign-in in the server's OAuth metadata.             |
 | `skills/<name>/SKILL.md`                  | Every client.                                                                                                                   |
-| `README.md`                               | Both directories. It is `LISTING.md`, filled in.                                                                                |
+| `README.md`                               | Every directory. It is `LISTING.md`, filled in.                                                                                 |
 | `LICENSE`, `NOTICE`                       | The repository's own, Apache-2.0.                                                                                               |
 | `assets/logo.png`                         | The ChatGPT listing's 512 px icon.                                                                                              |
+| `assets/antigravity-logo.svg`             | Antigravity. OneUptime's own icon, the Dashboard's tab icon, with a transparent margin of a tenth on every side.                |
 
 Cursor's own `origin-apps` plugin, in [cursor/plugins](https://github.com/cursor/plugins), keeps the same three manifests in one folder.
 
@@ -82,6 +85,45 @@ The earlier notes held, with these additions:
 
 - **Cursor**: a plugin is a public Git repository, submitted at cursor.com/marketplace/publish and reviewed by hand, each update too. "All plugins must be open source." Cursor loads Agent Plugins (root `plugin.json`) and Cursor Plugins (`.cursor-plugin/plugin.json`), and says nothing about which wins when a folder has both. Skills are `skills/<name>/SKILL.md`, and a skill's `name` must match its folder. Its checklist also asks for a `README.md` that documents usage and configuration, a logo referenced by a relative path, and Agent Plugins that conform to the standard's schemas.
 - **Claude**: a plugin bundle is submitted from a GitHub repository at claude.ai/directory/manage, where the remote MCP server is submitted on its own as a connector. The README must have at least 40 words, not counting code blocks, and a licence must be a `LICENSE` file or the manifest's `license`. `claude plugin validate` checks only that the files are well-formed. Skills cannot be submitted on their own. The checklist also lists a folder with skills and no manifest as "listed for Claude Code only".
+
+## Antigravity
+
+[Google Antigravity](https://antigravity.google/docs/build-plugins), the agent IDE, app and CLI, reads the same folder. It loads `.antigravity-plugin/plugin.json` instead of the root `plugin.json`, the skills from `skills/`, and the server from `mcp_config.json`, which it names `oneuptime_oneuptime` (`<plugin>_<server>`). It skips the other clients' `mcp.json` and `.mcp.json`. When it packages a plugin for its Marketplace, it makes `.antigravity-plugin/plugin.json` the root `plugin.json`.
+
+`../Tests/CodingAgentPlugin.test.ts` holds the manifest to Antigravity's published schema, copied in [`../Tests/Antigravity/`](../Tests/Antigravity/README.md), and to what the Marketplace asks of a listing. That is a kebab-case `name`, and `displayName`, `description`, `version`, `logo`, `suggestedPrompts` and `author`, with `README.md` and the logo in the folder. Its description is the ChatGPT listing's sentence without "from ChatGPT", 151 characters, as the Marketplace recommends 120 to 160. Its starter prompts are the ChatGPT listing's three.
+
+The logo is `assets/antigravity-logo.svg`. Antigravity shows a logo as it is, on light and dark pages, and asks for a square of at least 128 px with about a tenth of it transparent on every side. The ChatGPT icon fills its square and is not transparent anywhere. So the build takes OneUptime's own icon, [`favicons/oneuptime-up-v1.svg`](../../../../Common/Server/Static/Brand/README.md), whose rounded dark square keeps the mark legible on both, and widens its view by an eighth of its side each way.
+
+Sign-in needs nothing in the plugin. Antigravity reads the server's OAuth metadata and signs in by itself:
+
+- Its App, CLI and IDE use its Client ID Metadata Document, `https://antigravity.google/oauth/client-metadata.json`, with the callback `https://antigravity.google/oauth-callback`. OneUptime's metadata says it reads such documents. An IDE older than 2.6.0 registers a client called "Google Antigravity" with the same callback instead.
+- Its Remote Agents register a client called "Google Antigravity Remote", with the callback `https://antigravity.google.com/oauth/callback`. OneUptime's registration takes any https callback, so neither address needs allowing.
+
+`../Tests/OAuth/` pins both: the document in `RealWorldClientFixtures.ts`, the registrations in `RegistrationEndpoint.test.ts`, and each sign-in through to a tool call in `OAuthFlow.test.ts`.
+
+### Validate it
+
+With the [Antigravity CLI](https://antigravity.google/docs/plugins#cli-shell-subcommands-agy-plugin) installed, build the folder and run:
+
+```bash
+agy plugin validate --strict build/coding-agent-plugin/oneuptime
+```
+
+On 2026-12-02, `agy` 1.5.19 found nothing wrong in Antigravity's own files. It warned about three files it does not read: `.mcp.json`, `mcp.json`, and the root `plugin.json` that `.antigravity-plugin/plugin.json` replaces. Those warnings make `--strict` exit 1. Antigravity's docs expect them in a folder that serves several clients, and neither `agy plugin install` nor the Marketplace stops on them. `Tests/Ops/CodingAgentPluginPackage.test.js` runs the validator where `agy` is installed and fails on any other finding. Once the repository is published, `agy plugin validate https://github.com/OneUptime/oneuptime-agent-plugin` checks what is there.
+
+### What only a maintainer can do for Antigravity
+
+1. **Try it in Antigravity.** Install the built folder with `agy plugin install build/coding-agent-plugin/oneuptime`, or the published one with `agy plugin install https://github.com/OneUptime/oneuptime-agent-plugin`. Then check `agy plugin list`. In the Antigravity App, under **Customizations → Installed**, the plugin's page shows three starter prompts, four skills and one MCP server. Under **MCP Servers**, choose **Authenticate** next to it and sign in to OneUptime in the browser. Choose a project and access, then paste the code Antigravity's page shows into **Enter authorization code**. Ask "Which incidents are open in OneUptime right now?". Do the same from a Remote Agent, which signs in from `antigravity.google.com`. Remove it afterwards with `agy plugin uninstall oneuptime`.
+
+2. **Submit it.** Send the [Antigravity Marketplace partner intake form](https://forms.gle/2EX5RFYPoJe1UgxR9). On 2026-12-02, the form, "Antigravity Plugin Interest Form", asked for:
+   - an email address;
+   - the company's name, website and primary contact, with their email;
+   - a public support email or helpdesk URL, such as `https://oneuptime.com/support`;
+   - the plugin's description and its documentation URL.
+
+   It has no field for the repository, so give `https://github.com/OneUptime/oneuptime-agent-plugin` as the documentation URL, or name it in the description. The form says Google follows up if it has questions.
+
+3. **Once it is listed.** A partner plugin installs with `agy plugin install oneuptime@antigravity-plugins-partners`, and `antigravity://plugin/oneuptime?marketplace=antigravity-plugins-partners` opens its page in the Antigravity App. Antigravity's docs do not say how the Marketplace picks up a new version of a partner plugin. Ask when Google follows up.
 
 ## Updating the plugin
 

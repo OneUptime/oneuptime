@@ -4868,5 +4868,8 @@
   "Not set (English)": "未設定（英文）",
   "Preferred language for the Dashboard and notifications.": "儀表板與通知的偏好語言。",
   "Added by admin · Unverified": "管理員新增 · 未驗證",
-  "Unverified": "未驗證"
+  "Unverified": "未驗證",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "等待未來執行時間的工作，包含已排程的重複排程工作與延遲重試。數量與已排程的重複工作相符屬於正常現象。",
+  "{{count}} scheduled repeatable jobs": "{{count}} 個已排程的重複工作",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} 個已排程的重複工作"
 }

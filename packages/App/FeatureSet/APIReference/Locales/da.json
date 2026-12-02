@@ -183,7 +183,18 @@
       "authWithApiKey": "Godkendelse med API-nøgle",
       "authWithApiKeyBody": "Du kan bruge OneUptime API-nøglen i anmodningens header, når du foretager en anmodning. Du kan bruge <code>ApiKey</code>-headeren med din API-nøgle, når du foretager en anmodning.",
       "exampleApiRequest": "Eksempel på anmodning med API-nøgle",
-      "warning": "Undlad venligst at committe din OneUptime API-nøgle til GitHub eller andre kildekontrolprojekter. Genskab venligst en ny API-nøgle, hvis din API-nøgle ved en fejl bliver committed."
+      "warning": "Undlad venligst at committe din OneUptime API-nøgle til GitHub eller andre kildekontrolprojekter. Genskab venligst en ny API-nøgle, hvis din API-nøgle ved en fejl bliver committed.",
+      "step1Title": "Opret nøgle",
+      "step1Body": "Åbn Projektindstillinger, gå til API-nøgler, og opret en ny nøgle.",
+      "step2Title": "Tildel tilladelser",
+      "step2Body": "Giv kun de læse-, oprettelses-, opdaterings- eller slettetilladelser, dit script behøver.",
+      "step3Title": "Send ApiKey-header",
+      "step3Body": "Medtag ApiKey: YOUR_API_KEY og Content-Type: application/json i hvert kald.",
+      "troubleshootingTitle": "Almindelige godkendelsesfejl",
+      "err401Title": "Uautoriseret",
+      "err401Body": "Din ApiKey-header mangler, er udløbet, tilbagekaldt eller tilhører en anden instans.",
+      "err403Title": "Forbudt",
+      "err403Body": "Din API-nøgle er gyldig, men mangler den nødvendige tilladelse til denne ressource eller handling."
     },
     "pagination": {
       "metaTitle": "Paginering",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "Eksempel på pagineringsanmodning",
       "exampleResponseTitle": "Eksempel på pagineringssvar",
       "typeNumber": "Tal",
-      "typeJsonArray": "JSON-array"
+      "typeJsonArray": "JSON-array",
+      "statDefaultLimit": "Standardgrænse",
+      "statMaxLimit": "Maks. grænse",
+      "statOffsetParam": "Forskydning",
+      "statTotalField": "Samlet antal",
+      "loopHeading": "Sideinddeling af alle poster",
+      "loopBody": "For at gennemløbe alle matchende poster pålideligt øger du skip med antallet af returnerede elementer, indtil skip når count.",
+      "loopCodeTitle": "Hent alle sider (TypeScript)"
     },
     "permissions": {
       "metaTitle": "Tilladelser",
@@ -211,7 +229,10 @@
       "badge": "Vejledning",
       "title": "Tilladelser",
       "intro": "Dit API-token skal have tilladelser til at oprette, opdatere, læse eller slette enhver ressource. Hvis du ikke har tilladelser til at foretage en anmodning, sendes der en <code>4xx</code>-status som svar. Du kan administrere tilladelser for din API-nøgle under Projektindstillinger > Avanceret > API-nøgler.",
-      "jumpToCategory": "Spring til en kategori"
+      "jumpToCategory": "Spring til en kategori",
+      "filterPlaceholder": "Filtrer tilladelser efter nøgle, titel, beskrivelse eller kategori...",
+      "filterClear": "Ryd tilladelsesfilter",
+      "filterEmpty": "Ingen tilladelser matcher din søgning."
     },
     "errors": {
       "metaTitle": "Fejl",
@@ -235,7 +256,16 @@
       "status402": "Payment Required: den ønskede funktion eller kvote kræver et aktivt abonnement eller en højere plan.",
       "status404": "Not Found: den ønskede post eller det ønskede slutpunkt findes ikke, tilhører et andet projekt eller kan ikke læses med den aktuelle API-nøgle.",
       "status413": "Content Too Large: anmodningsdataene overstiger grænsen på 50 MB. Send mindre batches eller reducer anmodningens størrelse.",
-      "status422": "Unprocessable Entity: API-nøglen eller sessionen mangler, er ugyldig, udløbet eller mangler tilladelse til denne handling. Tjek <code>ApiKey</code>-headeren og tilladelserne på din API-nøgle."
+      "status422": "Unprocessable Entity: API-nøglen eller sessionen mangler, er ugyldig, udløbet eller mangler tilladelse til denne handling. Tjek <code>ApiKey</code>-headeren og tilladelserne på din API-nøgle.",
+      "refusalCodesTitle": "Almindelige refusalCode-værdier",
+      "refusalCodesBody": "Når en handling afvises, bør du tjekke refusalCode i JSON-svaret, så din klient kan reagere programmatisk i stedet for at parse tekst.",
+      "refusalNameTaken": "En anden ressource i dette projekt bruger allerede det samme unikke navn eller slug.",
+      "refusalInUse": "Posten kan ikke slettes, fordi aktive ressourcer stadig henviser til den.",
+      "refusalInvalidInput": "Et eller flere felter i anmodningen bestod ikke skemavalidering eller typekontrol.",
+      "refusalPermissionDenied": "Den godkendte API-nøgle har ikke den påkrævede tilladelse til denne handling.",
+      "retryTitle": "Genforsøg og eksponentiel ventetid",
+      "retryBody": "Gentag midlertidige 429- og 5xx-svar med eksponentiel backoff, og respekter Retry-After-headeren når den findes.",
+      "retryCodeTitle": "Hjælpefunktion til eksponentiel backoff (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI-specifikation",
@@ -262,7 +292,12 @@
       "benefit4Title": "Importér til værktøjer:",
       "benefit4Body": "Brug med Postman, Insomnia eller andre API-testværktøjer",
       "scopedSpecsHeading": "Afgrænsede specifikations-URL'er (anbefalet)",
-      "scopedSpecsBody": "Angiv <code>?group=&lt;category&gt;</code> (eller en kommasepareret liste som <code>?group=incidents,monitors,telemetry</code>) for kun at indlæse de slutpunkter og skemaer, du har brug for:"
+      "scopedSpecsBody": "Angiv <code>?group=&lt;category&gt;</code> (eller en kommasepareret liste som <code>?group=incidents,monitors,telemetry</code>) for kun at indlæse de slutpunkter og skemaer, du har brug for:",
+      "builderTitle": "Byg en afgrænset spec-URL",
+      "builderSubtitle": "Vælg et eller flere produktområder for at generere en mindre og hurtigere OpenAPI 3.0-specifikation til kodegeneratorer og API-klienter.",
+      "builderFullSpec": "Fuld specifikation (alle)",
+      "builderDownload": "Download JSON",
+      "builderOpenJson": "Åbn JSON"
     },
     "dataTypesGuide": {
       "metaTitle": "Datatyper",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "Mindre end eller null",
       "lessThanOrNullBody": "Sådan bruger du <code>less than or null</code> til at matche poster, hvor feltet er mindre end en værdi eller er null:",
       "lessThanOrNullDescription": "Matcher poster, hvor feltet er mindre end den angivne værdi eller er null.",
-      "exampleLessThanOrNullTitle": "Eksempel på LessThanOrNull-forespørgselskrop"
+      "exampleLessThanOrNullTitle": "Eksempel på LessThanOrNull-forespørgselskrop",
+      "quickJumpAria": "Hop til forespørgselsoperator",
+      "quickJumpHeading": "Hurtigt hop — forespørgsels- og valgoperatorer",
+      "catalogTitle": "Alle datatyper",
+      "catalogSubtitle": "Gennemse hver typet wrapper og struktureret objekt, som OneUptime API-endpoints accepterer."
     },
     "model": {
       "badge": "Ressource",
@@ -494,7 +533,7 @@
       "queueNamesBody": "Stiparameteren <code>{queueName}</code> skal være en af <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> eller <code>Runbook</code>. Alt andet afvises med en <code>400</code>.",
       "editions": "Udgaver",
       "editionsBody": "De fleste master admin-API'er er en del af OneUptime Enterprise Edition og svarer til det OneUptime Health-dashboard, de understøtter. På en Community-instans returnerer de <code>402 Payment Required</code> i stedet for data.",
-      "editionsCommunityBody": "<code>/migrations</code> og <code>/support-bundle</code> er bevidst tilgængelige i alle udgaver, Community inklusive: at bekræfte, at dit skema er migreret, og at indsamle en supportpakke er præcis det, du har brug for, når en opgradering går galt.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code> og <code>/support-bundle</code> er bevidst tilgængelige i alle udgaver, inklusive Community, så selvhostede administratorer kan diagnosticere fejl, overvåge lagerkapacitet, bekræfte migreringer og indsamle supportpakker.",
       "exampleResponse": "Eksempel på svar",
       "exampleResponseBody": "Hvert endpoint returnerer et almindeligt JSON-objekt. Undersøgelserne af datalagre fejler blødt — et datalager, der ikke kan nås, kommer tilbage som <code>connected: false</code> med null-felter i stedet for at få hele anmodningen til at fejle — så én død komponent tømmer aldrig resten af svaret.",
       "exampleResponseNote": "Dette er overview-endpointet. De øvrige endpoints returnerer deres egne strukturer, og supportpakken indlejrer de fleste af dem under ét dokument.",

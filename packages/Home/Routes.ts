@@ -1044,6 +1044,45 @@ const HomeFeatureSet: FeatureSet = {
       },
     );
 
+    app.get(
+      "/product/data-security",
+      (_req: ExpressRequest, res: ExpressResponse) => {
+        const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
+          "/product/data-security",
+          res.locals["homeUrl"] as string,
+        );
+        res.render(`${ViewsPath}/data-security`, {
+          enableGoogleTagManager: GoogleTagManagerEnabled,
+          seo,
+        });
+      },
+    );
+
+    app.get(
+      "/product/storage-arrays",
+      (_req: ExpressRequest, res: ExpressResponse) => {
+        const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
+          "/product/storage-arrays",
+          res.locals["homeUrl"] as string,
+        );
+        res.render(`${ViewsPath}/storage-arrays`, {
+          enableGoogleTagManager: GoogleTagManagerEnabled,
+          seo,
+        });
+      },
+    );
+
+    app.get("/product/xcp-ng", (_req: ExpressRequest, res: ExpressResponse) => {
+      const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
+        "/product/xcp-ng",
+        res.locals["homeUrl"] as string,
+      );
+      res.render(`${ViewsPath}/xcp-ng`, {
+        enableGoogleTagManager: GoogleTagManagerEnabled,
+        seo,
+      });
+    });
+
     app.get("/product/vmware", (_req: ExpressRequest, res: ExpressResponse) => {
       const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
         "/product/vmware",

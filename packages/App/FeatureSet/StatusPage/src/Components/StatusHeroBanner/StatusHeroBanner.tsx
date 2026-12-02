@@ -18,6 +18,12 @@ export interface ComponentProps {
   uptimeLabel?: string | undefined;
   uptimeCaption?: string | undefined;
   badgeText?: string | undefined;
+  /*
+   * Optional in-page anchor (e.g. "#incidents-list" or
+   * "#scheduled-events-list") turning the hero status badge into a keyboard-
+   * accessible jump link that scrolls straight to the active event list.
+   */
+  badgeHref?: string | undefined;
   color?: Color | undefined;
   kind: StatusHeroBannerKind;
 }
@@ -178,17 +184,52 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
             </span>
           </div>
         ) : props.badgeText ? (
-          <div
-            data-testid="status-hero-badge"
-            className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold tabular-nums text-gray-900 sm:self-center sm:text-sm"
-          >
-            <span
-              aria-hidden="true"
-              className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
-              style={{ backgroundColor: accentColor }}
-            />
-            <span>{props.badgeText}</span>
-          </div>
+          props.badgeHref ? (
+            <a
+              href={props.badgeHref}
+              data-testid="status-hero-badge"
+              onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
+                if (props.badgeHref?.startsWith("#")) {
+                  const targetElement: HTMLElement | null =
+                    document.getElementById(props.badgeHref.slice(1));
+                  if (
+                    targetElement &&
+                    typeof targetElement.scrollIntoView === "function"
+                  ) {
+                    event.preventDefault();
+                    targetElement.scrollIntoView({
+                      behavior: "smooth",
+                      block: "start",
+                    });
+                  }
+                }
+              }}
+              className="status-hero-badge group inline-flex flex-none items-center gap-2 self-start rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold tabular-nums text-gray-900 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:self-center sm:text-sm"
+            >
+              <span
+                aria-hidden="true"
+                className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+              <span>{props.badgeText}</span>
+              <Icon
+                icon={IconProp.ChevronDown}
+                className="h-3.5 w-3.5 flex-none text-gray-500 transition-transform duration-150 group-hover:translate-y-0.5"
+              />
+            </a>
+          ) : (
+            <div
+              data-testid="status-hero-badge"
+              className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold tabular-nums text-gray-900 sm:self-center sm:text-sm"
+            >
+              <span
+                aria-hidden="true"
+                className="status-hero-badge-dot h-2 w-2 flex-none rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+              <span>{props.badgeText}</span>
+            </div>
+          )
         ) : null}
       </div>
     </div>

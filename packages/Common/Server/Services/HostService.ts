@@ -874,34 +874,20 @@ export class Service extends ProjectReferencesService<Model> {
       silenceInMinutes: 15,
     });
 
-    const connectedHosts: Array<Model> = await this.findBy({
-      query: {
-        otelCollectorStatus: "connected",
-        lastSeenAt: QueryHelper.lessThan(silenceCutoff),
-      },
-      select: {
-        _id: true,
-      },
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
-
-    for (const host of connectedHosts) {
-      if (host._id) {
-        await this.updateOneById({
-          id: new ObjectID(host._id.toString()),
-          data: {
-            otelCollectorStatus: "disconnected",
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-      }
-    }
+    /*
+     * Single conditional bulk UPDATE: removes the 1,000-row LIMIT_MAX ceiling
+     * and N-query loop, and prevents a heartbeat arriving mid-sweep from being
+     * overwritten to disconnected (#12030).
+     */
+    await this.getRepository().manager.query(
+      `UPDATE "Host"
+        SET "otelCollectorStatus" = 'disconnected',
+          "updatedAt" = CURRENT_TIMESTAMP
+        WHERE "otelCollectorStatus" = 'connected'
+          AND "lastSeenAt" < $1
+          AND "deletedAt" IS NULL`,
+      [silenceCutoff],
+    );
   }
 
   @CaptureSpan()

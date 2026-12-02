@@ -35,6 +35,8 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
@@ -105,6 +107,11 @@ router.post(
           ProbeCapability.DataObservabilityCollect,
         )
       ) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.DataObservability,
+          false,
+        ).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, { stores: [] });
       }
 
@@ -115,8 +122,19 @@ router.post(
         });
 
       if (claimed.length === 0) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.DataObservability,
+          false,
+        ).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, { stores: [] });
       }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.DataObservability,
+        true,
+      ).catch(() => {});
 
       const stores: Array<DataStore> = await DataStoreService.findBy({
         query: {

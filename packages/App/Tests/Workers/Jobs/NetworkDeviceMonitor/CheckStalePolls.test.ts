@@ -162,6 +162,7 @@ import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import NetworkDeviceStalePollReports from "Common/Server/Utils/Monitor/NetworkDeviceStalePollReports";
 import NetworkDeviceWalkUtil from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   JOB_NAME,
@@ -1338,5 +1339,52 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
 
     expect(seenKeys).toHaveLength(totalDevices);
     expect(new Set(seenKeys).size).toBe(totalDevices);
+  });
+
+  test("honors ReceivingCoverage.getSilenceCutoff outage grace so upgrades/restarts/lag do not mass-flag healthy devices offline (#12027)", async () => {
+    const polledBeforeOutage: NetworkDevice = device({
+      pollingIntervalInMinutes: 5, // stale window = 15 min
+      lastPolledAt: minutesAgo(20), // wall-clock stale (20 >= 15), but inside a 15-min OneUptime outage
+    });
+    const genuinelyStale: NetworkDevice = device({
+      pollingIntervalInMinutes: 5, // stale window = 15 min
+      lastPolledAt: minutesAgo(40), // stale even after excluding the 15-min OneUptime outage
+    });
+    devices = [polledBeforeOutage, genuinelyStale];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: polledBeforeOutage.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: genuinelyStale.id!.toString() })),
+    ];
+
+    // Simulate a 15-minute OneUptime receiving outage: cutoff shifts back 15 extra minutes.
+    const cutoffSpy: jest.SpyInstance = jest
+      .spyOn(ReceivingCoverage, "getSilenceCutoff")
+      .mockImplementation(
+        async (args: {
+          silenceInMinutes: number;
+          now?: Date | undefined;
+        }): Promise<Date> => {
+          const base: Date = args.now || new Date();
+          return new Date(
+            base.getTime() - (args.silenceInMinutes + 15) * 60_000,
+          );
+        },
+      );
+
+    await tick();
+
+    expect(cutoffSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ silenceInMinutes: 10 }),
+    );
+    expect(cutoffSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ silenceInMinutes: 15 }),
+    );
+    // Only the genuinely stale device is evaluated; the one polled before the outage is protected.
+    expect(monitorResource).toHaveBeenCalledTimes(1);
+    const evaluatedResponse: ProbeMonitorResponse = monitorResource.mock
+      .calls[0]![0] as ProbeMonitorResponse;
+    expect(evaluatedResponse.monitorId.toString()).toBe(
+      monitors[1]!.id!.toString(),
+    );
   });
 });

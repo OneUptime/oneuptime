@@ -1,5 +1,5 @@
 import React from "react";
-import { StyleSheet, type ViewStyle } from "react-native";
+import { Alert, BackHandler, StyleSheet, type ViewStyle } from "react-native";
 import {
   fireEvent,
   render,
@@ -909,5 +909,50 @@ describe("Recovery codes in dark mode", () => {
     expect(
       styleOf(screen.getByTestId("backup-codes-continue")).backgroundColor,
     ).toBe(darkColors.actionPrimary);
+  });
+
+  test("guards hardware back press while show-once codes have not been confirmed saved", async () => {
+    const captured: {
+      handler: Parameters<typeof BackHandler.addEventListener>[1] | null;
+    } = {
+      handler: null,
+    };
+    const removeSpy: jest.Mock = jest.fn();
+    const backSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(BackHandler, "addEventListener")
+      .mockImplementation(
+        (
+          _event: "hardwareBackPress",
+          cb: Parameters<typeof BackHandler.addEventListener>[1],
+        ) => {
+          captured.handler = cb;
+          return { remove: removeSpy } as never;
+        },
+      );
+    const alertSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Alert, "alert")
+      .mockImplementation(() => {
+        return undefined;
+      });
+
+    try {
+      mockPendingBackupCodes = ["CODE-1", "CODE-2"];
+      mockRouteMode = "show";
+      await render(<BackupCodesScreen />);
+
+      expect(captured.handler).not.toBeNull();
+      const intercepted: boolean | null | undefined = captured.handler?.(
+        {} as never,
+      );
+      expect(intercepted).toBe(true);
+      expect(alertSpy).toHaveBeenCalledWith(
+        "Save your backup codes first",
+        expect.stringContaining("only time"),
+        expect.any(Array),
+      );
+    } finally {
+      backSpy.mockRestore();
+      alertSpy.mockRestore();
+    }
   });
 });

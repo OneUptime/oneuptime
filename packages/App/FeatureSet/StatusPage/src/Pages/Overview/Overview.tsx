@@ -2582,6 +2582,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
                 let heroSubtitle: string | undefined = undefined;
                 let heroBadgeText: string | undefined = undefined;
+                let heroBadgeHref: string | undefined = undefined;
 
                 if (currentStatus.isOperationalState) {
                   if (monitoredServiceCount === 1) {
@@ -2631,20 +2632,24 @@ const Overview: FunctionComponent<PageComponentProps> = (
                     heroBadgeText = t("overview.heroOneActiveIncident", {
                       defaultValue: "1 active incident",
                     });
+                    heroBadgeHref = "#incidents-list";
                   } else if (activeIncidentCount > 1) {
                     heroBadgeText = t("overview.heroActiveIncidentsCount", {
                       count: activeIncidentCount,
                       defaultValue: "{{count}} active incidents",
                     });
+                    heroBadgeHref = "#incidents-list";
                   } else if (ongoingMaintenanceCount === 1) {
                     heroBadgeText = t("overview.heroOneOngoingMaintenance", {
                       defaultValue: "1 ongoing maintenance",
                     });
+                    heroBadgeHref = "#scheduled-events-list";
                   } else if (ongoingMaintenanceCount > 1) {
                     heroBadgeText = t("overview.heroOngoingMaintenanceCount", {
                       count: ongoingMaintenanceCount,
                       defaultValue: "{{count}} ongoing maintenances",
                     });
+                    heroBadgeHref = "#scheduled-events-list";
                   } else if (impactedServiceCount === 1) {
                     heroBadgeText = t("overview.heroOneServiceImpacted", {
                       defaultValue: "1 service impacted",
@@ -2689,6 +2694,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                     uptimeLabel={uptimeLabel}
                     uptimeCaption={uptimeCaption}
                     badgeText={heroBadgeText}
+                    badgeHref={heroBadgeHref}
                     color={currentStatus.color}
                     kind={bannerKind}
                   />

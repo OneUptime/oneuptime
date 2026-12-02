@@ -114,37 +114,6 @@ export const STILL_DRAWN_IN_PLACE: Record<
     reason:
       "A status page's own header menu, in the public page's header, which no box clips. To move (#10162).",
   },
-  "packages/Common/UI/Components/Dashboard/DashboardVariableControl.tsx": {
-    count: 1,
-    reason:
-      "A dashboard variable's choices, opened from the variables bar above the canvas, which no box clips. To move (#10162).",
-  },
-  "packages/Common/UI/Components/Header/IconDropdown/IconDropdownMenu.tsx": {
-    count: 1,
-    reason:
-      "The header's Help, profile and other icon menus (HeaderIconDropdownButton), opened from the page's header, which no box clips; shared by every app's header, so moved with all of them (#10162).",
-  },
-  "packages/Common/UI/Components/Header/ProjectPicker/ProjectPickerMenu.tsx": {
-    count: 1,
-    reason:
-      "The header's project picker, opened from the page's header, which no box clips. To move with the header's other menus (#10162).",
-  },
-  "packages/Common/UI/Components/HeaderAlert/NotificationBell/NotificationBellDropdown.tsx":
-    {
-      count: 1,
-      reason:
-        "The header's notification bell, opened from the page's header, which no box clips. To move with the header's other menus (#10162).",
-    },
-  "packages/Common/UI/Components/ModelTable/BaseModelTable.tsx": {
-    count: 1,
-    reason:
-      "A list's label suggestions, under the search in its card's header, which does not clip (Card is overflow-visible): a field's popup (isFieldPopup) to move (#10162).",
-  },
-  "packages/Common/UI/Components/MoreMenu/MoreMenu.tsx": {
-    count: 1,
-    reason:
-      "The shared ⋯ menu's in-place default. A trigger inside a box that clips (a table's row) passes isMenuPortaled, which draws the menu on the body with a placement of its own; moving every caller onto the layer is #10162.",
-  },
 };
 
 export interface HandRolledPopup {

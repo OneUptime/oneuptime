@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
 /*
- * Builds the plugin OneUptime lists for coding agents, in Cursor's Marketplace
- * and the Claude directory: its hosted MCP server and the skills in
- * packages/App/FeatureSet/MCP/CodingAgentPlugin. Both directories read a Git
- * repository rather than an upload, so what this writes is a folder, ready to
- * be the root of one. The package's README says what else a listing needs.
+ * Builds the plugin OneUptime lists for coding agents, in Cursor's Marketplace,
+ * the Claude directory and Google Antigravity's Marketplace: its hosted MCP
+ * server and the skills in packages/App/FeatureSet/MCP/CodingAgentPlugin. The
+ * directories read a Git repository rather than an upload, so what this writes
+ * is a folder, ready to be the root of one. The package's README says what
+ * else a listing needs.
  *
  * The listing is the ChatGPT plugin's. Its words, links and icon are read from
  * ChatGPTPlugin/ here, so the two listings cannot drift apart. plugin.json in
@@ -20,6 +21,9 @@
  *   .cursor-plugin/plugin.json           Cursor, for what the standard's closed
  *                                        manifest has no field for: the logo
  *   .claude-plugin/plugin.json, .mcp.json  Claude
+ *   .antigravity-plugin/plugin.json,     Antigravity, which reads its own
+ *   mcp_config.json,                     manifest before the root one, and a
+ *   assets/antigravity-logo.svg          logo with a transparent margin
  *
  * The ChatGPT package's mcp.json cannot be copied: it declares the sign-in
  * under extensions["com.openai"], which a client that only knows the base
@@ -41,7 +45,15 @@ const MCP_DIRECTORY = path.join(REPO_ROOT, "packages/App/FeatureSet/MCP");
 const PACKAGE_DIRECTORY = path.join(MCP_DIRECTORY, "CodingAgentPlugin");
 const CHATGPT_DIRECTORY = path.join(MCP_DIRECTORY, "ChatGPTPlugin");
 
+// OneUptime's own icon: the Dashboard's browser tab and the Upbound listing.
+const BRAND_ICON = path.join(
+  REPO_ROOT,
+  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg",
+);
+
 const ICON = "assets/logo.png";
+const ANTIGRAVITY_LOGO = "assets/antigravity-logo.svg";
+const ANTIGRAVITY_SCHEMA = "https://antigravity.google/schemas/v1/plugin.json";
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -153,6 +165,76 @@ function claudeMcpConfig(server) {
   return {
     mcpServers: { [server.name]: { type: "http", url: server.url } },
   };
+}
+
+/*
+ * Antigravity reads .antigravity-plugin/plugin.json before the root
+ * plugin.json (https://antigravity.google/docs/build-plugins), and its schema
+ * is closed. Its Marketplace asks for a description of 120 to 160 characters,
+ * which the ChatGPT listing's is once it names no client, and shows the
+ * listing's starter prompts as chips. An author's url must be https.
+ */
+function antigravityManifest(shared, listing) {
+  const { name, url } = shared.author;
+
+  return {
+    $schema: ANTIGRAVITY_SCHEMA,
+    name: shared.name,
+    displayName: listing.displayName,
+    description: replaceOrFail(
+      readJson(path.join(CHATGPT_DIRECTORY, "plugin.json")).description,
+      " from ChatGPT",
+      "",
+    ),
+    version: shared.version,
+    logo: ANTIGRAVITY_LOGO,
+    suggestedPrompts: listing.defaultPrompt,
+    author: { name, url },
+    homepage: shared.homepage,
+    repository: shared.repository,
+    license: shared.license,
+    keywords: shared.keywords,
+  };
+}
+
+/*
+ * Antigravity loads a plugin's servers from mcp_config.json only, and names
+ * each <plugin>_<server>. The address is all it needs: it signs in by itself,
+ * from the server's OAuth metadata.
+ */
+function antigravityMcpConfig(server) {
+  return {
+    mcpServers: { [server.name]: { serverUrl: server.url } },
+  };
+}
+
+/*
+ * Antigravity shows a logo as it is, on a light page or a dark one, and asks
+ * for a square of at least 128 px with about a tenth of it transparent on
+ * every side. The ChatGPT listing's icon fills its square, which ChatGPT
+ * rounds itself. So Antigravity gets OneUptime's own icon, whose rounded dark
+ * square keeps the mark legible on both, with its view widened by an eighth
+ * of its side each way: the square then fills the middle eight tenths.
+ */
+function antigravityLogo() {
+  const icon = fs.readFileSync(BRAND_ICON, "utf8");
+  const match = icon.match(
+    /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 (\d+(?:\.\d+)?) \1">/,
+  );
+
+  if (!match) {
+    throw new Error(
+      `${path.relative(REPO_ROOT, BRAND_ICON)} no longer opens with a square viewBox at 0 0.`,
+    );
+  }
+
+  const side = Number(match[1]);
+  const margin = side / 8;
+
+  return icon.replace(
+    match[0],
+    `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="${-margin} ${-margin} ${side + 2 * margin} ${side + 2 * margin}">`,
+  );
 }
 
 /*
@@ -309,10 +391,16 @@ function build(output, version) {
   writeJson(".cursor-plugin/plugin.json", cursorManifest(shared, listing));
   writeJson(".claude-plugin/plugin.json", claudeManifest(shared, listing));
   writeJson(".mcp.json", claudeMcpConfig(server));
+  writeJson(
+    ".antigravity-plugin/plugin.json",
+    antigravityManifest(shared, listing),
+  );
+  writeJson("mcp_config.json", antigravityMcpConfig(server));
   write("README.md", renderReadme(shared, listing, server));
   write("LICENSE", fs.readFileSync(path.join(REPO_ROOT, "LICENSE")));
   write("NOTICE", fs.readFileSync(path.join(REPO_ROOT, "NOTICE")));
   write(ICON, fs.readFileSync(path.join(CHATGPT_DIRECTORY, ICON)));
+  write(ANTIGRAVITY_LOGO, antigravityLogo());
 
   // The directory blocks a plugin that holds macOS's folder settings.
   fs.cpSync(

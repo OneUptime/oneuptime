@@ -1,5 +1,7 @@
 import {
   formatOutput,
+  formatQuiet,
+  formatYaml,
   printSuccess,
   printError,
   printWarning,
@@ -164,6 +166,110 @@ describe("OutputFormatter", () => {
       const data: JSONObject[] = [{ _id: "1", value: undefined }];
       const result: string = formatOutput(data, "table");
       expect(result).toContain("1");
+    });
+
+    it("should unwrap OneUptime typed wrapper objects and format ISO timestamps concisely in tables", () => {
+      process.env["NO_COLOR"] = "1";
+      const data: JSONObject[] = [
+        {
+          _id: "inc-1",
+          title: "API latency spike",
+          currentIncidentStateId: {
+            _type: "ObjectID",
+            value: "state-uuid-123",
+          },
+          createdAt: {
+            _type: "DateTime",
+            value: "2026-10-14T09:12:44.000Z",
+          },
+          incidentSeverity: {
+            _id: "sev-1",
+            name: "Critical",
+          },
+          labels: [
+            { _id: "lbl-1", name: "production" },
+            { _id: "lbl-2", name: "p1" },
+          ],
+        },
+      ];
+
+      const result: string = formatOutput(data, "table");
+      expect(result).toContain("state-uuid-123");
+      expect(result).toContain("2026-10-14 09:12:44 UTC");
+      expect(result).toContain("Critical");
+      expect(result).toContain("production, p1");
+      expect(result).not.toContain('"_type"');
+      expect(result).not.toContain('"_id":"sev-1"');
+    });
+
+    it("should NOT hard-truncate scalar values at 60 characters in single object view (get <id>)", () => {
+      process.env["NO_COLOR"] = "1";
+      const longDescription: string =
+        "https://status.oneuptime.example.com/incidents/6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11/full-diagnostics-report";
+      const data: JSONObject = {
+        _id: "inc-1",
+        description: longDescription,
+        createdAt: { _type: "DateTime", value: "2026-10-14T09:12:44.000Z" },
+        severity: { _id: "sev-1", name: "Critical" },
+      };
+
+      const result: string = formatOutput(data, "table");
+      expect(result).toContain(longDescription);
+      expect(result).not.toContain("...");
+      expect(result).toContain("2026-10-14 09:12:44 UTC");
+      expect(result).toContain("Critical");
+    });
+  });
+
+  describe("formatOutput with YAML format (-o yaml)", () => {
+    it("should format arrays of objects as valid YAML", () => {
+      const data: JSONObject[] = [
+        { _id: "1", name: "Checkout", active: true, count: 3 },
+        { _id: "2", name: "Billing: EU", tags: ["prod", "p1"] },
+      ];
+      const result: string = formatOutput(data, "yaml");
+      expect(result).toContain('- _id: "1"');
+      expect(result).toContain("  name: Checkout");
+      expect(result).toContain("  active: true");
+      expect(result).toContain("  count: 3");
+      expect(result).toContain('  name: "Billing: EU"');
+      expect(result).toContain("  tags:\n    - prod\n    - p1");
+    });
+
+    it("should safely quote YAML-ambiguous scalars and format multiline strings as block scalars", () => {
+      const result: string = formatYaml({
+        boolLike: "true",
+        nullLike: "null",
+        empty: "",
+        notes: "line one\nline two",
+        nested: { a: null, b: [] },
+      });
+      expect(result).toContain('boolLike: "true"');
+      expect(result).toContain('nullLike: "null"');
+      expect(result).toContain('empty: ""');
+      expect(result).toContain("notes: |-\n  line one\n  line two");
+      expect(result).toContain("nested:\n  a: null\n  b: []");
+    });
+  });
+
+  describe("formatQuiet (-q / --quiet)", () => {
+    it("should emit newline-delimited IDs for arrays including wrapped ObjectIDs", () => {
+      const data: JSONObject[] = [
+        { _id: "id-1", name: "First" },
+        { _id: { _type: "ObjectID", value: "id-2" }, name: "Second" },
+        { id: "id-3" },
+      ];
+      expect(formatQuiet(data)).toBe("id-1\nid-2\nid-3");
+    });
+
+    it("should emit an empty string for empty arrays or null", () => {
+      expect(formatQuiet([])).toBe("");
+      expect(formatQuiet(null)).toBe("");
+    });
+
+    it("should extract single object IDs and pass scalars through", () => {
+      expect(formatQuiet({ _id: "inc-99", title: "Outage" })).toBe("inc-99");
+      expect(formatQuiet(42)).toBe("42");
     });
   });
 

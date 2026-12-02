@@ -124,8 +124,9 @@ Diese Optionen funktionieren mit jedem Befehl, davor oder dahinter:
 | `--api-key <key>` | Der API-Schlüssel für diesen Befehl, anstelle des gespeicherten |
 | `--url <url>` | Die Adresse Ihrer OneUptime-Instanz für diesen Befehl |
 | `--context <name>` | Ein gespeicherter Kontext für diesen Befehl, anstelle des aktuellen |
-| `-o, --output <format>` | `table`, `json` oder `wide`: siehe [Ausgabeformate](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` oder `wide`, `yaml`: siehe [Ausgabeformate](/docs/cli/output-formats) |
 | `--json` | Dasselbe wie `-o json` |
+| `-q, --quiet` | Gibt nur Ressourcen-IDs aus, eine pro Zeile |
 | `--no-color` | Gibt ohne Farben aus |
 | `-V, --version` | Gibt die Version der CLI aus |
 | `-h, --help` | Zeigt die Hilfe des Befehls |

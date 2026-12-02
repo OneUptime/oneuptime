@@ -2656,8 +2656,8 @@ describe("MCP Server", () => {
       }
     }
 
-    // Every client but Claude Desktop's sign-in (a menu, not a file) has one.
-    expect(snippets).toHaveLength(MCP_CLIENTS.length * 2 - 1);
+    // Every client except Claude Desktop's and ChatGPT's sign-in (menus, not files) has one.
+    expect(snippets).toHaveLength(MCP_CLIENTS.length * 2 - 2);
     expect(page).toContain(
       "claude mcp add --transport http oneuptime https://oneuptime.com/mcp\n",
     );
@@ -2694,6 +2694,9 @@ describe("MCP Server", () => {
       "Claude",
       MCP_CLIENT_NAMES[McpClient.VsCode],
       MCP_CLIENT_NAMES[McpClient.Cursor],
+      MCP_CLIENT_NAMES[McpClient.ChatGpt],
+      MCP_CLIENT_NAMES[McpClient.CodexCli],
+      MCP_CLIENT_NAMES[McpClient.Windsurf],
     ]);
     expect(tabsOf("## Connecting with an API key")).toEqual(
       MCP_CLIENTS.map((client: McpClient): string => {

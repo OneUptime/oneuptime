@@ -14,6 +14,16 @@ import {
   findMovableList,
   isMovableTable,
 } from "./MoveInList";
+import {
+  AVAILABLE_TOOLSET_NAMES,
+  CORE_TOOL_NAMES,
+  McpToolsetName,
+  filterToolsByToolsets,
+  getDomainToolsetsForTable,
+} from "./Toolsets";
+
+export const DEFAULT_UNFILTERED_RESOURCES_LIMIT: number = 25;
+export const MAX_LIST_RESOURCES_LIMIT: number = 200;
 
 export const DESCRIBE_RESOURCE_TOOL_NAME: string =
   "oneuptime_describe_resource";
@@ -188,11 +198,23 @@ COMMON WORKFLOWS:
 function createResourceInfoTool(): McpToolInfo {
   return {
     name: "oneuptime_list_resources",
-    description:
-      "List all available OneUptime resources and their supported operations. Use this to discover what resources you can manage through the MCP server.",
+    description: "List available OneUptime resources and their tools.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        search: {
+          type: "string",
+          description: "Filter by name or tool.",
+        },
+        toolset: {
+          type: "string",
+          description: "Filter by toolset name.",
+        },
+        limit: {
+          type: "number",
+          description: `Max results (default ${DEFAULT_UNFILTERED_RESOURCES_LIMIT}).`,
+        },
+      },
       additionalProperties: false,
     },
     title: "List OneUptime Resources",
@@ -249,7 +271,7 @@ export function handleHelperTool(
   if (toolName === "oneuptime_help") {
     return handleHelpTool(args, resourceList);
   } else if (toolName === "oneuptime_list_resources") {
-    return handleListResourcesTool(resourceList);
+    return handleListResourcesTool(resourceList, args, resourceTools);
   } else if (toolName === DESCRIBE_RESOURCE_TOOL_NAME) {
     return handleDescribeResourceTool(args, resourceList);
   }
@@ -502,7 +524,7 @@ function handleHelpTool(
       break;
   }
 
-  return JSON.stringify(response, null, 2);
+  return JSON.stringify(response);
 }
 
 // A resource's tools by operation.
@@ -551,11 +573,136 @@ function getListedTools(resource: ResourceInfo): Record<string, string> {
   };
 }
 
-function handleListResourcesTool(resources: ResourceInfo[]): string {
+function isCoreResource(resource: ResourceInfo): boolean {
+  const tools: Record<string, string> = getResourceTools(resource);
+  return Object.values(tools).some((toolName: string): boolean => {
+    return CORE_TOOL_NAMES.has(toolName);
+  });
+}
+
+function buildToolsetSummary(
+  resources: ResourceInfo[],
+): Array<{ toolset: string; resourceCount: number }> {
+  const counts: Map<string, number> = new Map();
+
+  for (const resource of resources) {
+    for (const domain of getDomainToolsetsForTable(resource.name)) {
+      counts.set(domain, (counts.get(domain) || 0) + 1);
+    }
+  }
+
+  return Array.from(counts.entries())
+    .sort((a: [string, number], b: [string, number]): number => {
+      return a[0].localeCompare(b[0]);
+    })
+    .map(
+      ([toolset, resourceCount]: [string, number]): {
+        toolset: string;
+        resourceCount: number;
+      } => {
+        return { toolset, resourceCount };
+      },
+    );
+}
+
+function handleListResourcesTool(
+  resources: ResourceInfo[],
+  args: Record<string, unknown> = {},
+  resourceTools: McpToolInfo[] = [],
+): string {
+  const rawSearch: unknown = args["search"];
+  const rawToolset: unknown = args["toolset"];
+  const rawLimit: unknown = args["limit"];
+
+  const search: string | undefined =
+    typeof rawSearch === "string" && rawSearch.trim().length > 0
+      ? rawSearch.trim().toLowerCase()
+      : undefined;
+
+  let toolset: McpToolsetName | undefined = undefined;
+  if (typeof rawToolset === "string" && rawToolset.trim().length > 0) {
+    const normalizedToolset: string = rawToolset.trim().toLowerCase();
+    if (
+      !AVAILABLE_TOOLSET_NAMES.includes(normalizedToolset as McpToolsetName)
+    ) {
+      throw new Error(
+        `Unknown toolset "${rawToolset}". Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
+      );
+    }
+    toolset = normalizedToolset as McpToolsetName;
+  }
+
+  let requestedLimit: number | undefined = undefined;
+  if (typeof rawLimit === "number" && Number.isFinite(rawLimit)) {
+    requestedLimit = Math.max(
+      1,
+      Math.min(Math.floor(rawLimit), MAX_LIST_RESOURCES_LIMIT),
+    );
+  }
+
+  let filtered: ResourceInfo[] = resources;
+
+  if (toolset && toolset !== "all") {
+    const matchingTools: McpToolInfo[] = filterToolsByToolsets(resourceTools, [
+      toolset,
+    ]);
+    const matchingTables: Set<string> = new Set<string>(
+      matchingTools.map((t: McpToolInfo): string => {
+        return t.tableName;
+      }),
+    );
+    filtered = filtered.filter((r: ResourceInfo): boolean => {
+      return matchingTables.has(r.name);
+    });
+  }
+
+  if (search) {
+    filtered = filtered.filter((r: ResourceInfo): boolean => {
+      const toolNames: Array<string> = Object.values(getListedTools(r));
+      return (
+        r.name.toLowerCase().includes(search) ||
+        r.singularName.toLowerCase().includes(search) ||
+        r.pluralName.toLowerCase().includes(search) ||
+        (r.apiSingularName?.toLowerCase().includes(search) ?? false) ||
+        (r.apiPluralName?.toLowerCase().includes(search) ?? false) ||
+        r.description.toLowerCase().includes(search) ||
+        toolNames.some((toolName: string): boolean => {
+          return toolName.toLowerCase().includes(search);
+        })
+      );
+    });
+  }
+
+  const isUnfiltered: boolean = !search && !toolset;
+
+  // When unfiltered on a large catalog, surface core SRE resources first.
+  const ordered: ResourceInfo[] =
+    isUnfiltered && filtered.length > DEFAULT_UNFILTERED_RESOURCES_LIMIT
+      ? [...filtered].sort((a: ResourceInfo, b: ResourceInfo): number => {
+          const aCore: number = isCoreResource(a) ? 0 : 1;
+          const bCore: number = isCoreResource(b) ? 0 : 1;
+          return aCore - bCore;
+        })
+      : filtered;
+
+  const effectiveLimit: number =
+    requestedLimit !== undefined
+      ? requestedLimit
+      : isUnfiltered
+        ? DEFAULT_UNFILTERED_RESOURCES_LIMIT
+        : MAX_LIST_RESOURCES_LIMIT;
+
+  const limited: ResourceInfo[] = ordered.slice(0, effectiveLimit);
+  const truncated: boolean = limited.length < filtered.length;
+
   const response: Record<string, unknown> = {
     success: true,
-    totalResources: resources.length,
-    resources: resources.map((r: ResourceInfo) => {
+    totalResources: filtered.length,
+    returnedCount: limited.length,
+    ...(truncated ? { truncated: true } : {}),
+    ...(search ? { search } : {}),
+    ...(toolset ? { toolset } : {}),
+    resources: limited.map((r: ResourceInfo) => {
       return {
         name: r.name,
         singularName: r.singularName,
@@ -567,7 +714,13 @@ function handleListResourcesTool(resources: ResourceInfo[]): string {
     }),
   };
 
-  return JSON.stringify(response, null, 2);
+  if (truncated) {
+    response["toolsetSummary"] = buildToolsetSummary(resources);
+    response["hint"] =
+      `Showing ${limited.length} of ${filtered.length} resources. Pass { search: "keyword" } or { toolset: "<name>" } (or a higher { limit }) to inspect specific domains.`;
+  }
+
+  return JSON.stringify(response);
 }
 
 // A resource by its name, in any form, or by the name of one of its tools.

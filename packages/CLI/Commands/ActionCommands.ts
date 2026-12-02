@@ -7,7 +7,8 @@ import {
   createJsonOption,
   createOutputOption,
   formatOutput,
-  isJsonOutputRequested,
+  isQuietRequested,
+  isStructuredOutputRequested,
   printInfo,
   printSuccess,
   resolveOutputFormat,
@@ -368,7 +369,13 @@ function registerStateChangeCommand(
           id,
         });
 
-        if (isJsonOutputRequested(cmd)) {
+        if (isQuietRequested(cmd)) {
+          // eslint-disable-next-line no-console
+          console.log(result._id);
+          return;
+        }
+
+        if (isStructuredOutputRequested(cmd)) {
           // eslint-disable-next-line no-console
           console.log(
             formatOutput(
@@ -477,7 +484,15 @@ function registerAddNoteCommand(
             visibility: isPublic ? "public" : "internal",
           };
 
-          if (isJsonOutputRequested(cmd)) {
+          if (isQuietRequested(cmd)) {
+            if (result._id) {
+              // eslint-disable-next-line no-console
+              console.log(result._id);
+            }
+            return;
+          }
+
+          if (isStructuredOutputRequested(cmd)) {
             // eslint-disable-next-line no-console
             console.log(
               formatOutput(

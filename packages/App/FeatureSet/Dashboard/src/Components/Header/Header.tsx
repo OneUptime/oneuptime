@@ -4,12 +4,9 @@ import {
 } from "../../Utils/LiveProjects";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-/*
- * import SearchBox from './SearchBox';
- * import Notifications from './Notifications';
- */
 import AskAI from "./AskAI";
 import Help from "./Help";
+import QuickCreate from "./QuickCreate";
 import Search from "./Search";
 import Logo from "./Logo";
 import ProjectPicker from "./ProjectPicker";
@@ -83,7 +80,6 @@ import OnCallLookupFailedLine from "./OnCallLookupFailedLine";
 import { getBellItemsOnServer } from "./BellItemsOnServer";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
-import CurrentOnCallPolicyModal from "../OnCallPolicy/CurrentOnCallPolicyModal";
 import useNotificationSetupNudge, {
   NotificationSetupNudgeState,
 } from "./useNotificationSetupNudge";
@@ -167,9 +163,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] =
     useState<number>(0);
   const [aiInsightsCount, setAiInsightsCount] = useState<number>(0);
-
-  const [showCurrentOnCallPolicyModal, setShowCurrentOnCallPolicyModal] =
-    useState<boolean>(false);
 
   const fetchIncidentsCount: PromiseVoidFunction =
     useCallback(async (): Promise<void> => {
@@ -393,20 +386,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
       }
     };
   }, [countSubscriptionKey]);
-
-  const [
-    currentOnCallDutyEscalationPolicyUser,
-    setCurrentOnCallDutyEscalationPolicyUser,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleUser>>([]);
-  const [
-    currentOnCallDutyEscalationPolicyTeam,
-    setCurrentOnCallDutyEscalationPolicyTeam,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleTeam>>([]);
-
-  const [
-    currentOnCallDutyEscalationPolicySchedule,
-    setCurrentOnCallDutyEscalationPolicySchedule,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleSchedule>>([]);
 
   /*
    * Why the policies the person is on duty for could not be read
@@ -764,9 +743,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     let isCancelled: boolean = false;
 
     setCurrentOnCallPolicies([]);
-    setCurrentOnCallDutyEscalationPolicyUser([]);
-    setCurrentOnCallDutyEscalationPolicyTeam([]);
-    setCurrentOnCallDutyEscalationPolicySchedule([]);
     setOnCallDutyPolicyFetchError(null);
 
     const fetchCurrentOnCallDutyPolicies: PromiseVoidFunction =
@@ -812,13 +788,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
                 OnCallDutyPolicyEscalationRuleSchedule,
               ) as Array<OnCallDutyPolicyEscalationRuleSchedule>;
 
-            setCurrentOnCallDutyEscalationPolicyUser(escalationRulesByUser);
-            setCurrentOnCallDutyEscalationPolicyTeam(escalationRulesByTeam);
-            setCurrentOnCallDutyEscalationPolicySchedule(
-              escalationRulesBySchedule,
-            );
-
-            // now get the current on call schedules fron escalationRulesBySchedule
+            // now get the current on call schedules from escalationRulesBySchedule
             const currentOnCallPolicies: Array<OnCallDutyPolicy> = [];
 
             for (const escalationRule of escalationRulesBySchedule) {
@@ -1359,6 +1329,10 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            <QuickCreate
+              selectedProject={props.selectedProject}
+              wrapperClassName={FROM_TABLET_WIDTH_CLASS_NAME}
+            />
             <div className={FROM_TABLET_WIDTH_CLASS_NAME}>
               <Search />
             </div>
@@ -1374,6 +1348,17 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             <NotificationBell
               items={buildNotificationItems()}
               onItemClick={handleNotificationItemClick}
+              onNotificationSettingsClick={
+                props.selectedProject?.id
+                  ? () => {
+                      Navigation.navigate(
+                        RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.USER_SETTINGS]!,
+                        ),
+                      );
+                    }
+                  : undefined
+              }
               notice={
                 onCallDutyPolicyFetchError ? (
                   <OnCallLookupFailedLine
@@ -1409,23 +1394,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           </>
         }
       />
-      {showCurrentOnCallPolicyModal && (
-        <CurrentOnCallPolicyModal
-          showModal={showCurrentOnCallPolicyModal}
-          onClose={() => {
-            setShowCurrentOnCallPolicyModal(false);
-          }}
-          currentOnCallDutyEscalationPolicyUsers={
-            currentOnCallDutyEscalationPolicyUser
-          }
-          currentOnCallDutyEscalationPolicyTeams={
-            currentOnCallDutyEscalationPolicyTeam
-          }
-          currentOnCallDutyEscalationPolicySchedules={
-            currentOnCallDutyEscalationPolicySchedule
-          }
-        />
-      )}
     </>
   );
 };

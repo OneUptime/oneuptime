@@ -554,10 +554,28 @@ describe("MoreMenu keyboard navigation", () => {
         expect(screen.getAllByRole("menuitem")[0]).toHaveFocus();
       });
 
-      await userTab(user, shift);
+      if (shift) {
+        await userTab(user, true);
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+      } else {
+        /*
+         * Rendered on the tooltip layer (LayeredPopover), Tab hands focus back
+         * to the trigger and closes the menu without preventing the browser's
+         * native Tab so focus continues to outsideButton.
+         */
+        const notPrevented: boolean = fireEvent.keyDown(
+          document.activeElement as HTMLElement,
+          { key: "Tab" },
+        );
 
-      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-      expect(shift ? trigger : outsideButton).toHaveFocus();
+        expect(notPrevented).toBe(true);
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+
+        await userTab(user, false);
+        expect(outsideButton).toHaveFocus();
+      }
     },
   );
 

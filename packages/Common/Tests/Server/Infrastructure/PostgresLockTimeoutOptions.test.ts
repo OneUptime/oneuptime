@@ -14,15 +14,14 @@ import { beforeAll, describe, expect, test } from "@jest/globals";
  * Two subtleties this suite pins, both of which are easy to get wrong and
  * silent when wrong:
  *
- *  1. The app pool of a MIGRATING process is exempt. App/Migrate.ts loads
- *     these same options and connects directly to the backend, where startup
- *     parameters really do apply, and its data migrations run on that pool,
- *     free to wait for row locks. Its SCHEMA migrations do not: they run on a
- *     connection of their own (SchemaMigrationRunner) with a shorter bound,
- *     DATABASE_MIGRATION_LOCK_TIMEOUT_MS, and a migration that runs out is
- *     rolled back and retried. Unbounded, a DDL statement waiting for a lock
- *     queued every query on its table behind itself - 14.0.13's ALTER TABLE
- *     on "Monitor" stopped monitoring that way.
+ *  1. The app pool ALWAYS carries lock_timeout, even when
+ *     RUN_DATABASE_MIGRATIONS_ON_BOOT=true (Docker Compose, single-pod
+ *     self-hosted installs, and migrate.enabled=false), so runtime queries on
+ *     those deployments are never exposed to unbounded row-lock convoys.
+ *     Schema migrations never run on the app pool: they run on a dedicated
+ *     connection of their own (SchemaMigrationRunner) with their own shorter
+ *     bound, DATABASE_MIGRATION_LOCK_TIMEOUT_MS (2s), and a migration that
+ *     runs out is rolled back and retried.
  *
  *  2. The deadlines must be ORDERED so the server wins. node-postgres' own
  *     `query_timeout` did not cancel anything - it abandoned the query while
@@ -118,13 +117,25 @@ describe("Postgres connection deadlines", () => {
     });
 
     /*
-     * The exemption is load-bearing, not a nicety. A migration that cannot
-     * wait for a lock cannot take one on a busy table at all.
+     * Runtime lock_timeout MUST stay enforced even when
+     * RUN_DATABASE_MIGRATIONS_ON_BOOT=true (Docker Compose and single-pod
+     * self-hosted deployments), so runtime queries cannot form unbounded
+     * row-lock convoys. Schema migrations run on their own isolated connection
+     * with DATABASE_MIGRATION_LOCK_TIMEOUT_MS (SchemaMigrationRunner).
      */
-    test("is NOT applied when this process runs migrations", () => {
+    test("is still applied on the runtime pool even when RUN_DATABASE_MIGRATIONS_ON_BOOT=true", () => {
       const extra: DataSourceExtra = loadExtra({
         RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
         DATABASE_LOCK_TIMEOUT_MS: undefined,
+      });
+
+      expect(extra.lock_timeout).toBe(3000);
+    });
+
+    test("can be disabled outright with 0 even when RUN_DATABASE_MIGRATIONS_ON_BOOT=true", () => {
+      const extra: DataSourceExtra = loadExtra({
+        RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
+        DATABASE_LOCK_TIMEOUT_MS: "0",
       });
 
       expect(extra.lock_timeout).toBeUndefined();
@@ -287,8 +298,8 @@ describe("Postgres connection deadlines", () => {
 
     test("run with a 2s lock wait, as a startup parameter of their own connection", () => {
       expect(defaults.migrationExtra.lock_timeout).toBe(2000);
-      // The app pool of the same process stays exempt: data migrations.
-      expect(defaults.appExtra.lock_timeout).toBeUndefined();
+      // The runtime app pool keeps its own 3s lock_timeout independently.
+      expect(defaults.appExtra.lock_timeout).toBe(3000);
     });
 
     /*

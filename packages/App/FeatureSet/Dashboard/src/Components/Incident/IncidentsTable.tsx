@@ -88,7 +88,10 @@ import {
   getCreateFromRecordQuery,
 } from "../CreateFromRecord/CreateFromRecord";
 import NoTemplatesYetModal from "../Template/NoTemplatesYetModal";
+import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+
+const ACTIVE_QUEUE_POLL_INTERVAL_IN_MS: number = 20000;
 
 export interface ComponentProps {
   query?: Query<Incident> | undefined;
@@ -108,6 +111,11 @@ export interface ComponentProps {
    * already picked (Components/CreateFromRecord).
    */
   createFrom?: CreateFromRecordAddress | undefined;
+  /*
+   * Active triage queue ("Active Incidents"): enables direct 1-click
+   * Acknowledge on unacknowledged rows and visibility-aware live refresh.
+   */
+  isActiveQueue?: boolean | undefined;
 }
 
 const IncidentsTable: FunctionComponent<ComponentProps> = (
@@ -188,6 +196,21 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
   } = useEventStateActions<Incident>({
     kind: EventStateKind.Incident,
     states: incidentStates,
+    isInstantRowAcknowledge: props.isActiveQueue,
+    getAddNoteRoute: props.isActiveQueue
+      ? (incident: Incident): Route | null => {
+          if (!incident.id) {
+            return null;
+          }
+
+          return getRouteWithComposerOpen(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENT_VIEW_INTERNAL_NOTE] as Route,
+              { modelId: incident.id },
+            ),
+          );
+        }
+      : undefined,
   });
 
   // Change Severity: the incident's Edit form's severity, from the list.
@@ -613,6 +636,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         createVerb="Declare"
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
+        livePollIntervalInMs={
+          props.isActiveQueue ? ACTIVE_QUEUE_POLL_INTERVAL_IN_MS : undefined
+        }
         searchableFields={["title", "description"]}
         showViewIdButton={true}
         viewPageRoute={RouteUtil.populateRouteParams(
