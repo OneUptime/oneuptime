@@ -419,6 +419,15 @@ export const MQTT_INGEST_PORT: number = parseBatchSize(
 );
 
 /*
+ * Cap concurrent MQTT client connections per pod (TCP and WebSocket listeners)
+ * so a connection storm cannot exhaust file descriptors or memory (#12030).
+ */
+export const MQTT_MAX_CONNECTIONS: number = parseBatchSize(
+  "MQTT_MAX_CONNECTIONS",
+  5000,
+);
+
+/*
  * MQTT-over-WebSocket path on the main HTTP server. Rides the
  * existing Nginx ingress on 80/443 (see the /mqtt location block),
  * the same way the socket.io /realtime path does.
