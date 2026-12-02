@@ -179,13 +179,11 @@ const VIEW_OPTIONS: Array<ViewOption<Segment>> = [
   {
     key: "incidents",
     label: "Incidents",
-    icon: "list-outline",
     accessibilityHint: "Show individual incidents",
   },
   {
     key: "episodes",
     label: "Episodes",
-    icon: "layers-outline",
     accessibilityHint: "Show related incidents grouped into episodes",
   },
 ];

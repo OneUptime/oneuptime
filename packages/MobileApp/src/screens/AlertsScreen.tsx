@@ -173,13 +173,11 @@ const VIEW_OPTIONS: Array<ViewOption<Segment>> = [
   {
     key: "alerts",
     label: "Alerts",
-    icon: "list-outline",
     accessibilityHint: "Show individual alerts",
   },
   {
     key: "episodes",
     label: "Episodes",
-    icon: "layers-outline",
     accessibilityHint: "Show related alerts grouped into episodes",
   },
 ];
