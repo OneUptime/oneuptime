@@ -53,8 +53,8 @@ export type TypographyVariant =
   | "callout"
   | "subhead"
   | "footnote"
-  | "caption"
-  | "overline";
+  | "overline"
+  | "caption";
 
 /*
  * Sizes follow the platform text styles people already read all day. Every
@@ -115,17 +115,20 @@ export const typography: Readonly<Record<TypographyVariant, TextStyle>> = {
     lineHeight: 18,
     fontWeight: "400",
   },
+  /*
+   * The small label over a group of rows or a value: a semibold footnote,
+   * in sentence case like every other label. Upper-casing it made each
+   * group shout its name, and a screen reader spelled some of them out.
+   */
+  overline: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: "600",
+  },
   caption: {
     fontSize: 12,
     lineHeight: 16,
     fontWeight: "500",
-  },
-  overline: {
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: "600",
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
   },
 } as const;
 

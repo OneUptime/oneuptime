@@ -60,6 +60,14 @@ import {
   isAcknowledgedById,
 } from "../utils/acknowledgedState";
 import {
+  acknowledgeEach,
+  confirmAcknowledgeAll,
+  describeAcknowledgeAll,
+  type AcknowledgeOutcome,
+  type BulkAcknowledgeSummary,
+  type RecordNoun,
+} from "../utils/bulkAcknowledge";
+import {
   DEFAULT_LIST_FETCH_LIMIT,
   useAllProjectIncidents,
 } from "../hooks/useAllProjectIncidents";
@@ -168,6 +176,8 @@ interface IncidentSection {
   data: ProjectIncidentItem[];
 }
 
+const INCIDENT_NOUN: RecordNoun = { one: "incident", many: "incidents" };
+
 interface EpisodeSection {
   title: string;
   isActive: boolean;
@@ -225,6 +235,7 @@ export default function IncidentsScreen({
   const busyIdsRef: React.MutableRefObject<Set<string>> = useRef<Set<string>>(
     new Set(),
   );
+  const [acknowledgingAll, setAcknowledgingAll] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState(false);
   const navigation: NavProp = useNavigation<NavProp>();
   const route: RouteProp<IncidentsStackParamList, "IncidentsList"> =
@@ -451,7 +462,10 @@ export default function IncidentsScreen({
     );
   }, [allEpisodes, search, sortOrder]);
 
-  const incidentSections: IncidentSection[] = useMemo(() => {
+  const [activeIncidents, resolvedIncidents] = useMemo((): [
+    ProjectIncidentItem[],
+    ProjectIncidentItem[],
+  ] => {
     const active: ProjectIncidentItem[] = [];
     const resolved: ProjectIncidentItem[] = [];
     for (const wrapped of filteredIncidents) {
@@ -463,6 +477,12 @@ export default function IncidentsScreen({
         active.push(wrapped);
       }
     }
+    return [active, resolved];
+  }, [filteredIncidents, resolvedStateIds]);
+
+  const incidentSections: IncidentSection[] = useMemo(() => {
+    const active: ProjectIncidentItem[] = activeIncidents;
+    const resolved: ProjectIncidentItem[] = resolvedIncidents;
     const sections: IncidentSection[] = [];
     if (active.length > 0 && stateFilter !== "resolved") {
       sections.push({
@@ -481,7 +501,39 @@ export default function IncidentsScreen({
       });
     }
     return sections;
-  }, [filteredIncidents, resolvedStateIds, visibleCount, stateFilter]);
+  }, [activeIncidents, resolvedIncidents, visibleCount, stateFilter]);
+
+  /*
+   * Swiping acknowledges an incident nobody has acknowledged yet: not one in
+   * the acknowledged state or in a state placed after it
+   * (utils/acknowledgedState), where it would be a move back up the list.
+   * Acknowledge All takes the same open incidents the rows offer it on.
+   */
+  const canAcknowledgeIncident: (wrapped: ProjectIncidentItem) => boolean =
+    useCallback(
+      (wrapped: ProjectIncidentItem): boolean => {
+        const projectStates: IncidentState[] | undefined = statesMap.get(
+          wrapped.projectId,
+        );
+        return (
+          Boolean(getAcknowledgedState(projectStates)) &&
+          !isAcknowledgedById(
+            projectStates,
+            wrapped.item.currentIncidentState?._id,
+          )
+        );
+      },
+      [statesMap],
+    );
+
+  const acknowledgeableIncidents: ProjectIncidentItem[] = useMemo(() => {
+    return activeIncidents.filter(canAcknowledgeIncident);
+  }, [activeIncidents, canAcknowledgeIncident]);
+  // The latest of them, for a confirmation answered after the list moved on.
+  const acknowledgeableIncidentsRef: React.MutableRefObject<
+    ProjectIncidentItem[]
+  > = useRef<ProjectIncidentItem[]>(acknowledgeableIncidents);
+  acknowledgeableIncidentsRef.current = acknowledgeableIncidents;
 
   const episodeSections: EpisodeSection[] = useMemo(() => {
     const active: ProjectIncidentEpisodeItem[] = [];
@@ -587,45 +639,83 @@ export default function IncidentsScreen({
       [navigation],
     );
 
+  // Marks rows as acknowledging, or done acknowledging, together.
+  const setAcknowledging: (ids: ReadonlyArray<string>, busy: boolean) => void =
+    useCallback((ids: ReadonlyArray<string>, busy: boolean): void => {
+      for (const id of ids) {
+        if (busy) {
+          busyIdsRef.current.add(id);
+        } else {
+          busyIdsRef.current.delete(id);
+        }
+      }
+      setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+        const next: Record<string, "ack" | "resolve"> = { ...prev };
+        for (const id of ids) {
+          if (busy) {
+            next[id] = "ack";
+          } else {
+            delete next[id];
+          }
+        }
+        return next;
+      });
+    }, []);
+
+  /*
+   * Moves an incident to its project's acknowledged state, or queues the
+   * move while offline. "skipped" when the project has no such state.
+   * Throws when the server refuses it.
+   */
+  const sendAcknowledge: (
+    wrapped: ProjectIncidentItem,
+  ) => Promise<AcknowledgeOutcome> = useCallback(
+    async (wrapped: ProjectIncidentItem): Promise<AcknowledgeOutcome> => {
+      const acknowledgeState: IncidentState | undefined = getAcknowledgedState(
+        statesMap.get(wrapped.projectId),
+      );
+      if (!acknowledgeState) {
+        return "skipped";
+      }
+      const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+        {
+          type: "incident-state-change",
+          projectId: wrapped.projectId,
+          incidentId: wrapped.item._id,
+          incidentStateId: acknowledgeState._id,
+          stateName: acknowledgeState.name,
+        },
+        () => {
+          return changeIncidentState(
+            wrapped.projectId,
+            wrapped.item._id,
+            acknowledgeState._id,
+          );
+        },
+      );
+      return outcome.status;
+    },
+    [statesMap],
+  );
+
   const handleAcknowledge: (wrapped: ProjectIncidentItem) => Promise<void> =
     useCallback(
       async (wrapped: ProjectIncidentItem) => {
         const incidentId: string = wrapped.item._id;
-        if (busyIdsRef.current.has(incidentId)) {
+        if (
+          busyIdsRef.current.has(incidentId) ||
+          !getAcknowledgedState(statesMap.get(wrapped.projectId))
+        ) {
           return;
         }
-        const projectStates: IncidentState[] | undefined = statesMap.get(
-          wrapped.projectId,
-        );
-        // Where Acknowledge moves it: the project's acknowledged state.
-        const acknowledgeState: IncidentState | undefined =
-          getAcknowledgedState(projectStates);
-        if (!acknowledgeState) {
-          return;
-        }
-        busyIdsRef.current.add(incidentId);
-        setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
-          return { ...prev, [incidentId]: "ack" };
-        });
+        setAcknowledging([incidentId], true);
         try {
-          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
-            {
-              type: "incident-state-change",
-              projectId: wrapped.projectId,
-              incidentId,
-              incidentStateId: acknowledgeState._id,
-              stateName: acknowledgeState.name,
-            },
-            () => {
-              return changeIncidentState(
-                wrapped.projectId,
-                incidentId,
-                acknowledgeState._id,
-              );
-            },
-          );
+          const outcome: AcknowledgeOutcome = await sendAcknowledge(wrapped);
+          if (outcome === "skipped") {
+            return;
+          }
           await successFeedback();
-          if (outcome.status === "completed") {
+          if (outcome === "completed") {
             await refetch();
             await queryClient.invalidateQueries({ queryKey: ["incidents"] });
             showToast({
@@ -645,16 +735,13 @@ export default function IncidentsScreen({
             "Failed to acknowledge this incident. It is still unacknowledged.",
           );
         } finally {
-          busyIdsRef.current.delete(incidentId);
-          setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
-            const next: Record<string, "ack" | "resolve"> = { ...prev };
-            delete next[incidentId];
-            return next;
-          });
+          setAcknowledging([incidentId], false);
         }
       },
       [
         statesMap,
+        setAcknowledging,
+        sendAcknowledge,
         successFeedback,
         errorFeedback,
         refetch,
@@ -662,6 +749,101 @@ export default function IncidentsScreen({
         showToast,
       ],
     );
+
+  /*
+   * Every open incident of the list that nobody has acknowledged yet, after
+   * one confirmation: each row spins while it is sent, the list refreshes
+   * once, and the responder hears once how it went.
+   */
+  const runAcknowledgeAll: (
+    targets: ReadonlyArray<ProjectIncidentItem>,
+  ) => Promise<void> = useCallback(
+    async (targets: ReadonlyArray<ProjectIncidentItem>): Promise<void> => {
+      const ids: Array<string> = targets.map((wrapped: ProjectIncidentItem) => {
+        return wrapped.item._id;
+      });
+      setAcknowledgingAll(true);
+      setAcknowledging(ids, true);
+      try {
+        const summary: BulkAcknowledgeSummary = await acknowledgeEach(
+          targets,
+          sendAcknowledge,
+        );
+        if (summary.attempted === 0) {
+          return;
+        }
+        if (summary.failed > 0) {
+          await errorFeedback();
+        } else {
+          await successFeedback();
+        }
+        if (summary.completed > 0 || summary.failed > 0) {
+          await refetch();
+          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        }
+        const result: ReturnType<typeof describeAcknowledgeAll> =
+          describeAcknowledgeAll(summary, INCIDENT_NOUN);
+        if (result?.kind === "toast") {
+          showToast({ message: result.message, tone: result.tone });
+        } else if (result?.kind === "alert") {
+          Alert.alert(result.title, result.message);
+        }
+      } finally {
+        setAcknowledging(ids, false);
+        setAcknowledgingAll(false);
+      }
+    },
+    [
+      setAcknowledging,
+      sendAcknowledge,
+      successFeedback,
+      errorFeedback,
+      refetch,
+      queryClient,
+      showToast,
+    ],
+  );
+
+  const handleAcknowledgeAll: () => void = useCallback((): void => {
+    const targets: Array<ProjectIncidentItem> = acknowledgeableIncidents.filter(
+      (wrapped: ProjectIncidentItem) => {
+        return !busyIdsRef.current.has(wrapped.item._id);
+      },
+    );
+    if (targets.length === 0 || acknowledgingAll) {
+      return;
+    }
+    const question: ReturnType<typeof confirmAcknowledgeAll> =
+      confirmAcknowledgeAll(targets.length, INCIDENT_NOUN);
+    Alert.alert(question.title, question.message, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: question.confirmLabel,
+        onPress: () => {
+          /*
+           * Only what is still waiting now: the list may have refreshed
+           * while the question was open, and somebody else may have
+           * acknowledged one of them.
+           */
+          const stillWaiting: Set<string> = new Set(
+            acknowledgeableIncidentsRef.current.map(
+              (wrapped: ProjectIncidentItem) => {
+                return wrapped.item._id;
+              },
+            ),
+          );
+          void runAcknowledgeAll(
+            targets.filter((wrapped: ProjectIncidentItem) => {
+              return (
+                stillWaiting.has(wrapped.item._id) &&
+                !busyIdsRef.current.has(wrapped.item._id)
+              );
+            }),
+          );
+        },
+      },
+    ]);
+  }, [acknowledgeableIncidents, acknowledgingAll, runAcknowledgeAll]);
 
   const handleResolve: (wrapped: ProjectIncidentItem) => Promise<void> =
     useCallback(
@@ -1063,11 +1245,27 @@ export default function IncidentsScreen({
           renderSectionHeader={(params: {
             section: DefaultSectionT & IncidentSection;
           }) => {
+            /*
+             * Two or more to acknowledge: with one, its own row's button
+             * is the same press.
+             */
+            const offerAcknowledgeAll: boolean =
+              params.section.isActive && acknowledgeableIncidents.length > 1;
             return (
               <ListSectionHeader
                 title={params.section.title}
                 count={params.section.count}
                 isActive={params.section.isActive}
+                action={
+                  offerAcknowledgeAll
+                    ? {
+                        label: "Acknowledge All",
+                        accessibilityLabel: `Acknowledge all ${acknowledgeableIncidents.length} unacknowledged incidents`,
+                        onPress: handleAcknowledgeAll,
+                        busy: acknowledgingAll,
+                      }
+                    : undefined
+                }
               />
             );
           }}
@@ -1082,19 +1280,8 @@ export default function IncidentsScreen({
             const projectStates: IncidentState[] | undefined = statesMap.get(
               wrapped.projectId,
             );
-            /*
-             * Swiping acknowledges an incident nobody has acknowledged yet:
-             * not one in the acknowledged state or in a state placed after
-             * it (utils/acknowledgedState), where it would be a move back up
-             * the list.
-             */
             const canAcknowledge: boolean =
-              !isResolved &&
-              Boolean(getAcknowledgedState(projectStates)) &&
-              !isAcknowledgedById(
-                projectStates,
-                wrapped.item.currentIncidentState?._id,
-              );
+              !isResolved && canAcknowledgeIncident(wrapped);
             const canResolve: boolean =
               !isResolved &&
               !canAcknowledge &&

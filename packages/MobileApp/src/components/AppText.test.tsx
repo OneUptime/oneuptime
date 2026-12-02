@@ -84,13 +84,12 @@ describe("Variants", () => {
     },
   );
 
-  test("overline upper-cases for display without changing the text", async () => {
+  test("overline reads as written, in sentence case", async () => {
     await render(<AppText variant="overline">Team members</AppText>);
 
-    expect(screen.getByText("Team members")).toHaveStyle({
-      textTransform: "uppercase",
-    });
-    expect(screen.queryByText("TEAM MEMBERS")).toBeNull();
+    const label: TextStyle = flatStyleOf("Team members");
+    expect(label.textTransform).toBeUndefined();
+    expect(label.fontWeight).toBe("600");
   });
 });
 

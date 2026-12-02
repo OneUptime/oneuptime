@@ -711,8 +711,8 @@ export default function HomeScreen(): React.JSX.Element {
   const onCallBadgeLabel: string = !dutyKnown
     ? "--"
     : dutyActive
-      ? "ON CALL"
-      : "OFF CALL";
+      ? "On call"
+      : "Off call";
   const onCallTone: StatusTone = onCallError
     ? "warning"
     : dutyActive

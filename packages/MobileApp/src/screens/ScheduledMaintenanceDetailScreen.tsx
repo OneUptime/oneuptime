@@ -869,7 +869,6 @@ export default function ScheduledMaintenanceDetailScreen({
           <NotesSection
             testIDPrefix="public-notes"
             title="Status Page Updates"
-            iconName="megaphone-outline"
             actionLabel="Post Update"
             badgeLabel="Public"
             emptyTitle="No status page updates yet."
@@ -905,7 +904,6 @@ export default function ScheduledMaintenanceDetailScreen({
           <NotesSection
             testIDPrefix="notes"
             title="Internal Notes"
-            iconName="chatbubbles-outline"
             actionLabel="Add Note"
             emptyTitle="No internal notes yet."
             emptyDescription="Share private coordination notes with your engineering team."

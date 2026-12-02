@@ -715,7 +715,7 @@ export default function SettingsScreen(): React.JSX.Element {
         {criticalAlerts.isSupported && criticalAlerts.isEnabled ? (
           <ListItem
             testID="settings-row-alarm-sound"
-            title="Alarm sound"
+            title="Alarm Sound"
             value={alarmSoundSummary}
             icon="musical-notes-outline"
             accessibilityHint="Choose the sound critical on-call pages play on this phone."
@@ -810,7 +810,7 @@ export default function SettingsScreen(): React.JSX.Element {
       {calendarFeed.isAvailable ? (
         <ListItem
           testID="settings-row-calendar-feed"
-          title="Calendar feed"
+          title="Calendar Feed"
           subtitle="Subscribe to your on-call shifts from Google, Outlook or Apple Calendar"
           icon="calendar-outline"
           onPress={() => {

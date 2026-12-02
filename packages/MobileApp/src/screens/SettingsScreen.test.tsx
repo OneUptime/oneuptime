@@ -467,7 +467,7 @@ describe("Settings groups", () => {
     await fireEvent.press(
       within(screen.getByTestId("settings-section-oncall")).getByRole(
         "button",
-        { name: "Calendar feed" },
+        { name: "Calendar Feed" },
       ),
     );
 

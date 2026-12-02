@@ -25,7 +25,6 @@ interface NotesSectionProps {
   isError?: boolean;
   onRetry?: () => unknown;
   title?: string;
-  iconName?: keyof typeof Ionicons.glyphMap;
   actionLabel?: string;
   emptyTitle?: string;
   emptyDescription?: string;
@@ -48,7 +47,6 @@ export default function NotesSection({
   isError = false,
   onRetry,
   title = "Internal Notes",
-  iconName = "chatbubbles-outline",
   actionLabel = "Add Note",
   emptyTitle = "No notes yet.",
   emptyDescription = "Record what you tried so the next responder can pick up from here.",
@@ -94,12 +92,6 @@ export default function NotesSection({
           marginBottom: spacing.md,
         }}
       >
-        <Ionicons
-          name={iconName}
-          size={18}
-          color={theme.colors.textTertiary}
-          style={{ width: 20, textAlign: "center" }}
-        />
         <Text
           accessibilityRole="header"
           style={{
@@ -452,7 +444,7 @@ export default function NotesSection({
                           <Ionicons
                             name="trash-outline"
                             size={17}
-                            color={theme.colors.statusError}
+                            color={theme.colors.textSecondary}
                           />
                         </Pressable>
                       ) : null}

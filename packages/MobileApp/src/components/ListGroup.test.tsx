@@ -107,10 +107,11 @@ describe("ListGroup", () => {
     const header: RenderedElement = screen.getByRole("header", {
       name: "Account",
     });
-    expect(header).toHaveStyle({
-      color: lightColors.textSecondary,
-      textTransform: "uppercase",
-    });
+    expect(header).toHaveStyle({ color: lightColors.textSecondary });
+    // In sentence case, as written: not upper-cased for display.
+    expect(header.props.style).not.toEqual(
+      expect.objectContaining({ textTransform: "uppercase" }),
+    );
   });
 
   test("renders a footer as muted help text below the group", async () => {

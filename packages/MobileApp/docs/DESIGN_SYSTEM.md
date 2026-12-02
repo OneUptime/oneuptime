@@ -35,10 +35,14 @@ The app should feel like a calm, native tool, not a dashboard on alert.
   rail down the card, a tinted border and a coloured icon as well.
 - **Selection is a soft accent.** Selected chips, tiles and filters take the
   `cardAccent` fill, an accent border and an accent label; a single choice
-  needs no check mark. Segmented controls raise the selected half as a card.
+  needs no check mark. Segmented controls raise the selected half as a card;
+  their labels are 13pt like the system's, and a count follows its label in
+  the tertiary colour (`count` on a segment) rather than in brackets.
 - **Quiet type.** Weights stop at 700 (large titles and big figures); labels
   are 500-600. Headings are words: no icon beside every section title.
-  Eyebrows and kind labels are sentence case, not shouted capitals.
+  Eyebrows, group titles and status labels ("On call") are sentence case,
+  never shouted capitals: the `overline` style is a semibold 13pt label and
+  does not change the case of its text.
 
 ## Styling rules
 
@@ -52,7 +56,7 @@ The app should feel like a calm, native tool, not a dashboard on alert.
   - `radius`: `sm 8`, `md 12` (buttons, inputs), `lg 16` (cards), `xl 22`
     (sheets), `pill`.
   - `typography`: `largeTitle`, `title`, `title2`, `title3`, `headline`,
-    `body`, `callout`, `subhead`, `footnote`, `caption`, `overline`. Spread a
+    `body`, `callout`, `subhead`, `footnote`, `overline`, `caption`. Spread a
     variant into a text style (`...typography.subhead`) or use `AppText`.
   - `elevation(level, theme.dark)`: `card`, `raised`, `overlay` shadows.
 - Tint a colour with `withAlpha(color, 0.12)` from `src/utils/color.ts`,
@@ -88,6 +92,8 @@ both palettes by `src/theme/colors.test.ts`.
 | `GradientButton`                                                                | Buttons, drawn as flat fills (the name is historical). Variants: `primary`, `secondary`, `tonal`, `destructive`, `ghost`; sizes `md`, `sm`. |
 | `ScreenIntro`                                                                   | A screen's large title and one-line description.                                                                                            |
 | `SectionHeader`                                                                 | A section title with an optional count and action link.                                                                                     |
+| `ListSectionHeader`                                                             | A list's Active / Resolved heading and count; `action` for one thing to do with every row (Acknowledge All).                                |
+| `PostmortemSection`                                                             | An incident's postmortem, read-only: its status, a preview of the write-up and its action items.                                            |
 | `EmptyState`                                                                    | Empty, error and success placeholders with an optional action.                                                                              |
 | `SearchField`, `ListFilters`, `SegmentedControl`                                | List search, filter chips and view switching.                                                                                               |
 | `SearchFilterRow`, `FilterButton`                                               | A list's search with its Filter button beside it; the button is tinted and counts the filters that are on.                                  |

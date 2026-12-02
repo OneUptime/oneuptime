@@ -456,9 +456,17 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
         <SegmentedControl<"all" | "uncovered" | "covered">
           style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
           segments={[
-            { key: "all", label: `All (${uncovered.length + covered.length})` },
-            { key: "uncovered", label: `Needs cover (${uncovered.length})` },
-            { key: "covered", label: `On call (${covered.length})` },
+            {
+              key: "all",
+              label: "All",
+              count: uncovered.length + covered.length,
+            },
+            {
+              key: "uncovered",
+              label: "Needs cover",
+              count: uncovered.length,
+            },
+            { key: "covered", label: "On call", count: covered.length },
           ]}
           selected={coverageFilter}
           onSelect={(value: "all" | "uncovered" | "covered") => {

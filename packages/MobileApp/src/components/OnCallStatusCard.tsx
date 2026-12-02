@@ -77,10 +77,10 @@ export default function OnCallStatusCard({
   );
 
   const eyebrow: Record<DutyState, string> = {
-    loading: "CHECKING",
-    error: "STATUS UNKNOWN",
-    on: "ON CALL",
-    off: "OFF CALL",
+    loading: "Checking",
+    error: "Status unknown",
+    on: "On call",
+    off: "Off call",
   };
 
   const headlines: Record<DutyState, string> = {

@@ -23,6 +23,7 @@ import {
   makeNamedEntityWithColor,
 } from "../__tests__/testSupport";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
+import { ToastProvider } from "../components/Toast";
 import { radius, spacing, typography } from "../theme/tokens";
 import type {
   AlertItem,
@@ -939,6 +940,100 @@ describe("The episode link switches between alerts and episodes", () => {
       episodeId: "alert-episode-1",
       projectId: PROJECT_ID,
     });
+  });
+});
+
+describe("Acknowledging every open alert at once", () => {
+  // The same press as on Incidents (IncidentsScreen.test.tsx), for alerts.
+  function openAlert(id: string, title: string): ProjectAlertItem {
+    return wrapAlert(
+      makeAlert({
+        _id: id,
+        title,
+        currentAlertState: makeNamedEntityWithColor({
+          _id: CREATED_STATE_ID,
+          name: "Created",
+        }),
+      }),
+    );
+  }
+
+  const ACK_ALL: RegExp = /^Acknowledge all \d+ unacknowledged alerts$/;
+
+  type AlertButton = { text?: string; style?: string; onPress?: () => void };
+
+  async function renderWithToasts(): Promise<void> {
+    const QueryWrapper: React.ComponentType<{ children: React.ReactNode }> =
+      createQueryWrapper(createTestQueryClient());
+    await render(
+      <QueryWrapper>
+        <ToastProvider>
+          <AlertsScreen />
+        </ToastProvider>
+      </QueryWrapper>,
+    );
+  }
+
+  test("asks first, then acknowledges each open alert and says so once", async () => {
+    mockAlerts.current = alertsWith({
+      items: [
+        openAlert("alert-a", "Disk almost full"),
+        openAlert("alert-b", "Memory pressure"),
+        openAlert("alert-c", "Queue backlog"),
+        resolvedAlert(),
+      ],
+    });
+    await renderWithToasts();
+
+    const action: RenderedElement = await screen.findByRole("button", {
+      name: ACK_ALL,
+    });
+    expect(action.props.accessibilityLabel).toBe(
+      "Acknowledge all 3 unacknowledged alerts",
+    );
+    await fireEvent.press(action);
+
+    expect(mockAlertDialog).toHaveBeenCalledWith(
+      "Acknowledge 3 alerts?",
+      "Your team sees you are on each of them, and their on-call pages stop escalating.",
+      expect.any(Array),
+    );
+    expect(mockChangeAlertState).not.toHaveBeenCalled();
+
+    const calls: Array<Array<unknown>> = mockAlertDialog.mock.calls;
+    const buttons: Array<AlertButton> = calls[
+      calls.length - 1
+    ]![2] as Array<AlertButton>;
+    await act(async (): Promise<void> => {
+      buttons.find((button: AlertButton) => {
+        return button.text === "Acknowledge All";
+      })!.onPress!();
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 20);
+      });
+    });
+
+    expect(
+      mockChangeAlertState.mock.calls
+        .map((call: Array<unknown>) => {
+          return call[1];
+        })
+        .sort(),
+    ).toEqual(["alert-a", "alert-b", "alert-c"]);
+    expect(mockRefetchAlerts).toHaveBeenCalledTimes(1);
+    expect(mockSuccessFeedback).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("3 alerts acknowledged")).toBeTruthy();
+  });
+
+  test("is not offered for a single open alert", async () => {
+    mockAlerts.current = alertsWith({
+      items: [activeAlert(), resolvedAlert()],
+    });
+
+    await renderWithToasts();
+    await screen.findByLabelText(ACTIVE_ALERT_LABEL);
+
+    expect(screen.queryByRole("button", { name: ACK_ALL })).toBeNull();
   });
 });
 

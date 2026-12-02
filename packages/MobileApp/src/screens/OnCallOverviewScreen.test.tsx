@@ -1,6 +1,12 @@
 import React from "react";
 import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
-import { act, render, screen, fireEvent } from "@testing-library/react-native";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  within,
+} from "@testing-library/react-native";
 import { describe, expect, test, beforeEach } from "@jest/globals";
 import OnCallOverviewScreen from "./OnCallOverviewScreen";
 import { ListPaneProvider } from "../navigation/paneState";
@@ -370,12 +376,14 @@ describe("OnCallOverviewScreen", () => {
      * jump - but it must not say anything about duty yet.
      */
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
-    expect(screen.queryByText("ON CALL")).toBeNull();
+    const card: ReturnType<typeof screen.getByTestId> =
+      screen.getByTestId("oncall-status-card");
+    expect(within(card).queryByText("Off call")).toBeNull();
+    expect(within(card).queryByText("On call")).toBeNull();
     expect(screen.getByTestId("oncall-status-card")).toHaveTextContent(
       /Checking your duty status/,
     );
-    expect(screen.getByText("CHECKING")).toBeTruthy();
+    expect(screen.getByText("Checking")).toBeTruthy();
     expect(screen.queryByTestId("row-pages")).toBeNull();
   });
 
@@ -398,10 +406,10 @@ describe("OnCallOverviewScreen", () => {
     await render(<OnCallOverviewScreen />);
 
     expect(screen.getByTestId("oncall-status-card")).toHaveTextContent(
-      /STATUS UNKNOWN/,
+      /Status unknown/,
     );
     expect(screen.queryByText("You're not on call")).toBeNull();
-    expect(screen.queryByText("OFF CALL")).toBeNull();
+    expect(screen.queryByText("Off call")).toBeNull();
     expect(
       screen.queryByText(/No current or upcoming roster shifts/),
     ).toBeNull();
