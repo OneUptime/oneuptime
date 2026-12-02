@@ -384,6 +384,51 @@
       color: rgb(var(--ou-accent));
    }
 
+   /* API Reference landing hero card with atmospheric accent glow. */
+   .intro-hero {
+      position: relative;
+      overflow: hidden;
+      border-radius: 1rem;
+      border: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface-soft));
+      box-shadow: var(--ou-shadow-card);
+   }
+
+   .intro-hero__glow {
+      position: absolute;
+      inset-block-start: -45%;
+      inset-inline-end: -15%;
+      width: 26rem;
+      height: 26rem;
+      border-radius: 9999px;
+      background: radial-gradient(
+         circle,
+         rgb(var(--ou-accent) / 0.16) 0%,
+         transparent 70%
+      );
+      pointer-events: none;
+   }
+
+   .intro-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      border-radius: 9999px;
+      border: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface));
+      padding: 0.2rem 0.65rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: rgb(var(--ou-ink-subtle));
+   }
+
+   .intro-pill--accent {
+      border-color: rgb(var(--ou-accent) / 0.35);
+      background-color: rgb(var(--ou-accent-soft));
+      color: rgb(var(--ou-accent));
+      font-weight: 600;
+   }
+
    /* Code blocks. Deliberately dark in both themes. */
    .code-surface {
       background-color: rgb(var(--ou-code-bg));
