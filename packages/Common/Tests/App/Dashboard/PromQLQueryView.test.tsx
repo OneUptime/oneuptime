@@ -411,6 +411,46 @@ describe("The PromQL tab", () => {
     expect(editor().value).toBe("sum by (job) (rate( http_requests_total");
   });
 
+  test("inserts a picked metric at the textarea cursor position instead of appending", async () => {
+    await renderView("rate([5m])");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("metric-picker")).toBeInTheDocument();
+    });
+
+    const input: HTMLTextAreaElement = editor();
+    input.focus();
+    input.setSelectionRange(5, 5);
+    fireEvent.select(input);
+    // Simulate blurring the textarea when opening the dropdown menu
+    fireEvent.blur(input);
+
+    fireEvent.change(screen.getByTestId("metric-picker"), {
+      target: { value: "http_requests_total" },
+    });
+
+    expect(editor().value).toBe("rate(http_requests_total[5m])");
+  });
+
+  test("replaces the active textarea selection when picking a metric name", async () => {
+    await renderView("rate(old_metric[5m])");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("metric-picker")).toBeInTheDocument();
+    });
+
+    const input: HTMLTextAreaElement = editor();
+    input.focus();
+    input.setSelectionRange(5, 15);
+    fireEvent.select(input);
+
+    fireEvent.change(screen.getByTestId("metric-picker"), {
+      target: { value: "system_memory_usage" },
+    });
+
+    expect(editor().value).toBe("rate(system_memory_usage[5m])");
+  });
+
   test("the metric picker stays away when the project's names cannot be read", async () => {
     getMetricNamesMock.mockRejectedValue(new Error("offline") as never);
     await renderView();

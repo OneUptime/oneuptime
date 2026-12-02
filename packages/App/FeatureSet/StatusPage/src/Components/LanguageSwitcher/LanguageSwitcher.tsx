@@ -102,6 +102,7 @@ const LanguageSwitcher: FunctionComponent<ComponentProps> = (
       value={currentLanguage}
       onChange={onChange}
       className={props.className}
+      isCompact={true}
     />
   );
 };

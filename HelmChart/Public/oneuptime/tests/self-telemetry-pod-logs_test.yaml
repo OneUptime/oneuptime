@@ -64,6 +64,32 @@ tests:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
 
+  - it: annotates the ingest tier's pods
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: leaves the ingest tier to the agent when its telemetry is turned off
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      ingest.disableTelemetryCollection: true
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
   - it: annotates the home pods
     templates:
       - templates/home.yaml

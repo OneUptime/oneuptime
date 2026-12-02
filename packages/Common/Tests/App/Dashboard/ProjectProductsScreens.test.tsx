@@ -49,7 +49,10 @@ import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.j
 import useDashboardNavigationItems, {
   DashboardNavigationItems,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/NavigationItems";
-import { getListedDashboardGoToShortcuts } from "../../../../App/FeatureSet/Dashboard/src/Utils/KeyboardShortcuts";
+import {
+  getDashboardGoToShortcuts,
+  getListedDashboardGoToShortcuts,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/KeyboardShortcuts";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import * as ProjectProductsApi from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi";
@@ -81,6 +84,7 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProductEvents from "../../../UI/Utils/ProductEvents";
 import ProjectUtil from "../../../UI/Utils/Project";
+import Toast, { ToastItem } from "../../../UI/Utils/Toast";
 import {
   DESKTOP_WIDTH,
   PROJECT_ID,
@@ -734,6 +738,173 @@ describe("Project Settings > Products", () => {
       products: [ProductKey.Traces, ProductKey.Kubernetes],
       isShown: false,
     });
+
+    const toasts: ReadonlyArray<ToastItem> = Toast.getToasts();
+    const hideToast: ToastItem | undefined = toasts[toasts.length - 1];
+    expect(hideToast?.action?.title).toBe("Undo");
+    const restoreSpy: SpyInstance<
+      typeof ProjectProductsApi.postHiddenProducts
+    > = jest.spyOn(ProjectProductsApi, "postHiddenProducts").mockResolvedValue(
+      answer({
+        hidden: [],
+        chosenBy: ProjectProductsChosenBy.Member,
+        canChooseProducts: true,
+      }),
+    );
+    await act(async () => {
+      hideToast?.action?.onClick();
+      await Promise.resolve();
+    });
+    expect(restoreSpy).toHaveBeenCalledWith([]);
+    Toast.dismissAll();
+  });
+
+  test("filters products by search query and status pills (All, Shown, Hidden, In use) with Clear filters empty state (#11991)", () => {
+    given({
+      canChooseProducts: true,
+      hidden: [ProductKey.Kubernetes],
+      usage: {
+        [ProductKey.Monitors]: ProductUsage.InUse,
+        [ProductKey.Logs]: ProductUsage.InUse,
+        [ProductKey.Kubernetes]: ProductUsage.NotSetUp,
+      },
+    });
+
+    render(wrap(<ProductsSettings />));
+
+    // All is selected by default.
+    expect(screen.getByTestId("products-settings-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Kubernetes)),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Monitors)),
+    ).toBeInTheDocument();
+
+    // Hidden pill shows only hidden products.
+    fireEvent.click(screen.getByTestId("products-settings-filter-hidden"));
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Kubernetes)),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(getProductSwitchTestId(ProductKey.Monitors)),
+    ).toBeNull();
+
+    // Shown pill excludes hidden products.
+    fireEvent.click(screen.getByTestId("products-settings-filter-shown"));
+    expect(
+      screen.queryByTestId(getProductSwitchTestId(ProductKey.Kubernetes)),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Monitors)),
+    ).toBeInTheDocument();
+
+    // In use pill shows only products with usage InUse.
+    fireEvent.click(screen.getByTestId("products-settings-filter-in_use"));
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Monitors)),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Logs)),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(getProductSwitchTestId(ProductKey.Traces)),
+    ).toBeNull();
+
+    // Search narrows further and empty state restores everything via Clear filters.
+    const searchInput: HTMLElement = screen.getByTestId(
+      "products-settings-search",
+    );
+    fireEvent.change(searchInput, { target: { value: "Logs" } });
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Logs)),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(getProductSwitchTestId(ProductKey.Monitors)),
+    ).toBeNull();
+
+    fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
+    expect(
+      screen.getByTestId("products-settings-filter-empty"),
+    ).toHaveTextContent("No matching products");
+
+    fireEvent.click(screen.getByTestId("products-settings-clear-filters"));
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByTestId("products-settings-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByTestId(getProductSwitchTestId(ProductKey.Kubernetes)),
+    ).toBeInTheDocument();
+  });
+
+  test("attaches a non-blocking Undo toast after Apply preset and Hide Unused Products (#11991)", async () => {
+    Toast.dismissAll();
+    const previousHidden: Array<ProductKey> = [ProductKey.Workflows];
+    given({
+      canChooseProducts: true,
+      hidden: previousHidden,
+      usage: {
+        [ProductKey.Monitors]: ProductUsage.InUse,
+        [ProductKey.Traces]: ProductUsage.NotSetUp,
+      },
+    });
+    const presetHidden: Array<ProductKey> = getHiddenByProjectProductsPreset(
+      ProjectProductsPreset.UptimeAndStatusPages,
+    );
+    jest
+      .spyOn(ProjectProductsApi, "postProjectProductsPreset")
+      .mockResolvedValue(
+        answer({
+          hidden: presetHidden,
+          chosenBy: ProjectProductsChosenBy.Member,
+          canChooseProducts: true,
+        }),
+      );
+    const postHiddenSpy: SpyInstance<
+      typeof ProjectProductsApi.postHiddenProducts
+    > = jest.spyOn(ProjectProductsApi, "postHiddenProducts").mockResolvedValue(
+      answer({
+        hidden: previousHidden,
+        chosenBy: ProjectProductsChosenBy.Member,
+        canChooseProducts: true,
+      }),
+    );
+
+    render(wrap(<ProductsSettings />));
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByTestId(
+          `${getProjectPresetTestId(ProjectProductsPreset.UptimeAndStatusPages)}-apply`,
+        ),
+      );
+    });
+
+    const presetToasts: ReadonlyArray<ToastItem> = Toast.getToasts();
+    expect(presetToasts.length).toBeGreaterThan(0);
+    const lastToast: ToastItem = presetToasts[presetToasts.length - 1]!;
+    expect(lastToast.action?.title).toBe("Undo");
+
+    await act(async () => {
+      lastToast.action?.onClick();
+      await Promise.resolve();
+    });
+
+    expect(postHiddenSpy).toHaveBeenCalledWith(previousHidden);
+    await waitFor(() => {
+      expect(
+        Toast.getToasts().some((t: ToastItem): boolean => {
+          return t.title === "Product visibility restored.";
+        }),
+      ).toBe(true);
+    });
+
+    Toast.dismissAll();
   });
 });
 
@@ -1194,7 +1365,9 @@ describe("the shortcuts list", () => {
     expect(listed).not.toContain(PageMap.TRACES);
     expect(listed).toContain(PageMap.HOME);
     expect(listed).toContain(PageMap.MONITORS);
-    expect(getListedDashboardGoToShortcuts([])).toHaveLength(10);
+    expect(getListedDashboardGoToShortcuts([])).toHaveLength(
+      getDashboardGoToShortcuts().length,
+    );
   });
 });
 

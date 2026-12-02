@@ -1274,6 +1274,13 @@ migrate:
   # those are applied: size --timeout for them. It does not wait for the Job
   # itself (data migrations included) unless you add --wait-for-jobs.
   hook: false
+  # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
+  # always 1 under `helm template`). When false (default), the Job is named
+  # `<release>-migrate-<revision>`. When true, the Job is named from a short
+  # deterministic hash of the app image + chart version so each release gets a
+  # fresh Job name without immutable-field sync conflicts while identical
+  # re-syncs stay idempotent.
+  gitopsSafeNaming: false
   # How long each new runtime pod (app, worker, telemetry-writer, nginx) waits at
   # boot for the schema migrations its code needs, in seconds (rendered as
   # DATABASE_MIGRATION_WAIT_TIMEOUT_MS). Meanwhile it has not started: its
@@ -1319,6 +1326,11 @@ migrate:
       limits:
         cpu: 200m
         memory: 128Mi
+  # Resources for the wait-for-clickhouse initContainer (runs when bundled or
+  # Altinity ClickHouse is enabled). Falls back to waitForPostgres.resources
+  # when empty.
+  waitForClickhouse:
+    resources: {}
   # Placement for the one-shot migration Job. It talks to Postgres over the
   # network, so it should NOT co-locate with the database tier — keep it on the
   # app pool, off any over-packed/tainted DB nodes (these fall back to the
@@ -1660,6 +1672,28 @@ autoscaling:
   maxReplicas: 100
   targetCPUUtilizationPercentage: 80
   targetMemoryUtilizationPercentage: 80
+  # Scaling velocity and stabilization behavior for Kubernetes HPAs.
+  # Dampens scale-down flapping during traffic bursts (5m stabilization window,
+  # max 25% scale-down per minute) while still scaling up quickly on surges.
+  # Any tier can override scaleUp or scaleDown under <service>.autoscaling.behavior.
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60
 
 # Pod Disruption Budgets for the stateless OneUptime deployments (app, worker,
 # nginx, home, probes, pgbouncer). A PDB caps how many pods the

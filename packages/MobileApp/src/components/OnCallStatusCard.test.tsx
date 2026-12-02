@@ -416,7 +416,7 @@ describe("OnCallStatusCard in dark mode", () => {
     mockColorScheme = "light";
   });
 
-  test("on call uses the dark fill with a dark label and no white wash", async (): Promise<void> => {
+  test("on call uses the deep midnight-indigo gradient with crisp light ink", async (): Promise<void> => {
     await render(
       <ThemeProvider>
         <OnCallStatusCard
@@ -431,29 +431,29 @@ describe("OnCallStatusCard in dark mode", () => {
     );
 
     expect(flatStyle("oncall-status-card").backgroundColor).toBe(
-      darkColors.actionPrimary,
+      darkColors.accentGradientMid,
     );
+    expect(screen.getByTestId("oncall-status-gradient")).toBeTruthy();
     expect(screen.getByText("You're on call")).toHaveStyle({
-      color: darkColors.textInverse,
+      color: darkColors.textPrimary,
     });
     expect(screen.getByText("Handoff in 3h")).toHaveStyle({
-      color: darkColors.textInverse,
+      color: withAlpha(darkColors.textPrimary, 0.86),
     });
     expect(flatStyle("oncall-status-icon").backgroundColor).toBe(
-      withAlpha(darkColors.textInverse, 0.16),
+      withAlpha(darkColors.textPrimary, 0.16),
     );
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
-      withAlpha(darkColors.textInverse, 0.16),
+      withAlpha(darkColors.textPrimary, 0.16),
     );
     expect(flatStyle("oncall-status-meta").borderTopColor).toBe(
-      withAlpha(darkColors.textInverse, 0.24),
+      withAlpha(darkColors.textPrimary, 0.24),
     );
 
     const colours: string[] = collectColours(screen.toJSON() as JsonNode);
     expect(colours.length).toBeGreaterThan(0);
     for (const colour of colours) {
       expect(colour.toUpperCase()).not.toContain("#FFFFFF");
-      expect(colour).not.toMatch(/rgba\(255, 255, 255/);
     }
     expectNoHexAlphaColours();
   });

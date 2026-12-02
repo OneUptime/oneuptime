@@ -1,0 +1,284 @@
+<%#
+  A Linux host's overview page in the Dashboard: prod-app-01 with Needs
+  attention catching a failed systemd backup service and a filling /data
+  filesystem, five golden metric tiles, synced CPU & Memory usage charts, and
+  per-mount filesystem utilization. Drawn after the real Host overview.
+-%>
+<%
+  const specChips = [
+    'Linux',
+    'Ubuntu 24.04 LTS',
+    'amd64',
+    '16 cores',
+    '64 GiB',
+    'Up 18d 6h',
+  ];
+
+  const dataMount = '/data';
+
+  const attentionItems = [
+    {
+      kind: 'Systemd Unit',
+      name: 'pg-backup.service',
+      reason: 'Failed (exit-code 1) · 14 minutes ago · pg_basebackup: write failed: No space left on device',
+      badge: 'Critical',
+      iconTone: 'text-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      kind: 'Filesystem',
+      name: dataMount,
+      reason: '88% used · 440 of 500 GiB',
+      badge: 'Needs a look',
+      iconTone: 'text-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+  ];
+
+  const goldenTiles = [
+    {
+      title: 'CPU',
+      value: '42%',
+      sublabel: 'across 16 cores',
+      percent: 42,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z',
+    },
+    {
+      title: 'Memory',
+      value: '68%',
+      sublabel: 'of 64 GiB',
+      percent: 68,
+      bar: 'bg-violet-500',
+      iconBg: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375',
+    },
+    {
+      title: 'Filesystem',
+      value: '88%',
+      sublabel: dataMount,
+      percent: 88,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7',
+    },
+    {
+      title: 'Load avg (1m)',
+      value: '4.82',
+      sublabel: '30% of 16 cores',
+      percent: 30,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-emerald-50 text-emerald-600 ring-emerald-200',
+      icon: 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
+    },
+    {
+      title: 'Processes',
+      value: '217',
+      sublabel: 'running · 312 total',
+      percent: null,
+      bar: '',
+      iconBg: 'bg-slate-50 text-slate-600 ring-slate-200',
+      icon: 'M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12',
+    },
+  ];
+
+  const filesystems = [
+    { mount: '/', type: 'ext4', used: '62%', pct: 62, bar: 'bg-emerald-500', free: '38 GiB', textTone: 'text-gray-700' },
+    { mount: '/data', type: 'xfs', used: '88%', pct: 88, bar: 'bg-amber-500', free: '60 GiB', textTone: 'font-semibold text-amber-700' },
+    { mount: '/var/log', type: 'ext4', used: '41%', pct: 41, bar: 'bg-emerald-500', free: '29 GiB', textTone: 'text-gray-700' },
+    { mount: '/tmp', type: 'tmpfs', used: '14%', pct: 14, bar: 'bg-emerald-500', free: '27 GiB', textTone: 'text-gray-700' },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime Host overview for prod-app-01 (ip-10-0-14-22.ec2.internal): Connected and Degraded, Linux Ubuntu 24.04 LTS amd64 with 16 cores, 64 GiB RAM and uptime 18 days 6 hours. Needs attention lists systemd unit pg-backup.service failed with exit code 1 due to no space left on device, and the /data filesystem at 88% used (440 of 500 GiB). Golden metrics show 42% CPU, 68% memory, 88% filesystem on /data, 4.82 load average and 217 running processes, with CPU and memory usage charts and a filesystems table.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>Hosts</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">prod-app-01</span>
+      </div>
+
+      <!-- Resource Hero -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="bg-gradient-to-br from-indigo-50 via-white to-white px-4 py-3.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-200">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7m0 0a3 3 0 01-3 3m0 3h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008zm-3 6h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008z" /></svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[15px] font-semibold text-gray-950">prod-app-01</span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+                  </span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded
+                    <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+                  </span>
+                </div>
+                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
+                  <span class="font-mono text-gray-600">ip-10-0-14-22.ec2.internal</span>
+                  <span class="text-gray-300">·</span>
+                  <span>Last seen 6 seconds ago</span>
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+                Auto-refresh: 30s
+              </span>
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                Past 1 hour
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-medium text-gray-700 ring-1 ring-inset ring-gray-200"><%= chip %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="text-[10.5px] text-gray-500">What is broken or needs a look, the most urgent first.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">1 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100 border-t border-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center justify-between gap-3 px-4 py-2">
+            <div class="flex min-w-0 items-center gap-2">
+              <svg class="h-3.5 w-3.5 flex-none <%= item.iconTone %>" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+              <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600"><%= item.kind %></span>
+              <span class="flex-none font-mono text-[11px] font-semibold text-gray-900"><%= item.name %></span>
+              <span class="truncate text-[11px] text-gray-600">— <%= item.reason %></span>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= item.badgeTone %>"><%= item.badge %></span>
+              <svg class="h-3 w-3 text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 5 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-5 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-1">
+            <span class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.title %></span>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconBg %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-2 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.sublabel %></p>
+          <% if (tile.percent !== null) { -%>
+          <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>" style="width: <%= tile.percent %>%;"></div>
+          </div>
+          <% } else { -%>
+          <div class="mt-2.5 flex items-center gap-1.5 text-[9.5px] text-gray-400">
+            <span class="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500"></span>24 systemd active
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-column row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Resource usage -->
+        <div class="col-span-7 rounded-xl border border-gray-200 bg-white px-4 py-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Resource usage</p>
+              <p class="text-[10px] text-gray-400">CPU and Memory utilization · Past 1 hour</p>
+            </div>
+            <div class="flex items-center gap-3 text-[10px] text-gray-600">
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-blue-500"></span>CPU <span class="font-semibold tabular-nums text-gray-900">42%</span></span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-violet-500"></span>Memory <span class="font-semibold tabular-nums text-gray-900">68%</span></span>
+            </div>
+          </div>
+          <svg class="mt-3 h-[126px] w-full" viewBox="0 0 420 120" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="hostMockCpuGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="hostMockMemGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.14" />
+                <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="30" x2="420" y2="30" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="60" x2="420" y2="60" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="90" x2="420" y2="90" stroke="#f3f4f6" stroke-width="1" />
+            <path d="M0,45 L35,44 L70,42 L105,43 L140,41 L175,40 L210,39 L245,40 L280,38 L315,39 L350,37 L385,38 L420,38 L420,120 L0,120 Z" fill="url(#hostMockMemGrad)" />
+            <polyline fill="none" stroke="#8b5cf6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,45 35,44 70,42 105,43 140,41 175,40 210,39 245,40 280,38 315,39 350,37 385,38 420,38" />
+            <path d="M0,78 L35,74 L70,68 L105,72 L140,66 L175,70 L210,63 L245,67 L280,61 L315,65 L350,59 L385,68 L420,70 L420,120 L0,120 Z" fill="url(#hostMockCpuGrad)" />
+            <polyline fill="none" stroke="#3b82f6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,78 35,74 70,68 105,72 140,66 175,70 210,63 245,67 280,61 315,65 350,59 385,68 420,70" />
+          </svg>
+          <div class="mt-1.5 flex justify-between font-mono text-[9.5px] text-gray-400">
+            <span>60m ago</span>
+            <span>40m ago</span>
+            <span>20m ago</span>
+            <span>Now</span>
+          </div>
+        </div>
+
+        <!-- Right: Filesystems table -->
+        <div class="col-span-5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Filesystems</p>
+              <p class="text-[10px] text-gray-400">Mounted volumes</p>
+            </div>
+            <span class="text-[10px] text-gray-400">4 mounts</span>
+          </div>
+          <div class="grid grid-cols-[1fr_2.8rem_4.5rem_3.2rem] gap-2 border-b border-gray-100 bg-gray-50/70 px-4 py-1.5 text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">
+            <span>Mount</span>
+            <span>Type</span>
+            <span>Used</span>
+            <span class="text-right">Free</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% filesystems.forEach(function (fs) { -%>
+            <div class="grid grid-cols-[1fr_2.8rem_4.5rem_3.2rem] items-center gap-2 px-4 py-2.5 text-[11px]">
+              <span class="truncate font-mono font-medium text-gray-900"><%= fs.mount %></span>
+              <span class="font-mono text-[10px] text-gray-400"><%= fs.type %></span>
+              <div class="flex items-center gap-1.5">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= fs.bar %>" style="width: <%= fs.pct %>%;"></div>
+                </div>
+                <span class="w-6 text-right font-mono text-[10px] tabular-nums <%= fs.textTone %>"><%= fs.used %></span>
+              </div>
+              <span class="text-right font-mono text-[10px] tabular-nums text-gray-500"><%= fs.free %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

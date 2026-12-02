@@ -1,5 +1,11 @@
 import React from "react";
-import { ActivityIndicator, View, type ViewStyle } from "react-native";
+import {
+  ActivityIndicator,
+  StyleSheet,
+  View,
+  type ViewStyle,
+} from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing } from "../theme/tokens";
@@ -131,10 +137,14 @@ export default function OnCallStatusCard({
   );
 
   /*
-   * On call is the only filled state. Its tints are derived from the label
-   * colour rather than hard-coded white, because in dark mode the fill is
-   * light and the label is dark - a white wash would vanish into it.
+   * On call is the hero gradient state. Light mode uses OneUptime royal indigo
+   * with white text (`textInverse`), while dark mode uses a calm deep
+   * midnight-indigo gradient with crisp pearl text (`textPrimary`) so 3 AM
+   * wakeups never flash a blinding pastel block.
    */
+  const onHeroInk: string = theme.dark
+    ? colors.textPrimary
+    : colors.textInverse;
   const elevatedSurface: ViewStyle = {
     backgroundColor: colors.backgroundElevated,
     borderWidth: 1,
@@ -145,18 +155,27 @@ export default function OnCallStatusCard({
   const palettes: Record<DutyState, DutyPalette> = {
     on: {
       surface: {
-        backgroundColor: colors.actionPrimary,
-        borderWidth: 0,
+        backgroundColor: theme.dark
+          ? colors.accentGradientMid
+          : colors.actionPrimary,
+        borderWidth: theme.dark ? 1 : 0,
+        borderColor: theme.dark
+          ? withAlpha(colors.actionPrimary, 0.4)
+          : undefined,
+        overflow: "hidden",
         ...elevation("raised", theme.dark),
+        boxShadow: theme.dark
+          ? "0px 8px 24px rgba(46, 42, 120, 0.36)"
+          : "0px 10px 28px rgba(79, 70, 229, 0.28), 0px 2px 6px rgba(79, 70, 229, 0.16)",
       },
-      foreground: colors.textInverse,
-      secondary: colors.textInverse,
-      eyebrowText: colors.textInverse,
-      eyebrowBackground: withAlpha(colors.textInverse, 0.16),
-      dot: colors.textInverse,
-      iconColor: colors.textInverse,
-      iconBackground: withAlpha(colors.textInverse, 0.16),
-      divider: withAlpha(colors.textInverse, 0.24),
+      foreground: onHeroInk,
+      secondary: withAlpha(onHeroInk, 0.86),
+      eyebrowText: onHeroInk,
+      eyebrowBackground: withAlpha(onHeroInk, 0.16),
+      dot: theme.dark ? colors.oncallActive : colors.textInverse,
+      iconColor: onHeroInk,
+      iconBackground: withAlpha(onHeroInk, 0.16),
+      divider: withAlpha(onHeroInk, 0.24),
     },
     off: {
       surface: elevatedSurface,
@@ -217,6 +236,20 @@ export default function OnCallStatusCard({
         palette.surface,
       ]}
     >
+      {state === "on" ? (
+        <LinearGradient
+          testID="oncall-status-gradient"
+          pointerEvents="none"
+          colors={[
+            colors.accentGradientStart,
+            colors.accentGradientMid,
+            colors.accentGradientEnd,
+          ]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
       <View
         style={{
           flexDirection: "row",

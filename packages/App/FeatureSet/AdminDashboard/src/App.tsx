@@ -37,7 +37,6 @@ import SettingsEmail from "./Pages/Settings/Email/Index";
 import SettingsProbes from "./Pages/Settings/Probes/Index";
 import SettingsGlobalRunners from "./Pages/Settings/GlobalRunners/Index";
 import SettingsLlmProviders from "./Pages/Settings/LlmProviders/Index";
-import SendEmail from "./Pages/SendEmail/Index";
 import MoreEmail from "./Pages/More/Email";
 import Users from "./Pages/Users/Index";
 import EnterpriseLicenses from "./Pages/EnterpriseLicenses/Index";
@@ -447,9 +446,20 @@ const App: () => JSX.Element = () => {
           },
         )}
 
+        {/*
+         * Broadcast Email used to have a duplicate route at /admin/send-email.
+         * Keep the old path redirecting to /admin/more/email (replaced, so Back
+         * skips it) so existing bookmarks continue working while NavBar and
+         * Cmd+K open the same Broadcast Email page.
+         */}
         <PageRoute
           path={RouteMap[PageMap.SEND_EMAIL]?.toString() || ""}
-          element={<SendEmail />}
+          element={
+            <Navigate
+              replace={true}
+              to={RouteMap[PageMap.MORE_EMAIL]?.toString() || ""}
+            />
+          }
         />
 
         <PageRoute

@@ -184,10 +184,12 @@ function makeUserJoin(params: {
   return join;
 }
 
-function pillTextsIn(testId: string): Array<string> {
-  const group: HTMLElement = screen.getByTestId(testId);
-  return within(group)
-    .getAllByTestId("pill")
+function responderTextsByTestId(testId: string): Array<string> {
+  const chain: HTMLElement = screen.getByTestId(
+    "policy-summary-escalation-chain",
+  );
+  return within(chain)
+    .getAllByTestId(testId)
     .map((pill: HTMLElement): string => {
       return (pill.textContent || "").trim();
     });
@@ -417,7 +419,7 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
 
     await screen.findByText("Who gets paged");
 
-    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+    expect(responderTextsByTestId("policy-summary-schedule-pill")).toEqual([
       "Level-1",
       "Level-2",
     ]);
@@ -514,17 +516,17 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
 
     await screen.findByText("Who gets paged");
 
-    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+    expect(responderTextsByTestId("policy-summary-schedule-pill")).toEqual([
       "Zebra Primary",
       "Middle Backup",
       "Alpha Exec",
     ]);
-    expect(pillTextsIn("policy-summary-responders-teams")).toEqual([
+    expect(responderTextsByTestId("policy-summary-team-pill")).toEqual([
       "Zebra On-Call Team",
       "Core Platform",
       "Alpha Leadership",
     ]);
-    expect(pillTextsIn("policy-summary-responders-users")).toEqual([
+    expect(responderTextsByTestId("policy-summary-user-pill")).toEqual([
       "Zoe Patel",
       "Morgan Lee",
       "alice@example.com",
@@ -590,10 +592,11 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
 
     await screen.findByText("Who gets paged");
 
-    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+    expect(responderTextsByTestId("policy-summary-schedule-pill")).toEqual([
       "Primary",
       "Secondary",
       "Escalation",
+      "Primary",
     ]);
     expect(screen.getByText("3 total")).toBeInTheDocument();
   });
@@ -648,7 +651,7 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
 
     await screen.findByText("Who gets paged");
 
-    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+    expect(responderTextsByTestId("policy-summary-schedule-pill")).toEqual([
       "Tier 2",
       "Tier 10",
       "Alpha Backup",
@@ -722,7 +725,7 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
     );
 
     await screen.findByText("Policy A Primary");
-    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+    expect(responderTextsByTestId("policy-summary-schedule-pill")).toEqual([
       "Policy A Primary",
     ]);
 
@@ -734,9 +737,139 @@ describe("Policy at a glance - Who gets paged escalation order", () => {
     );
 
     await screen.findByText("Policy B Level-1");
-    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+    expect(responderTextsByTestId("policy-summary-schedule-pill")).toEqual([
       "Policy B Level-1",
       "Policy B Level-2",
     ]);
+  });
+
+  test("renders visual Escalation Chain Flow with live currentUserOnRoster, clickable schedule & team links, wait connectors, and repeat badge (issue #11994)", async () => {
+    const rule1Id: string = "0c200000-0000-4000-8000-000000001001";
+    const rule2Id: string = "0c200000-0000-4000-8000-000000001002";
+    const primaryScheduleId: string = "0c200000-0000-4000-8000-000000001101";
+    const backupScheduleId: string = "0c200000-0000-4000-8000-000000001102";
+    const platformTeamId: string = "0c200000-0000-4000-8000-000000001201";
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          makeRule({ id: rule1Id, order: 1, wait: 15 }),
+          makeRule({ id: rule2Id, order: 2, wait: 10 }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: rule1Id,
+            scheduleId: primaryScheduleId,
+            name: "Primary",
+            covered: true,
+          }),
+          makeScheduleJoin({
+            ruleId: rule2Id,
+            scheduleId: backupScheduleId,
+            name: "Nights",
+            covered: false,
+          }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicySchedule) {
+        // Batched schedule roster query returns live currentUserOnRoster.
+        const alice: User = new User();
+        alice._id = "0c200000-0000-4000-8000-000000001301";
+        alice.name = new Name("Alice Chen");
+        alice.email = new Email("alice@example.com");
+
+        const primarySchedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        primarySchedule._id = primaryScheduleId;
+        primarySchedule.currentUserIdOnRoster = new ObjectID(alice._id);
+        primarySchedule.currentUserOnRoster = alice;
+
+        const uncoveredSchedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        uncoveredSchedule._id = backupScheduleId;
+
+        return list([primarySchedule, uncoveredSchedule]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleTeam) {
+        return list([
+          makeTeamJoin({
+            ruleId: rule2Id,
+            teamId: platformTeamId,
+            name: "Platform",
+          }),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: true,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 2,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByTestId("policy-summary-escalation-chain");
+
+    const steps: Array<HTMLElement> = screen.getAllByTestId(
+      "policy-summary-escalation-step",
+    );
+    expect(steps).toHaveLength(2);
+    expect(
+      within(steps[0]!).getByTestId("policy-summary-step-badge"),
+    ).toHaveTextContent("Step 1");
+    expect(
+      within(steps[0]!).getByTestId("policy-summary-step-timing"),
+    ).toHaveTextContent("Immediate");
+    expect(
+      within(steps[0]!).getByTestId("policy-summary-schedule-on-call"),
+    ).toHaveTextContent("Alice Chen on call now");
+
+    const scheduleLinks: Array<HTMLElement> = screen.getAllByTestId(
+      "policy-summary-schedule-link",
+    );
+    expect(scheduleLinks[0]).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID.toString()}/on-call-duty/schedules/${primaryScheduleId}`,
+    );
+
+    const waitConnectors: Array<HTMLElement> = screen.getAllByTestId(
+      "policy-summary-escalation-wait",
+    );
+    expect(waitConnectors).toHaveLength(1);
+    expect(waitConnectors[0]).toHaveTextContent("Wait 15 min");
+
+    expect(
+      within(steps[1]!).getByTestId("policy-summary-step-badge"),
+    ).toHaveTextContent("Step 2");
+    expect(
+      within(steps[1]!).getByTestId("policy-summary-step-timing"),
+    ).toHaveTextContent("After 15 min");
+    expect(
+      within(steps[1]!).getByTestId("policy-summary-schedule-uncovered"),
+    ).toHaveTextContent("No one on call");
+
+    const teamLink: HTMLElement = within(steps[1]!).getByTestId(
+      "policy-summary-team-link",
+    );
+    expect(teamLink).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID.toString()}/teams/${platformTeamId}`,
+    );
+
+    expect(screen.getByTestId("policy-summary-repeat-pill")).toHaveTextContent(
+      "Repeat 2×",
+    );
   });
 });

@@ -33,7 +33,9 @@ export type { PublicFormSubmissionFollowUp };
  * Everything they write lands on the record the submission created as a
  * private note, so the team reads it where it reads everything else, under
  * that record's own access rules; and a responder answers from the record's
- * page, which emails everybody following.
+ * page, which emails everybody following. Every time the record moves into
+ * another state, everybody following is emailed its new state too, and the
+ * move shows in the conversation.
  *
  * HOW THE PAGE IS OPENED
  *
@@ -102,6 +104,12 @@ export const FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH: number =
 
 // The most people one request has following it, the submitter included.
 export const FORM_FOLLOW_UP_MAX_PEOPLE: number = 20;
+
+/*
+ * The most changes of its record's state a request shows: the latest ones,
+ * far past what any real record goes through.
+ */
+export const FORM_FOLLOW_UP_STATE_CHANGE_LIMIT: number = 100;
 
 // A name and an address, as long as a submitter's are allowed to be.
 export const FORM_FOLLOW_UP_NAME_MAX_LENGTH: number =
@@ -311,6 +319,25 @@ export interface PublicFormRequestState {
   isClosed: boolean;
 }
 
+/*
+ * One move of the record a request created into another state, as the
+ * people following read it in the conversation - and are emailed about
+ * when it happens (FormFollowUp.tellOfStateChange). The state the record
+ * was created in is no move: the request's own Submitted line says when.
+ */
+export interface PublicFormRequestStateChange {
+  // The state timeline row's id.
+  id: string;
+  // When the record moved into the state, as an ISO 8601 date.
+  changedAt: string;
+  // The state's own name in the project, read as a request's state is.
+  name: string;
+  // The list the state is one of, which decides how its name reads.
+  list?: FormFollowUpStateList | undefined;
+  // Its color, as #rrggbb, when it has one.
+  color?: string | undefined;
+}
+
 export interface PublicFormRequestFile {
   name: string;
   size: number;
@@ -373,6 +400,11 @@ export interface PublicFormRequest {
   answers: Array<PublicFormRequestAnswer>;
   // Oldest first.
   messages: Array<PublicFormRequestMessage>;
+  /*
+   * Every state the record moved into after the one it was created in,
+   * oldest first: the latest FORM_FOLLOW_UP_STATE_CHANGE_LIMIT of them.
+   */
+  stateChanges: Array<PublicFormRequestStateChange>;
   people: Array<PublicFormRequestPerson>;
   // The reader, as they are following it.
   you: PublicFormRequestPerson;

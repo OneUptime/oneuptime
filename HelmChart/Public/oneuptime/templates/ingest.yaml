@@ -34,6 +34,10 @@ spec:
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection "ExtraEnv" $ingestExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name "ingest" }}
         {{- if $.Values.deployment.includeTimestampLabel }}

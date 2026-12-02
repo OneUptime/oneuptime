@@ -37,6 +37,8 @@ import OverviewCustomFields from "../../../Components/CustomFields/OverviewCusto
 import OnCallDutyPolicyFeedElement from "../../../Components/OnCallPolicy/OnCallDutyPolicyFeed";
 import OnCallPolicySummary from "../../../Components/OnCallPolicy/OnCallPolicySummary";
 import ResponderReadinessCard from "../../../Components/OnCallPolicy/Readiness/ResponderReadinessCard";
+import { getTestPolicyGate } from "../../../Components/OnCallTestPage/OnCallTestPageAccess";
+import SendTestPageButton from "../../../Components/OnCallTestPage/SendTestPageButton";
 import SetupHealthRecordFindings from "../../../Components/SetupHealth/SetupHealthRecordFindings";
 import ResourceHeroDescription from "../../../Components/TelemetryResource/ResourceHeroDescription";
 import {
@@ -85,6 +87,7 @@ const OnCallDutyPolicyView: FunctionComponent<
     new OnCallDutyPolicy(),
     ModelAction.Update,
   );
+  const testPolicyGate: PermissionGateResult = getTestPolicyGate();
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -211,6 +214,24 @@ const OnCallDutyPolicyView: FunctionComponent<
                 className={RESOURCE_HERO_CONTROLS_CLASS_NAME}
               >
                 <div className="flex flex-wrap items-center gap-2">
+                  {!isArchived &&
+                    (testPolicyGate.isAllowed ||
+                      testPolicyGate.disabledReason) && (
+                      <SendTestPageButton
+                        target={{
+                          kind: "policy",
+                          policyId: modelId.toString(),
+                        }}
+                        buttonStyle={ButtonStyleType.NORMAL}
+                        disabled={!testPolicyGate.isAllowed}
+                        tooltip={
+                          testPolicyGate.isAllowed
+                            ? undefined
+                            : testPolicyGate.disabledReason
+                        }
+                        dataTestId="on-call-policy-hero-test-policy"
+                      />
+                    )}
                   <Button
                     title="Escalation Rules"
                     icon={IconProp.BarsArrowDown}

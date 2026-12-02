@@ -775,28 +775,28 @@ resources:
   app:
     requests:
       cpu: "2"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "6"
       memory: 8Gi
   worker:
     requests:
       cpu: "2"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "4"
       memory: 8Gi
   telemetryWriter:
     requests:
       cpu: "2"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "4"
       memory: 8Gi
   ingest:
     requests:
       cpu: "2"
-      memory: 2Gi
+      memory: 3Gi
     limits:
       cpu: "4"
       memory: 4Gi
@@ -809,11 +809,11 @@ resources:
       memory: 1Gi
   probe:
     requests:
-      cpu: 500m
-      memory: 1Gi
-    limits:
-      cpu: "2"
+      cpu: "1"
       memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
   globalRunner:
     requests:
       cpu: 500m
@@ -852,7 +852,7 @@ resources:
   valkey:
     requests:
       cpu: "1"
-      memory: 4Gi
+      memory: 16Gi
     limits:
       memory: 16Gi
 {{- else if eq $scale "petabyte" }}
@@ -899,28 +899,28 @@ resources:
   app:
     requests:
       cpu: "4"
-      memory: 8Gi
+      memory: 12Gi
     limits:
       cpu: "8"
       memory: 16Gi
   worker:
     requests:
       cpu: "4"
-      memory: 8Gi
+      memory: 12Gi
     limits:
       cpu: "8"
       memory: 16Gi
   telemetryWriter:
     requests:
       cpu: "4"
-      memory: 8Gi
+      memory: 12Gi
     limits:
       cpu: "8"
       memory: 16Gi
   ingest:
     requests:
       cpu: "4"
-      memory: 4Gi
+      memory: 6Gi
     limits:
       cpu: "8"
       memory: 8Gi
@@ -933,11 +933,11 @@ resources:
       memory: 2Gi
   probe:
     requests:
-      cpu: "1"
-      memory: 2Gi
+      cpu: "2"
+      memory: 6Gi
     limits:
       cpu: "4"
-      memory: 6Gi
+      memory: 10Gi
   globalRunner:
     requests:
       cpu: "1"
@@ -976,7 +976,7 @@ resources:
   valkey:
     requests:
       cpu: "2"
-      memory: 8Gi
+      memory: 32Gi
     limits:
       memory: 32Gi
 {{- else }}
@@ -4152,7 +4152,35 @@ not set" on upgrade. Mirrors the leading newline that oneuptime.service relies o
 {{- if hasKey $o "maxReplicas" -}}{{- $maxReplicas = $o.maxReplicas -}}{{- end -}}
 {{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
 {{- $targetCPU := $targets.cpu -}}
-{{- $targetMemory := $targets.memory }}
+{{- $targetMemory := $targets.memory -}}
+{{- $globalBehavior := ($g.behavior) | default dict -}}
+{{- $tierBehavior := ($o.behavior) | default dict -}}
+{{- $gUp := $globalBehavior.scaleUp | default dict -}}
+{{- $tUp := $tierBehavior.scaleUp | default dict -}}
+{{- $upStabilization := 30 -}}
+{{- if not (kindIs "invalid" $gUp.stabilizationWindowSeconds) -}}{{- $upStabilization = int $gUp.stabilizationWindowSeconds -}}{{- end -}}
+{{- if not (kindIs "invalid" $tUp.stabilizationWindowSeconds) -}}{{- $upStabilization = int $tUp.stabilizationWindowSeconds -}}{{- end -}}
+{{- $upSelectPolicy := $tUp.selectPolicy | default $gUp.selectPolicy | default "Max" -}}
+{{- $upPolicies := list (dict "type" "Percent" "value" 100 "periodSeconds" 60) (dict "type" "Pods" "value" 4 "periodSeconds" 60) -}}
+{{- if $gUp.policies -}}{{- $upPolicies = $gUp.policies -}}{{- end -}}
+{{- if $tUp.policies -}}{{- $upPolicies = $tUp.policies -}}{{- end -}}
+{{- $gDown := $globalBehavior.scaleDown | default dict -}}
+{{- $tDown := $tierBehavior.scaleDown | default dict -}}
+{{- $downStabilization := 300 -}}
+{{- if not (kindIs "invalid" $gDown.stabilizationWindowSeconds) -}}{{- $downStabilization = int $gDown.stabilizationWindowSeconds -}}{{- end -}}
+{{- if not (kindIs "invalid" $tDown.stabilizationWindowSeconds) -}}{{- $downStabilization = int $tDown.stabilizationWindowSeconds -}}{{- end -}}
+{{- $downSelectPolicy := $tDown.selectPolicy | default $gDown.selectPolicy | default "Max" -}}
+{{- $downPolicies := list (dict "type" "Percent" "value" 25 "periodSeconds" 60) -}}
+{{- if $gDown.policies -}}{{- $downPolicies = $gDown.policies -}}{{- end -}}
+{{- if $tDown.policies -}}{{- $downPolicies = $tDown.policies -}}{{- end -}}
+{{- $upPolicyList := list -}}
+{{- range $upPolicies -}}
+  {{- $upPolicyList = append $upPolicyList (dict "type" .type "value" (int .value) "periodSeconds" (int .periodSeconds)) -}}
+{{- end -}}
+{{- $downPolicyList := list -}}
+{{- range $downPolicies -}}
+  {{- $downPolicyList = append $downPolicyList (dict "type" .type "value" (int .value) "periodSeconds" (int .periodSeconds)) -}}
+{{- end }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -4184,6 +4212,17 @@ spec:
           type: Utilization
           averageUtilization: {{ $targetMemory }}
     {{- end }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: {{ $upStabilization }}
+      policies:
+        {{- toYaml $upPolicyList | nindent 8 }}
+      selectPolicy: {{ $upSelectPolicy }}
+    scaleDown:
+      stabilizationWindowSeconds: {{ $downStabilization }}
+      policies:
+        {{- toYaml $downPolicyList | nindent 8 }}
+      selectPolicy: {{ $downSelectPolicy }}
 {{- end }}
 {{- end }}
 

@@ -1,0 +1,188 @@
+<%#
+  OneUptime's LLM Observability Usage view for Acme Commerce: KPI totals across
+  calls, input/output tokens and spend, a ranked Usage by Model breakdown with
+  cost share bars, and a recent AI calls strip. Drawn after the real
+  LlmUsageTotalsTiles and LLM Usage page.
+-%>
+<%
+  const navTabs = [
+    { label: 'Conversations', active: false },
+    { label: 'Calls', active: false },
+    { label: 'Usage', active: true },
+    { label: 'Alerts', active: false },
+    { label: 'Budgets', active: false },
+    { label: 'Pricing', active: false },
+    { label: 'Connect', active: false },
+  ];
+
+  const dimensions = [
+    { label: 'Model', active: true },
+    { label: 'Provider', active: false },
+    { label: 'Team', active: false },
+    { label: 'Application / Service', active: false },
+  ];
+
+  const kpiTiles = [
+    { label: 'AI calls', value: '184,920', note: '0.42% error rate ›', noteTone: 'text-amber-700 font-medium', valueTone: 'text-gray-950' },
+    { label: 'Input tokens', value: '412.6M', note: 'prompt & context', noteTone: 'text-gray-500', valueTone: 'text-gray-950' },
+    { label: 'Output tokens', value: '68.4M', note: 'completions', noteTone: 'text-gray-500', valueTone: 'text-gray-950' },
+    { label: 'Cost (USD)', value: '$3,842.18', note: 'within $5,000 budget', noteTone: 'text-emerald-700 font-medium', valueTone: 'text-gray-950' },
+  ];
+
+  const modelUsage = [
+    { rank: '1', model: 'claude-sonnet-4-6', provider: 'Anthropic', providerPill: 'bg-amber-50 text-amber-700 ring-amber-200', calls: '78,410', tokens: '198M / 34.2M', cost: '$1,894.40', share: '49.3%', pct: 49.3 },
+    { rank: '2', model: 'gpt-4.1', provider: 'OpenAI', providerPill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', calls: '54,280', tokens: '126M / 21.8M', cost: '$1,248.10', share: '32.5%', pct: 32.5 },
+    { rank: '3', model: 'gemini-2.5-pro', provider: 'Google', providerPill: 'bg-sky-50 text-sky-700 ring-sky-200', calls: '31,900', tokens: '62.4M / 8.9M', cost: '$512.80', share: '13.3%', pct: 13.3 },
+    { rank: '4', model: 'claude-haiku-4-5', provider: 'Anthropic', providerPill: 'bg-amber-50 text-amber-700 ring-amber-200', calls: '20,330', tokens: '26.2M / 3.5M', cost: '$186.88', share: '4.9%', pct: 4.9 },
+  ];
+
+  const recentCalls = [
+    {
+      service: 'support-copilot',
+      model: 'claude-sonnet-4-6',
+      detail: '1,420/380 tok',
+      cost: '$0.0098',
+      latency: '940 ms',
+      status: 'OK',
+      dot: 'bg-emerald-500',
+      pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      rowBg: 'bg-white',
+    },
+    {
+      service: 'checkout-fraud-eval',
+      model: 'gpt-4.1',
+      detail: 'RateLimitError 429',
+      cost: '—',
+      latency: '2.1 s',
+      status: 'Error',
+      dot: 'bg-red-500',
+      pill: 'bg-red-50 text-red-700 ring-red-200',
+      rowBg: 'bg-red-50/35',
+    },
+  ];
+-%>
+<div role="img" aria-label="OneUptime LLM Observability Usage dashboard for Acme Commerce over the past 7 days: 184,920 AI calls with a 0.42% error rate, 412.6M input tokens, 68.4M output tokens, and $3,842.18 total cost within a $5,000 budget. Usage by Model ranks claude-sonnet-4-6 at 49.3% ($1,894.40), gpt-4.1 at 32.5% ($1,248.10), gemini-2.5-pro at 13.3% ($512.80), and claude-haiku-4-5 at 4.9% ($186.88). Recent AI Calls shows support-copilot succeeding in 940 ms and checkout-fraud-eval failing with RateLimitError 429 in 2.1 s.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">
+        Project
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        LLM Observability
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="text-gray-700">Usage</span>
+      </div>
+
+      <!-- Header + LlmNavTabs -->
+      <div class="mt-1.5 flex items-center justify-between gap-3">
+        <p class="text-[17px] font-semibold text-gray-950">LLM Observability</p>
+        <span class="inline-flex flex-none items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700">
+          <svg class="h-3.5 w-3.5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+          Past 7 days
+          <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" /></svg>
+        </span>
+      </div>
+
+      <div class="mt-2.5 flex items-center gap-1 border-b border-gray-200 text-[11.5px]">
+        <% navTabs.forEach(function (tab) { -%>
+        <span class="px-2.5 pb-2 pt-1 font-medium whitespace-nowrap <%= tab.active ? 'border-b-2 border-violet-600 text-violet-700' : 'text-gray-500' %>"><%= tab.label %></span>
+        <% }); -%>
+      </div>
+
+      <!-- Controls bar: source switch + dimension pills -->
+      <div class="mt-3 flex items-center justify-between gap-3">
+        <div class="inline-flex rounded-lg bg-gray-200/70 p-0.5 text-[11px] font-medium">
+          <span class="rounded-md bg-white px-2.5 py-1 text-gray-900 shadow-sm">Your AI calls</span>
+          <span class="px-2.5 py-1 text-gray-600">Provider accounts</span>
+        </div>
+        <div class="flex items-center gap-1.5 text-[11px]">
+          <span class="text-gray-400">Group by</span>
+          <% dimensions.forEach(function (dim) { -%>
+          <span class="rounded-full px-2.5 py-0.5 font-medium whitespace-nowrap <%= dim.active ? 'bg-violet-600 text-white shadow-sm' : 'border border-gray-200 bg-white text-gray-600' %>"><%= dim.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 4 KPI Summary Tiles -->
+      <div class="mt-3 grid grid-cols-4 divide-x divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <% kpiTiles.forEach(function (tile) { -%>
+        <div class="px-3.5 py-3">
+          <p class="truncate text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[18px] font-semibold leading-none tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-1.5 truncate text-[10.5px] <%= tile.noteTone %>"><%= tile.note %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Usage by Model ranked table -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+          <div>
+            <p class="text-[13px] font-semibold text-gray-950">Usage by Model</p>
+            <p class="text-[10.5px] text-gray-500">Token volume and spend computed from OpenTelemetry GenAI spans.</p>
+          </div>
+          <span class="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 ring-1 ring-inset ring-violet-200">4 active models</span>
+        </div>
+
+        <div class="grid grid-cols-12 items-center gap-2 border-b border-gray-100 bg-gray-50/80 px-4 py-2 text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">
+          <div class="col-span-1">#</div>
+          <div class="col-span-4">Model</div>
+          <div class="col-span-1 text-right">Calls</div>
+          <div class="col-span-2 text-right">Input / Output</div>
+          <div class="col-span-2 text-right">Cost (USD)</div>
+          <div class="col-span-2">Share of cost</div>
+        </div>
+
+        <div class="divide-y divide-gray-100">
+          <% modelUsage.forEach(function (row) { -%>
+          <div class="grid grid-cols-12 items-center gap-2 px-4 py-2.5 text-[11.5px]">
+            <div class="col-span-1 font-mono text-[11px] text-gray-400"><%= row.rank %></div>
+            <div class="col-span-4 flex min-w-0 items-center gap-2">
+              <span class="truncate font-mono text-[11.5px] font-semibold text-gray-900"><%= row.model %></span>
+              <span class="flex-none rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= row.providerPill %>"><%= row.provider %></span>
+            </div>
+            <div class="col-span-1 text-right font-mono text-[11px] tabular-nums text-gray-700"><%= row.calls %></div>
+            <div class="col-span-2 text-right font-mono text-[10.5px] tabular-nums text-gray-600"><%= row.tokens %></div>
+            <div class="col-span-2 text-right font-mono text-[11.5px] font-semibold tabular-nums text-gray-950"><%= row.cost %></div>
+            <div class="col-span-2 flex items-center gap-2">
+              <div class="h-2 flex-1 overflow-hidden rounded-full bg-gray-100">
+                <div class="h-full rounded-full bg-violet-500" style="width: <%= row.pct %>%;"></div>
+              </div>
+              <span class="w-9 flex-none text-right font-mono text-[10px] tabular-nums text-gray-600"><%= row.share %></span>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Recent AI Calls compact preview -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50/70 px-4 py-2">
+          <span class="text-[11.5px] font-semibold text-gray-900">Recent AI Calls</span>
+          <span class="text-[10.5px] font-medium text-violet-600">View all calls ›</span>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% recentCalls.forEach(function (call) { -%>
+          <div class="flex items-center justify-between gap-3 px-4 py-2 text-[11px] <%= call.rowBg %>">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="h-1.5 w-1.5 flex-none rounded-full <%= call.dot %>"></span>
+              <span class="truncate font-semibold text-gray-900"><%= call.service %></span>
+              <span class="text-gray-300">&middot;</span>
+              <span class="truncate font-mono text-[10.5px] text-gray-600"><%= call.model %></span>
+              <span class="text-gray-300">&middot;</span>
+              <span class="truncate font-mono text-[10.5px] <%= call.status === 'Error' ? 'font-medium text-red-700' : 'text-gray-500' %>"><%= call.detail %></span>
+            </div>
+            <div class="flex flex-none items-center gap-3 font-mono text-[10.5px] tabular-nums text-gray-600">
+              <span><%= call.cost %></span>
+              <span class="text-gray-500"><%= call.latency %></span>
+              <span class="inline-flex items-center rounded-full px-2 py-0.5 font-sans text-[10px] font-medium ring-1 ring-inset <%= call.pill %>"><%= call.status %></span>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

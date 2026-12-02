@@ -1,4 +1,8 @@
 import { ON_CALL_COLUMN_HEADING_CLASS_NAME } from "../OnCallLabelClasses";
+import {
+  TimelineGapFillRequest,
+  TimelineShiftOverrideRequest,
+} from "./TimelineBar";
 import { TimelineGroup, TimelineSchedule } from "./TimelineModel";
 import TimelineRow, { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -101,6 +105,11 @@ export interface ComponentProps {
   onToggleGroup: (key: string) => void;
   highlightedUserId: string | null;
   onToggleHighlight: (userId: string) => void;
+  canCreateOverride?: boolean | undefined;
+  onOverrideShift?:
+    | ((request: TimelineShiftOverrideRequest) => void)
+    | undefined;
+  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
   // Replaces the rows (the loading skeleton).
   body?: ReactElement | undefined;
 }
@@ -372,6 +381,9 @@ const TimelineGrid: FunctionComponent<ComponentProps> = (
                           highlightedUserId={props.highlightedUserId}
                           onToggleHighlight={props.onToggleHighlight}
                           use12HourFormat={use12HourFormat}
+                          canCreateOverride={props.canCreateOverride}
+                          onOverrideShift={props.onOverrideShift}
+                          onFillGap={props.onFillGap}
                         />
                       );
                     })}

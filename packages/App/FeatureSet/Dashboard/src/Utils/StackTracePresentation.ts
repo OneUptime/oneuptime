@@ -1,5 +1,8 @@
 import { ResolvedStackFrame } from "Common/Types/Telemetry/SourceMap";
-import { FrameDisplayLocation } from "./SourceMapFrames";
+import {
+  FrameDisplayLocation,
+  getFrameDisplayLocation,
+} from "./SourceMapFrames";
 import {
   StackTraceLineMatch,
   endsWithFileLocation,
@@ -567,4 +570,269 @@ export function getRawStackTraceExcerpt(
       : lines.slice(0, maxLines),
     hiddenLineCount: lines.length - maxLines,
   };
+}
+
+/**
+ * Format a stack trace with source-map-resolved locations so "Copy stack trace"
+ * hands the engineer original file paths, line/column numbers and function names
+ * instead of minified bundle offsets.
+ */
+export function formatResolvedStackTrace(data: {
+  headline: string | null;
+  frames: ReadonlyArray<ResolvedStackFrame>;
+}): string {
+  const lines: Array<string> = [];
+
+  if (data.headline) {
+    lines.push(data.headline);
+  }
+
+  for (const frame of data.frames) {
+    const displayLocation: FrameDisplayLocation =
+      getFrameDisplayLocation(frame);
+    const functionName: string = displayLocation.functionName || "<anonymous>";
+    const formattedLocation: string = formatFrameLocation(displayLocation, {
+      shorten: false,
+    });
+    lines.push(
+      formattedLocation
+        ? `    at ${functionName} (${formattedLocation})`
+        : `    at ${functionName}`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export type SourceCodeTokenKind =
+  | "keyword"
+  | "string"
+  | "comment"
+  | "number"
+  | "plain";
+
+export interface SourceCodeToken {
+  kind: SourceCodeTokenKind;
+  text: string;
+}
+
+const SOURCE_KEYWORDS: ReadonlySet<string> = new Set<string>([
+  "as",
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "def",
+  "default",
+  "defer",
+  "delete",
+  "do",
+  "elif",
+  "else",
+  "enum",
+  "except",
+  "export",
+  "extends",
+  "false",
+  "False",
+  "finally",
+  "fn",
+  "for",
+  "from",
+  "func",
+  "function",
+  "go",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "instanceof",
+  "interface",
+  "is",
+  "lambda",
+  "let",
+  "match",
+  "new",
+  "nil",
+  "None",
+  "not",
+  "null",
+  "or",
+  "package",
+  "pass",
+  "private",
+  "protected",
+  "pub",
+  "public",
+  "raise",
+  "readonly",
+  "return",
+  "self",
+  "static",
+  "struct",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "throws",
+  "true",
+  "True",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+]);
+
+function isWordStart(char: string): boolean {
+  return (
+    (char >= "a" && char <= "z") ||
+    (char >= "A" && char <= "Z") ||
+    char === "_" ||
+    char === "$"
+  );
+}
+
+function isWordPart(char: string): boolean {
+  return isWordStart(char) || (char >= "0" && char <= "9");
+}
+
+function isDigit(char: string): boolean {
+  return char >= "0" && char <= "9";
+}
+
+function isHexDigit(char: string): boolean {
+  return (
+    isDigit(char) ||
+    (char >= "a" && char <= "f") ||
+    (char >= "A" && char <= "F")
+  );
+}
+
+/**
+ * Lightweight, lossless single-pass tokenizer for SourceSnippetBlock.
+ * Always concatenates back to the exact input line.
+ */
+const WHITESPACE_CHAR_PATTERN: RegExp = /\s/;
+
+export function tokenizeSourceLine(line: string): Array<SourceCodeToken> {
+  const tokens: Array<SourceCodeToken> = [];
+  const length: number = line.length;
+  let index: number = 0;
+
+  const pushToken: (kind: SourceCodeTokenKind, text: string) => void = (
+    kind: SourceCodeTokenKind,
+    text: string,
+  ): void => {
+    if (!text) {
+      return;
+    }
+    const previous: SourceCodeToken | undefined = tokens[tokens.length - 1];
+    if (previous && previous.kind === kind) {
+      previous.text += text;
+      return;
+    }
+    tokens.push({ kind, text });
+  };
+
+  while (index < length) {
+    const ch: string = line[index]!;
+    const next: string = index + 1 < length ? line[index + 1]! : "";
+
+    // Line comments: "//..." or "#..." (at start or after whitespace)
+    if (
+      (ch === "/" && next === "/") ||
+      (ch === "#" &&
+        (index === 0 || WHITESPACE_CHAR_PATTERN.test(line[index - 1]!)))
+    ) {
+      pushToken("comment", line.slice(index));
+      break;
+    }
+
+    // Inline block comment: "/* ... */" (or unclosed to end of line)
+    if (ch === "/" && next === "*") {
+      const endIndex: number = line.indexOf("*/", index + 2);
+      if (endIndex === -1) {
+        pushToken("comment", line.slice(index));
+        break;
+      }
+      pushToken("comment", line.slice(index, endIndex + 2));
+      index = endIndex + 2;
+      continue;
+    }
+
+    // String literals: '...', "...", `...`
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote: string = ch;
+      let end: number = index + 1;
+      while (end < length) {
+        if (line[end] === "\\" && end + 1 < length) {
+          end += 2;
+          continue;
+        }
+        if (line[end] === quote) {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      pushToken("string", line.slice(index, end));
+      index = end;
+      continue;
+    }
+
+    // Numeric literals (not part of an identifier)
+    if (isDigit(ch) && (index === 0 || !isWordPart(line[index - 1]!))) {
+      let end: number = index + 1;
+      if (ch === "0" && (next === "x" || next === "X")) {
+        end = index + 2;
+        while (end < length && (isHexDigit(line[end]!) || line[end] === "_")) {
+          end += 1;
+        }
+      } else {
+        while (end < length && (isDigit(line[end]!) || line[end] === "_")) {
+          end += 1;
+        }
+        if (
+          end < length &&
+          line[end] === "." &&
+          end + 1 < length &&
+          isDigit(line[end + 1]!)
+        ) {
+          end += 2;
+          while (end < length && (isDigit(line[end]!) || line[end] === "_")) {
+            end += 1;
+          }
+        }
+      }
+      pushToken("number", line.slice(index, end));
+      index = end;
+      continue;
+    }
+
+    // Identifiers and keywords
+    if (isWordStart(ch)) {
+      let end: number = index + 1;
+      while (end < length && isWordPart(line[end]!)) {
+        end += 1;
+      }
+      const word: string = line.slice(index, end);
+      pushToken(SOURCE_KEYWORDS.has(word) ? "keyword" : "plain", word);
+      index = end;
+      continue;
+    }
+
+    pushToken("plain", ch);
+    index += 1;
+  }
+
+  return tokens;
 }

@@ -54,6 +54,32 @@ export const getProjectWithSwitchedColumn: (data: {
 };
 
 /*
+ * Merges a partial saved Project record (for example from Settings > Project
+ * Details, which only submits `{ name }`) into the dashboard's full cached
+ * Project instance so every other column stays intact while the project picker
+ * and header update in place without a full browser reload (#11991).
+ */
+export const mergeSavedProjectDetails: (
+  current: Project | null,
+  saved: Project,
+) => Project = (current: Project | null, saved: Project): Project => {
+  if (!current) {
+    return saved;
+  }
+
+  const copy: Project = BaseModel.fromJSON(
+    BaseModel.toJSON(current, Project),
+    Project,
+  ) as Project;
+
+  if (saved.name !== undefined) {
+    copy.name = saved.name;
+  }
+
+  return copy;
+};
+
+/*
  * Calls onSaved with the column and the value it now stores, whenever a
  * switch saves one of SELECTED_PROJECT_SWITCH_COLUMNS for this project.
  * Returns the unsubscribe.

@@ -1,13 +1,5 @@
 import React, { useCallback, useMemo, useState } from "react";
-import {
-  Alert,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  Text,
-  View,
-  type ViewStyle,
-} from "react-native";
+import { Alert, RefreshControl, ScrollView, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -59,6 +51,7 @@ import MarkdownContent from "../components/MarkdownContent";
 import NotesSection from "../components/NotesSection";
 import QueryErrorNotice from "../components/QueryErrorNotice";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseActions,
   ResponseDetailHeader,
@@ -78,61 +71,6 @@ type Props = NativeStackScreenProps<
   MonitorsStackParamList,
   "ScheduledMaintenanceDetail"
 >;
-
-interface CommanderQuickButtonProps {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  onPress: () => void;
-  disabled?: boolean;
-  testID: string;
-}
-
-function CommanderQuickButton({
-  icon,
-  label,
-  onPress,
-  disabled = false,
-  testID,
-}: CommanderQuickButtonProps): React.JSX.Element {
-  const { theme } = useTheme();
-  return (
-    <Pressable
-      testID={testID}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }: { pressed: boolean }): ViewStyle => {
-        return {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: spacing.xs + 2,
-          minHeight: 44,
-          paddingHorizontal: spacing.md,
-          paddingVertical: spacing.sm,
-          borderRadius: radius.md,
-          borderWidth: 1,
-          borderColor: theme.colors.borderSubtle,
-          backgroundColor: pressed
-            ? theme.colors.backgroundTertiary
-            : theme.colors.backgroundElevated,
-          opacity: disabled ? 0.55 : 1,
-        };
-      }}
-    >
-      <Ionicons name={icon} size={17} color={theme.colors.actionPrimary} />
-      <Text
-        style={{
-          ...typography.subhead,
-          fontWeight: "600",
-          color: theme.colors.textPrimary,
-        }}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
 
 export default function ScheduledMaintenanceDetailScreen({
   route,
@@ -742,50 +680,53 @@ export default function ScheduledMaintenanceDetailScreen({
           ) : null}
         </ResponseGuidance>
 
-        <View
+        <CommanderActionGrid
           testID="maintenance-quick-bar"
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            gap: spacing.sm,
-            marginBottom: spacing.xxl,
-          }}
-        >
-          {pickerStates.length > 0 ? (
-            <CommanderQuickButton
-              testID="maintenance-change-state"
-              icon="swap-horizontal-outline"
-              label="Change State"
-              disabled={changingState}
-              onPress={() => {
+          items={[
+            ...(pickerStates.length > 0
+              ? [
+                  {
+                    testID: "maintenance-change-state",
+                    icon: "swap-horizontal-outline" as const,
+                    iconColor: theme.colors.actionPrimary,
+                    label: "Change State",
+                    accessibilityLabel: "Change State",
+                    disabled: changingState,
+                    onPress: () => {
+                      lightImpact();
+                      setStateSheetVisible(true);
+                    },
+                  },
+                ]
+              : []),
+            {
+              testID: "maintenance-post-update",
+              icon: "megaphone-outline",
+              iconColor: theme.colors.statusSuccess,
+              label: "Status Update",
+              accessibilityLabel: "Status Update",
+              onPress: () => {
                 lightImpact();
-                setStateSheetVisible(true);
-              }}
-            />
-          ) : null}
-          <CommanderQuickButton
-            testID="maintenance-post-update"
-            icon="megaphone-outline"
-            label="Status Update"
-            onPress={() => {
-              lightImpact();
-              setEditingNote(null);
-              setNoteVisibility("public");
-              setNoteModalVisible(true);
-            }}
-          />
-          <CommanderQuickButton
-            testID="maintenance-add-internal-note"
-            icon="chatbubble-outline"
-            label="Internal Note"
-            onPress={() => {
-              lightImpact();
-              setEditingNote(null);
-              setNoteVisibility("internal");
-              setNoteModalVisible(true);
-            }}
-          />
-        </View>
+                setEditingNote(null);
+                setNoteVisibility("public");
+                setNoteModalVisible(true);
+              },
+            },
+            {
+              testID: "maintenance-add-internal-note",
+              icon: "chatbubble-outline",
+              iconColor: theme.colors.accentCyan,
+              label: "Internal Note",
+              accessibilityLabel: "Internal Note",
+              onPress: () => {
+                lightImpact();
+                setEditingNote(null);
+                setNoteVisibility("internal");
+                setNoteModalVisible(true);
+              },
+            },
+          ]}
+        />
 
         {statesError ? (
           <View style={{ marginBottom: spacing.lg }}>

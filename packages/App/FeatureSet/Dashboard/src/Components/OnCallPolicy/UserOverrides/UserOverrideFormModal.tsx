@@ -133,6 +133,11 @@ export interface ComponentProps {
   onCallDutyPolicyId?: ObjectID | undefined;
   // What an Add starts on instead of now: a Get cover link's window.
   initialTimes?: { startsAt: Date; endsAt: Date } | undefined;
+  /*
+   * Who "Who is away?" starts as instead of the person signed in: clicking a
+   * shift on the Schedule Timeline or Final Schedule calendar to override it.
+   */
+  initialAwayUserId?: string | undefined;
   onClose: () => void;
   // Saved: the list reads its overrides again.
   onSaved: () => void;
@@ -268,6 +273,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
 
       return getUserOverrideFormFields<OnCallDutyPolicyUserOverride>({
         currentUserId: currentUserId,
+        awayUserId: props.initialAwayUserId,
         editing: saved ? { saved: saved, now: openedAt } : undefined,
         teamLimit: formTeamLimit,
         isKnownOverlap: (values: unknown): boolean => {
@@ -323,6 +329,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       });
     }, [
       currentUserId,
+      props.initialAwayUserId,
       editTarget?.id,
       props.onCallDutyPolicyId?.toString(),
       teamLimitSignature,
@@ -357,10 +364,17 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       modelType={OnCallDutyPolicyUserOverride}
       modelIdToEdit={editTarget ? new ObjectID(editTarget.id) : undefined}
       initialValues={
-        !editTarget && props.initialTimes
+        !editTarget && (props.initialTimes || props.initialAwayUserId)
           ? ({
-              startsAt: props.initialTimes.startsAt,
-              endsAt: props.initialTimes.endsAt,
+              ...(props.initialAwayUserId
+                ? { overrideUserId: props.initialAwayUserId }
+                : {}),
+              ...(props.initialTimes
+                ? {
+                    startsAt: props.initialTimes.startsAt,
+                    endsAt: props.initialTimes.endsAt,
+                  }
+                : {}),
             } as FormValues<OnCallDutyPolicyUserOverride>)
           : undefined
       }

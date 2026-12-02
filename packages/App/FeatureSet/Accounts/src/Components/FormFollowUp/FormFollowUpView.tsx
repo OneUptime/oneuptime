@@ -8,6 +8,8 @@ import {
   addPersonToFormRequest,
   FormFollowUpTarget,
   FormFollowUpView as FollowUpView,
+  FormRequestConversationEntry,
+  getFormRequestConversation,
   getFormRequestStateName,
   loadFormRequest,
   loadMyFormRequests,
@@ -28,6 +30,7 @@ import {
   PublicFormRequestMessage,
   PublicFormRequestPerson,
   PublicFormRequestState,
+  PublicFormRequestStateChange,
   PublicFormRequestSummary,
 } from "Common/Types/Form/FormFollowUp";
 import { PublicForm, PublicFormField } from "Common/Types/Form/FormPublic";
@@ -61,10 +64,11 @@ import { useTranslation } from "react-i18next";
  *
  * Drawn by Pages/Form inside the form's own card, under its name and logo,
  * in place of the form: one request - its state, its conversation with the
- * team, a box to write to them with files, the people following it and a
- * way to add one, the answers it was sent with, and Stop following - or, on
- * a form that asks its visitors to sign in, My requests. The form's page
- * has already signed the visitor in where the form asks for it.
+ * team, with each move of its record into another state where it happened,
+ * a box to write to them with files, the people following it and a way to
+ * add one, the answers it was sent with, and Stop following - or, on a form
+ * that asks its visitors to sign in, My requests. The form's page has
+ * already signed the visitor in where the form asks for it.
  *
  * Everything the server says is in the request it answers with: a message
  * sent, a person added or a refusal is shown here, next to what the visitor
@@ -250,6 +254,57 @@ const StateBadge: FunctionComponent<StateBadgeProps> = (
       ></span>
       <span className="[overflow-wrap:anywhere]">{name}</span>
     </span>
+  );
+};
+
+interface StateChangeLineProps {
+  change: PublicFormRequestStateChange;
+  formatWhen: (iso: string) => string;
+}
+
+/*
+ * A move of the request's record into another state, in the conversation
+ * where it happened: a quiet line between the messages - a dot of the
+ * state's color, what it moved to, and when.
+ */
+const StateChangeLine: FunctionComponent<StateChangeLineProps> = (
+  props: StateChangeLineProps,
+): ReactElement => {
+  const { t } = useTranslation();
+
+  const translate: (
+    key: string,
+    options: { defaultValue: string },
+  ) => string = (key: string, options: { defaultValue: string }): string => {
+    return t(key, options);
+  };
+
+  // OneUptime's own name for the state in the reader's words, any other as written.
+  const name: string = getFormRequestStateName(
+    translate,
+    props.change.list,
+    props.change.name,
+  );
+
+  return (
+    <li
+      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-4 text-sm text-gray-600"
+      data-testid={`form-request-state-change-${props.change.id}`}
+    >
+      <span
+        aria-hidden="true"
+        className="h-2 w-2 flex-none rounded-full bg-gray-400"
+        style={
+          props.change.color ? { backgroundColor: props.change.color } : {}
+        }
+      ></span>
+      <span className="[overflow-wrap:anywhere]">
+        {t("formFollowUp.stateChanged", { state: name })}
+      </span>
+      <span className="text-xs text-gray-500">
+        {props.formatWhen(props.change.changedAt)}
+      </span>
+    </li>
   );
 };
 
@@ -694,6 +749,10 @@ const RequestView: FunctionComponent<RequestViewProps> = (
     return message.authorName;
   };
 
+  // The messages and the record's moves, each where it happened.
+  const conversation: Array<FormRequestConversationEntry> =
+    getFormRequestConversation(request);
+
   return (
     <div data-testid="form-request">
       <div>{backButton}</div>
@@ -732,7 +791,7 @@ const RequestView: FunctionComponent<RequestViewProps> = (
         >
           {t("formFollowUp.conversation")}
         </h3>
-        {request.messages.length === 0 ? (
+        {conversation.length === 0 ? (
           <p
             className="mt-3 rounded-lg border border-dashed border-gray-300 px-4 py-6 text-center text-sm text-gray-600"
             data-testid="form-request-no-messages"
@@ -741,8 +800,19 @@ const RequestView: FunctionComponent<RequestViewProps> = (
           </p>
         ) : (
           <ol className="mt-3 space-y-3" data-testid="form-request-messages">
-            {request.messages.map(
-              (message: PublicFormRequestMessage): ReactElement => {
+            {conversation.map(
+              (entry: FormRequestConversationEntry): ReactElement => {
+                if (entry.kind === "stateChange") {
+                  return (
+                    <StateChangeLine
+                      key={`state-change-${entry.change.id}`}
+                      change={entry.change}
+                      formatWhen={props.formatWhen}
+                    />
+                  );
+                }
+
+                const message: PublicFormRequestMessage = entry.message;
                 const isTeam: boolean =
                   message.author === FormFollowUpAuthor.Team;
 

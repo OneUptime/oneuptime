@@ -27,20 +27,20 @@
 }`;
 %>
 
-<div class="py-12">
+<div class="py-8">
    <article class="prose">
       <!-- Hero Section -->
-      <div class="mb-10">
-         <div class="mb-4 flex items-center gap-3">
-            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-accent shadow-lg shadow-accent/25">
-               <svg aria-hidden="true" class="h-5 w-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div class="mb-7">
+         <div class="mb-3.5 flex items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"></path>
                </svg>
-            </div>
-            <span class="text-xs font-semibold uppercase tracking-wider text-accent"><%= t('pages.pagination.badge') %></span>
+               <span><%= t('pages.pagination.badge') %></span>
+            </span>
          </div>
-         <h1 class="mb-3 text-3xl font-bold tracking-tight text-ink"><%= t('pages.pagination.title') %></h1>
-         <p class="max-w-2xl text-lg leading-relaxed text-ink-muted"><%= t('pages.pagination.intro') %></p>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.pagination.title') %></h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><%= t('pages.pagination.intro') %></p>
       </div>
 
       <!-- Pagination Quick Reference Strip -->

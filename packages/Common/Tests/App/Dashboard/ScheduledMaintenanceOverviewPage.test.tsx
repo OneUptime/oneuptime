@@ -399,6 +399,10 @@ import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import User from "../../../Models/DatabaseModels/User";
 import Route from "../../../Types/API/Route";
 import OneUptimeDate from "../../../Types/Date";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import Permission from "../../../Types/Permission";
+import API from "../../../UI/Utils/API/API";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import Email from "../../../Types/Email";
 import EventInterval from "../../../Types/Events/EventInterval";
 import Recurring from "../../../Types/Events/Recurring";
@@ -3196,6 +3200,89 @@ describe("Scheduled maintenance overview page", () => {
           },
         ),
       ).toBe(true);
+    });
+  });
+
+  describe("hero Post Update and ongoing progress bar (issue #11994)", () => {
+    test("wires 1-click Post Update into the Maintenance hero secondaryActions and opens the shared composer with Public/Private switcher", async () => {
+      jest
+        .spyOn(PermissionUtil, "getAllPermissions")
+        .mockReturnValue([Permission.ProjectOwner]);
+      jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+        globalPermissions: [Permission.ProjectOwner],
+      } as any);
+      jest
+        .spyOn(API, "post")
+        .mockResolvedValue(new HTTPResponse(200, {}, {}) as any);
+
+      getItemMock.mockResolvedValue(makeEvent() as never);
+
+      await renderPage();
+
+      const lastCall: {
+        secondaryActions?: Array<{
+          id: string;
+          label: string;
+          onClick: () => void;
+        }>;
+      } = changeStateRenderMock.mock.calls[
+        changeStateRenderMock.mock.calls.length - 1
+      ]![0] as {
+        secondaryActions?: Array<{
+          id: string;
+          label: string;
+          onClick: () => void;
+        }>;
+      };
+
+      const postUpdateAction:
+        | { id: string; label: string; onClick: () => void }
+        | undefined = (lastCall.secondaryActions || []).find(
+        (action: { id: string }): boolean => {
+          return action.id === "scheduled-maintenance-post-update-btn";
+        },
+      );
+
+      expect(postUpdateAction).toBeDefined();
+      expect(postUpdateAction?.label).toBe("Post Update");
+
+      await act(async () => {
+        postUpdateAction?.onClick();
+      });
+
+      expect(
+        await screen.findByTestId("hero-post-update-visibility-switcher"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("hero-post-update-public-toggle"),
+      ).toHaveTextContent("Public Status Update");
+      expect(
+        screen.getByTestId("hero-post-update-private-toggle"),
+      ).toHaveTextContent("Private Note");
+    });
+
+    test("renders the live elapsed-vs-planned progress bar while the maintenance event is Ongoing", async () => {
+      const ongoingState: ScheduledMaintenanceState =
+        new ScheduledMaintenanceState();
+      ongoingState._id = "a0000000-0000-4000-8000-000000000022";
+      ongoingState.name = "Ongoing";
+      ongoingState.order = 2;
+      ongoingState.isOngoingState = true;
+
+      const ongoingEvent: ScheduledMaintenance = makeEvent();
+      ongoingEvent.currentScheduledMaintenanceState = ongoingState;
+      ongoingEvent.startsAt = new Date(Date.now() - 30 * 60 * 1000);
+      ongoingEvent.endsAt = new Date(Date.now() + 90 * 60 * 1000);
+      getItemMock.mockResolvedValue(ongoingEvent as never);
+
+      await renderPage();
+
+      const progressBar: HTMLElement = screen.getByTestId(
+        "scheduled-maintenance-window-progress",
+      );
+      expect(progressBar).toBeInTheDocument();
+      expect(progressBar).toHaveAttribute("data-progress-tone", "normal");
+      expect(screen.getByRole("progressbar")).toBeInTheDocument();
     });
   });
 });

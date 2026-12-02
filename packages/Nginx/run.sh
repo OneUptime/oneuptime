@@ -160,6 +160,18 @@ if [ "${NGINX_STATUS_PAGE_PROXY_CACHE:-}" = "true" ]; then
   chown -R nginx:nginx /var/cache/nginx/status-page 2>/dev/null || true
 fi
 
+# Default dedicated ingest upstream to the app backend when not split out
+# (Docker Compose and single-tier Helm leave SERVER_INGEST_HOSTNAME unset).
+if [ -z "${SERVER_INGEST_HOSTNAME:-}" ]; then
+  SERVER_INGEST_HOSTNAME="${SERVER_APP_HOSTNAME:-}"
+fi
+export SERVER_INGEST_HOSTNAME
+
+if [ -z "${INGEST_PORT:-}" ]; then
+  INGEST_PORT="${APP_PORT:-}"
+fi
+export INGEST_PORT
+
 # Run envsubst on template
 /etc/nginx/envsubst-on-templates.sh
 

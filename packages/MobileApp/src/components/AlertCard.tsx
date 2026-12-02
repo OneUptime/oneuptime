@@ -63,6 +63,7 @@ export default function AlertCard({
               disabled: isBusy,
             }}
             disabled={isBusy}
+            hitSlop={6}
             onPress={(event: GestureResponderEvent) => {
               event?.stopPropagation?.();
               onQuickAcknowledge();
@@ -72,13 +73,13 @@ export default function AlertCard({
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: spacing.xs + 2,
-                minHeight: 44,
-                paddingHorizontal: spacing.md + 2,
+                gap: spacing.xs + 1,
+                minHeight: 36,
+                paddingHorizontal: spacing.md,
                 paddingVertical: spacing.xs,
-                borderRadius: radius.md,
+                borderRadius: radius.pill,
                 borderWidth: 1,
-                borderColor: withAlpha(theme.colors.statusWarning, 0.45),
+                borderColor: withAlpha(theme.colors.statusWarning, 0.42),
                 backgroundColor: pressed
                   ? withAlpha(
                       theme.colors.statusWarning,
@@ -100,14 +101,14 @@ export default function AlertCard({
             ) : (
               <Ionicons
                 name="checkmark-circle-outline"
-                size={16}
+                size={15}
                 color={theme.colors.statusWarning}
               />
             )}
             <Text
               style={{
-                ...typography.subhead,
-                fontWeight: "600",
+                ...typography.footnote,
+                fontWeight: "700",
                 color: theme.colors.statusWarning,
               }}
             >
@@ -125,6 +126,7 @@ export default function AlertCard({
               disabled: isBusy,
             }}
             disabled={isBusy}
+            hitSlop={6}
             onPress={(event: GestureResponderEvent) => {
               event?.stopPropagation?.();
               onQuickResolve();
@@ -134,13 +136,13 @@ export default function AlertCard({
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: spacing.xs + 2,
-                minHeight: 44,
-                paddingHorizontal: spacing.md + 2,
+                gap: spacing.xs + 1,
+                minHeight: 36,
+                paddingHorizontal: spacing.md,
                 paddingVertical: spacing.xs,
-                borderRadius: radius.md,
+                borderRadius: radius.pill,
                 borderWidth: 1,
-                borderColor: withAlpha(theme.colors.statusSuccess, 0.45),
+                borderColor: withAlpha(theme.colors.statusSuccess, 0.42),
                 backgroundColor: pressed
                   ? withAlpha(
                       theme.colors.statusSuccess,
@@ -162,14 +164,14 @@ export default function AlertCard({
             ) : (
               <Ionicons
                 name="checkmark-done-outline"
-                size={16}
+                size={15}
                 color={theme.colors.statusSuccess}
               />
             )}
             <Text
               style={{
-                ...typography.subhead,
-                fontWeight: "600",
+                ...typography.footnote,
+                fontWeight: "700",
                 color: theme.colors.statusSuccess,
               }}
             >

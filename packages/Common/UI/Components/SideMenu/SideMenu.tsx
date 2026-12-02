@@ -100,6 +100,12 @@ export interface ComponentProps {
   className?: string;
   header?: ReactElement;
   footer?: ReactElement;
+  /*
+   * When set (in English, looked up once here), shows a compact inline filter
+   * box above the menu entries that live-filters across folded sections,
+   * auto-expanding matching sections and restoring collapsed state on clear.
+   */
+  filterPlaceholder?: string | undefined;
   // Keep children support for backward compatibility
   children?: ReactElement | Array<ReactElement>;
 }
@@ -224,6 +230,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const [isMobile, setIsMobile] = useState<boolean>(false);
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
+  const [filterQuery, setFilterQuery] = useState<string>("");
   // The lists that scroll: the desktop menu's, and the phone menu's when open.
   const desktopListRef: RefObject<HTMLElement> = useRef<HTMLElement>(null);
   // The desktop menu's card, fitted to end above the window's bottom edge.
@@ -660,6 +667,90 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     };
   }, [isMobile, isMobileMenuVisible, measureMobileEdges]);
 
+  const normalizedFilterQuery: string = filterQuery.trim().toLowerCase();
+  const isFiltering: boolean =
+    Boolean(props.filterPlaceholder) && normalizedFilterQuery.length > 0;
+  const translatedFilterPlaceholder: string = props.filterPlaceholder
+    ? translateString(props.filterPlaceholder) || props.filterPlaceholder
+    : "";
+  const filterAriaLabel: string = translatedFilterPlaceholder
+    .replace(/[…]+$|\.{3}$/, "")
+    .trim();
+
+  const matchesFilterItem: (item: SideMenuItemProps) => boolean = (
+    item: SideMenuItemProps,
+  ): boolean => {
+    const candidates: Array<string | undefined> = [
+      item.link.title,
+      item.link.isTitleTranslated
+        ? undefined
+        : translateString(item.link.title),
+      item.subtitle,
+      item.subtitle ? translateString(item.subtitle) : undefined,
+      item.groupLabel,
+      item.groupLabel ? translateString(item.groupLabel) : undefined,
+      item.subItemLink?.title,
+    ];
+
+    return candidates.some((candidate: string | undefined): boolean => {
+      return Boolean(
+        candidate && candidate.toLowerCase().includes(normalizedFilterQuery),
+      );
+    });
+  };
+
+  const renderFilterInput: () => ReactElement | null =
+    (): ReactElement | null => {
+      if (!props.filterPlaceholder) {
+        return null;
+      }
+
+      return (
+        <div className="flex-shrink-0 border-b border-gray-100 px-2.5 py-2">
+          <div className="relative flex items-center">
+            <Icon
+              icon={IconProp.Search}
+              className="pointer-events-none absolute start-2.5 h-3.5 w-3.5 text-gray-400"
+            />
+            <input
+              data-unsaved-changes-ignore
+              data-testid="side-menu-filter"
+              type="text"
+              value={filterQuery}
+              onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                setFilterQuery(event.target.value);
+              }}
+              onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                if (event.key === "Escape" && filterQuery) {
+                  event.preventDefault();
+                  setFilterQuery("");
+                }
+              }}
+              placeholder={translatedFilterPlaceholder}
+              aria-label={filterAriaLabel || translatedFilterPlaceholder}
+              autoComplete="off"
+              className="w-full rounded-lg border border-gray-200 bg-gray-50/70 py-1.5 pe-7 ps-8 text-xs text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            {filterQuery ? (
+              <button
+                type="button"
+                data-testid="side-menu-filter-clear"
+                aria-label={translateString("Clear filter") || "Clear filter"}
+                onClick={() => {
+                  setFilterQuery("");
+                }}
+                className="absolute end-1.5 flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <></>
+            )}
+          </div>
+        </div>
+      );
+    };
+
   // Render function for the menu content
   const renderMenuContent: () => ReactElement[] = (): ReactElement[] => {
     const content: ReactElement[] = [];
@@ -682,6 +773,24 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
       props.sections.forEach(
         (section: SideMenuSectionProps, sectionIndex: number) => {
+          const translatedSectionTitle: string = section.isTitleTranslated
+            ? section.title
+            : translateString(section.title) || section.title;
+          const sectionTitleMatches: boolean =
+            isFiltering &&
+            (section.title.toLowerCase().includes(normalizedFilterQuery) ||
+              translatedSectionTitle
+                .toLowerCase()
+                .includes(normalizedFilterQuery));
+          const visibleItems: Array<SideMenuItemProps> =
+            !isFiltering || sectionTitleMatches
+              ? section.items
+              : section.items.filter(matchesFilterItem);
+
+          if (isFiltering && visibleItems.length === 0) {
+            return;
+          }
+
           // Build section props conditionally to avoid undefined values
           const sectionProps: {
             key: string;
@@ -692,6 +801,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             collapsible?: boolean;
             isActive: boolean;
             foldMemoryKey: string;
+            forceExpanded?: boolean;
           } = {
             key: `section-${sectionIndex}`,
             title: section.title,
@@ -711,10 +821,13 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           if (section.collapsible !== undefined) {
             sectionProps.collapsible = section.collapsible;
           }
+          if (isFiltering) {
+            sectionProps.forceExpanded = true;
+          }
 
           content.push(
             <SideMenuSection {...sectionProps}>
-              {section.items.map(
+              {visibleItems.map(
                 (item: SideMenuItemProps, itemIndex: number) => {
                   // If item has modelType, render CountModelSideMenuItem
                   if (item.modelType && item.countQuery) {
@@ -764,46 +877,52 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
     // Render direct items
     if (props.items) {
-      props.items.forEach((item: SideMenuItemProps, itemIndex: number) => {
-        // If item has modelType, render CountModelSideMenuItem
-        if (item.modelType && item.countQuery) {
-          content.push(
-            <CountModelSideMenuItem
-              key={`count-item-${itemIndex}`}
-              link={item.link}
-              activeRoute={item.activeRoute}
-              badgeType={item.badgeType}
-              modelType={item.modelType as any}
-              countQuery={item.countQuery as any}
-              requestOptions={item.requestOptions}
-              icon={item.icon}
-              className={item.className}
-              onCountFetchInit={item.onCountFetchInit}
-            />,
-          );
-        } else {
-          // Otherwise render regular SideMenuItem
-          content.push(
-            <SideMenuItem
-              key={`item-${itemIndex}`}
-              link={item.link}
-              activeRoute={item.activeRoute}
-              activeRoutes={item.activeRoutes}
-              showAlert={item.showAlert}
-              showWarning={item.showWarning}
-              badge={item.badge}
-              badgeType={item.badgeType}
-              badgeLabel={item.badgeLabel}
-              icon={item.icon}
-              className={item.className}
-              groupLabel={item.groupLabel}
-              subtitle={item.subtitle}
-              subItemLink={item.subItemLink}
-              subItemIcon={item.subItemIcon}
-            />,
-          );
-        }
-      });
+      const visibleDirectItems: Array<SideMenuItemProps> = isFiltering
+        ? props.items.filter(matchesFilterItem)
+        : props.items;
+
+      visibleDirectItems.forEach(
+        (item: SideMenuItemProps, itemIndex: number) => {
+          // If item has modelType, render CountModelSideMenuItem
+          if (item.modelType && item.countQuery) {
+            content.push(
+              <CountModelSideMenuItem
+                key={`count-item-${itemIndex}`}
+                link={item.link}
+                activeRoute={item.activeRoute}
+                badgeType={item.badgeType}
+                modelType={item.modelType as any}
+                countQuery={item.countQuery as any}
+                requestOptions={item.requestOptions}
+                icon={item.icon}
+                className={item.className}
+                onCountFetchInit={item.onCountFetchInit}
+              />,
+            );
+          } else {
+            // Otherwise render regular SideMenuItem
+            content.push(
+              <SideMenuItem
+                key={`item-${itemIndex}`}
+                link={item.link}
+                activeRoute={item.activeRoute}
+                activeRoutes={item.activeRoutes}
+                showAlert={item.showAlert}
+                showWarning={item.showWarning}
+                badge={item.badge}
+                badgeType={item.badgeType}
+                badgeLabel={item.badgeLabel}
+                icon={item.icon}
+                className={item.className}
+                groupLabel={item.groupLabel}
+                subtitle={item.subtitle}
+                subItemLink={item.subItemLink}
+                subItemIcon={item.subItemIcon}
+              />,
+            );
+          }
+        },
+      );
     }
 
     // Support legacy children prop for backward compatibility
@@ -814,6 +933,29 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             content.push(React.cloneElement(child, { key: `child-${index}` }));
           }
         },
+      );
+    }
+
+    if (isFiltering && content.length === 0) {
+      content.push(
+        <div
+          key="side-menu-filter-empty"
+          data-testid="side-menu-filter-empty"
+          className="px-3 py-6 text-center"
+        >
+          <p className="text-xs font-medium text-gray-600">
+            {translateString("No matching items") || "No matching items"}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterQuery("");
+            }}
+            className="mt-2 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            {translateString("Clear filter") || "Clear filter"}
+          </button>
+        </div>,
       );
     }
 
@@ -978,6 +1120,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                 </div>
               )}
 
+              {/* Optional inline filter */}
+              {renderFilterInput()}
+
               {/*
                * Menu Items. An edge with entries behind it fades out, and
                * the lit entry is brought into sight with the next one
@@ -1082,6 +1227,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               {props.header}
             </div>
           )}
+
+          {/* Optional inline filter */}
+          {renderFilterInput()}
 
           {/*
            * Menu Content. Scrolled, or with entries below its fold, the list

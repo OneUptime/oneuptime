@@ -1,7 +1,9 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "Common/Utils/Milliseconds";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -27,6 +29,7 @@ import {
   VirtualWindow,
   WATERFALL_ROW_HEIGHT_PX,
   WaterfallRow,
+  WaterfallSpan,
   computeTimelineTicks,
   computeVirtualWindow,
   getBarGeometry,
@@ -42,6 +45,76 @@ const DEFAULT_NAME_COLUMN_PERCENT: number = 40;
 const MIN_NAME_COLUMN_PERCENT: number = 18;
 const MAX_NAME_COLUMN_PERCENT: number = 65;
 const ERROR_BAR_COLOR: string = "#ef4444";
+const GUIDE_RAIL_BASE_OFFSET_PX: number = 18;
+const WIDE_BAR_SHARE_THRESHOLD_PERCENT: number = 18;
+
+function formatTraceSharePercent(
+  spanDurationUnixNano: number,
+  traceDurationUnixNano: number,
+  language: string,
+): string | null {
+  if (!(traceDurationUnixNano > 0) || !(spanDurationUnixNano > 0)) {
+    return null;
+  }
+  const share: number = Math.min(
+    100,
+    (spanDurationUnixNano / traceDurationUnixNano) * 100,
+  );
+  if (share < 0.1) {
+    return `<${formatReaderFigure(0.1, {
+      decimals: 1,
+      isPercent: true,
+      language,
+    })}`;
+  }
+  return formatReaderFigure(share, {
+    decimals: share < 10 ? 1 : 0,
+    dropTrailingZeros: true,
+    isPercent: true,
+    language,
+  });
+}
+
+function getExceptionMarkerPercents(data: {
+  span: WaterfallSpan;
+  geometry: BarGeometry;
+  traceStartUnixNano: number;
+  traceDurationUnixNano: number;
+  viewport: TimeViewport;
+}): Array<number> {
+  if (data.geometry.isOutside) {
+    return [];
+  }
+  const eventTimes: Array<number> | undefined =
+    data.span.exceptionEventTimesUnixNano;
+  if (eventTimes && eventTimes.length > 0 && data.traceDurationUnixNano > 0) {
+    const windowStart: number =
+      data.traceDurationUnixNano * data.viewport.start;
+    const windowSize: number =
+      data.traceDurationUnixNano * (data.viewport.end - data.viewport.start);
+    if (windowSize > 0) {
+      return eventTimes
+        .map((eventTime: number): number => {
+          return (
+            ((eventTime - data.traceStartUnixNano - windowStart) / windowSize) *
+            100
+          );
+        })
+        .filter((percent: number): boolean => {
+          return percent >= 0 && percent <= 100;
+        });
+    }
+  }
+  if (data.span.hasException) {
+    return [
+      Math.min(
+        100,
+        Math.max(0, data.geometry.leftPercent + data.geometry.widthPercent / 2),
+      ),
+    ];
+  }
+  return [];
+}
 
 export interface ComponentProps {
   tree: SpanTree;
@@ -142,6 +215,10 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
   const [namePercent, setNamePercent] = useState<number>(
     DEFAULT_NAME_COLUMN_PERCENT,
   );
+  const [hoveredTimelinePercent, setHoveredTimelinePercent] = useState<
+    number | null
+  >(null);
+  const [hoveredSpanId, setHoveredSpanId] = useState<string | null>(null);
 
   const [windowHeight, setWindowHeight] = useState<number>(
     typeof window !== "undefined" ? window.innerHeight : 0,
@@ -254,6 +331,52 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
     window.addEventListener("pointerup", onUp);
   };
 
+  const handleWaterfallMouseMove: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
+    const rect: DOMRect | undefined =
+      containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) {
+      return;
+    }
+    const timelineLeft: number = rect.left + (rect.width * namePercent) / 100;
+    const timelineWidth: number = rect.width * (1 - namePercent / 100);
+    if (
+      timelineWidth <= 0 ||
+      event.clientX < timelineLeft ||
+      event.clientX > rect.right
+    ) {
+      setHoveredTimelinePercent(null);
+      return;
+    }
+    const percent: number = Math.min(
+      100,
+      Math.max(0, ((event.clientX - timelineLeft) / timelineWidth) * 100),
+    );
+    setHoveredTimelinePercent(percent);
+  };
+
+  const handleWaterfallMouseLeave: () => void = (): void => {
+    setHoveredTimelinePercent(null);
+    setHoveredSpanId(null);
+  };
+
+  const hoverOffsetLabel: string | null = useMemo(() => {
+    if (hoveredTimelinePercent === null || !(tree.durationUnixNano > 0)) {
+      return null;
+    }
+    const windowStartNano: number = tree.durationUnixNano * viewport.start;
+    const windowSizeNano: number =
+      tree.durationUnixNano * (viewport.end - viewport.start);
+    const offsetMs: number =
+      (windowStartNano + (hoveredTimelinePercent / 100) * windowSizeNano) /
+      1_000_000;
+    return formatMilliseconds(translator, offsetMs, {
+      showsSign: true,
+      maximumFractionDigits: offsetMs < 10 ? 2 : 1,
+    });
+  }, [hoveredTimelinePercent, tree.durationUnixNano, viewport, translator]);
+
   const timelineStyle: React.CSSProperties = {
     left: `${namePercent}%`,
     right: 0,
@@ -281,7 +404,12 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
         onViewportChange={props.onViewportChange}
       />
       <div className="overflow-x-auto">
-        <div ref={containerRef} className="relative min-w-[720px]">
+        <div
+          ref={containerRef}
+          className="relative min-w-[720px]"
+          onMouseMove={handleWaterfallMouseMove}
+          onMouseLeave={handleWaterfallMouseLeave}
+        >
           {/* Header: column title, tree controls and the time axis. */}
           <div className="relative flex h-9 items-stretch border-b border-gray-200 bg-gray-50 text-xs text-gray-500">
             <div
@@ -354,6 +482,19 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                   </span>
                 );
               })}
+              {hoverOffsetLabel !== null && hoveredTimelinePercent !== null && (
+                <span
+                  data-testid="trace-waterfall-crosshair-label"
+                  className={`pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-medium tabular-nums text-white shadow-sm ${
+                    hoveredTimelinePercent > 82
+                      ? "-translate-x-full -ml-1"
+                      : "ml-1"
+                  }`}
+                  style={{ left: `${hoveredTimelinePercent}%` }}
+                >
+                  {hoverOffsetLabel}
+                </span>
+              )}
             </div>
           </div>
 
@@ -389,6 +530,14 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                     />
                   );
                 })}
+                {hoveredTimelinePercent !== null &&
+                  tree.durationUnixNano > 0 && (
+                    <div
+                      data-testid="trace-waterfall-crosshair"
+                      className="pointer-events-none absolute inset-y-0 z-10 w-px bg-indigo-500/70"
+                      style={{ left: `${hoveredTimelinePercent}%` }}
+                    />
+                  )}
               </div>
 
               {rows.length === 0 && (
@@ -436,8 +585,26 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                   const durationLabel: string = formatDurationNano(
                     span.durationUnixNano,
                   );
-                  const indentPx: number =
-                    row.depth * (row.depth > 12 ? 8 : 14);
+                  const indentStepPx: number = row.depth > 12 ? 8 : 14;
+                  const indentPx: number = row.depth * indentStepPx;
+                  const isHovered: boolean = hoveredSpanId === span.spanId;
+                  const traceShareLabel: string | null =
+                    isHovered ||
+                    geometry.widthPercent >= WIDE_BAR_SHARE_THRESHOLD_PERCENT
+                      ? formatTraceSharePercent(
+                          span.durationUnixNano,
+                          tree.durationUnixNano,
+                          translator.language,
+                        )
+                      : null;
+                  const exceptionMarkerPercents: Array<number> =
+                    getExceptionMarkerPercents({
+                      span,
+                      geometry,
+                      traceStartUnixNano: tree.startTimeUnixNano,
+                      traceDurationUnixNano: tree.durationUnixNano,
+                      viewport,
+                    });
 
                   return (
                     <div
@@ -468,6 +635,14 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                         bodyRef.current?.focus({ preventScroll: true });
                         props.onSelectSpan(isSelected ? null : span.spanId);
                       }}
+                      onMouseEnter={() => {
+                        setHoveredSpanId(span.spanId);
+                      }}
+                      onMouseLeave={() => {
+                        setHoveredSpanId((current: string | null) => {
+                          return current === span.spanId ? null : current;
+                        });
+                      }}
                     >
                       {(isSelected || isLinked) && (
                         <span
@@ -476,12 +651,29 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                         />
                       )}
                       <div
-                        className={`flex min-w-0 items-center gap-1.5 pr-2 ${row.isContext || isOffCriticalPath ? "opacity-50" : ""}`}
+                        className={`relative flex min-w-0 items-center gap-1.5 overflow-hidden pr-2 ${row.isContext || isOffCriticalPath ? "opacity-50" : ""}`}
                         style={{
                           width: `${namePercent}%`,
                           paddingLeft: `${8 + indentPx}px`,
                         }}
                       >
+                        {row.depth > 0 &&
+                          Array.from(
+                            { length: row.depth },
+                            (_item: unknown, level: number): ReactElement => {
+                              return (
+                                <span
+                                  key={level}
+                                  data-testid="trace-tree-guide-rail"
+                                  className="pointer-events-none absolute inset-y-0 border-s border-gray-200"
+                                  style={{
+                                    left: `${GUIDE_RAIL_BASE_OFFSET_PX + level * indentStepPx}px`,
+                                  }}
+                                  aria-hidden="true"
+                                />
+                              );
+                            },
+                          )}
                         {row.hasChildren ? (
                           <button
                             type="button"
@@ -634,6 +826,24 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                               data-error={span.isError ? "true" : undefined}
                               data-testid="trace-waterfall-bar"
                             />
+                            {exceptionMarkerPercents.map(
+                              (
+                                markerPercent: number,
+                                markerIndex: number,
+                              ): ReactElement => {
+                                return (
+                                  <span
+                                    key={markerIndex}
+                                    data-testid="trace-waterfall-exception-marker"
+                                    title={translator.translateText(
+                                      "Exception event recorded on this span",
+                                    )}
+                                    className="absolute top-1/2 z-10 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-red-600 ring-1 ring-white"
+                                    style={{ left: `${markerPercent}%` }}
+                                  />
+                                );
+                              },
+                            )}
                             <span
                               className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap text-xs tabular-nums ${
                                 geometry.labelPlacement === "inside"
@@ -654,7 +864,19 @@ const TraceWaterfall: FunctionComponent<ComponentProps> = (
                                       }
                               }
                             >
-                              {durationLabel}
+                              <span>{durationLabel}</span>
+                              {traceShareLabel && (
+                                <span
+                                  data-testid="trace-waterfall-bar-percent"
+                                  className={
+                                    geometry.labelPlacement === "inside"
+                                      ? "ml-1 opacity-90"
+                                      : "ml-1 text-gray-500"
+                                  }
+                                >
+                                  ({traceShareLabel})
+                                </span>
+                              )}
                             </span>
                           </>
                         )}

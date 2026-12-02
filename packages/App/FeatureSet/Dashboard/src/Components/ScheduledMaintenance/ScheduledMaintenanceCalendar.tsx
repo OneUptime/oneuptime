@@ -22,18 +22,26 @@ import {
   writeHiddenCalendarIds,
 } from "./MaintenanceCalendarOverlays";
 import ExternalCalendarToggles from "./ExternalCalendarToggles";
+import AppLink from "../AppLink/AppLink";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceExternalCalendar from "Common/Models/DatabaseModels/ScheduledMaintenanceExternalCalendar";
 import ScheduledMaintenanceExternalCalendarEvent from "Common/Models/DatabaseModels/ScheduledMaintenanceExternalCalendarEvent";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
+import ScheduledMaintenanceStateTimeline from "Common/Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import Route from "Common/Types/API/Route";
 import Query from "Common/Types/BaseDatabase/Query";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import CalendarEvent from "Common/Types/Calendar/CalendarEvent";
+import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
+import ObjectID from "Common/Types/ObjectID";
+import ScheduledMaintenancePublication, {
+  ScheduledMaintenancePublicationState,
+} from "Common/Types/ScheduledMaintenance/ScheduledMaintenancePublication";
+import PublicNoteSubscriberNotificationDefault from "Common/Types/StatusPage/PublicNoteSubscriberNotificationDefault";
 import StartAndEndTime from "Common/Types/Time/StartAndEndTime";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
@@ -46,18 +54,28 @@ import Calendar, {
 import { CalendarEventAppearance } from "Common/UI/Components/Calendar/CalendarEventTone";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import {
   getPillColors,
   getPillDotStyle,
 } from "Common/UI/Components/Pill/PillColors";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
+import Toast from "Common/UI/Utils/Toast";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import {
+  isRecordNameAsWritten,
+  translateRecordName,
+} from "Common/Utils/DefaultRecordNames";
+import ScheduledMaintenanceStartUtil, {
+  ScheduledMaintenancePhaseOfState,
+} from "Common/Utils/ScheduledMaintenanceStart";
 import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
@@ -68,7 +86,6 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
 
 /*
  * Scheduled Maintenance > Calendar > Maintenance Calendar: the events as a
@@ -153,6 +170,21 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
   const [reloadCount, setReloadCount] = useState<number>(0);
+  const [selectedEvent, setSelectedEvent] = useState<{
+    event: MaintenanceCalendarEvent;
+    anchor: HTMLElement;
+  } | null>(null);
+  const [transitioningStateId, setTransitioningStateId] = useState<
+    string | null
+  >(null);
+  const [transitionError, setTransitionError] = useState<string>("");
+
+  const calendarContainerRef: React.RefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const lastClickedElementRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  const selectedEventAnchorRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
 
   // The newest request; an answer to any other is dropped.
   const requestNumber: React.MutableRefObject<number> = useRef<number>(0);
@@ -167,6 +199,13 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
     return PermissionGate.check(
       new ScheduledMaintenanceExternalCalendar(),
       ModelAction.Read,
+    ).isAllowed;
+  }, []);
+
+  const canChangeState: boolean = useMemo(() => {
+    return PermissionGate.check(
+      new ScheduledMaintenanceStateTimeline(),
+      ModelAction.Create,
     ).isAllowed;
   }, []);
 
@@ -215,10 +254,23 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
         title: true,
         startsAt: true,
         endsAt: true,
+        isVisibleOnStatusPage: true,
+        publishOnStatusPageAt: true,
+        shouldStatusPageSubscribersBeNotifiedOnEventCreated: true,
+        shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing: true,
+        shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: true,
         currentScheduledMaintenanceState: {
           _id: true,
           name: true,
           color: true,
+        },
+        statusPages: {
+          _id: true,
+          name: true,
+        },
+        monitors: {
+          _id: true,
+          name: true,
         },
       },
       sort: {
@@ -419,6 +471,34 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
 
   const getEventRoute: (maintenanceId: string) => Route = props.getEventRoute;
 
+  useEffect(() => {
+    setSelectedEvent(null);
+    setTransitionError("");
+  }, [rangeKey]);
+
+  const openEventPopover: (
+    maintenanceEvent: MaintenanceCalendarEvent,
+    anchor: HTMLElement | null,
+  ) => void = useCallback(
+    (
+      maintenanceEvent: MaintenanceCalendarEvent,
+      anchor: HTMLElement | null,
+    ): void => {
+      if (!anchor) {
+        Navigation.navigate(getEventRoute(maintenanceEvent.maintenanceId));
+        return;
+      }
+
+      setTransitionError("");
+      selectedEventAnchorRef.current = anchor;
+      setSelectedEvent({
+        event: maintenanceEvent,
+        anchor: anchor,
+      });
+    },
+    [getEventRoute],
+  );
+
   const renderEventContent: (event: CalendarEvent) => ReactElement =
     useCallback(
       (event: CalendarEvent): ReactElement => {
@@ -441,32 +521,37 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
 
         const maintenanceEvent: MaintenanceCalendarEvent =
           event as MaintenanceCalendarEvent;
+        const isSelected: boolean =
+          selectedEvent?.event.maintenanceId === maintenanceEvent.maintenanceId;
 
         /*
-         * The block's own link: a keyboard reaches it, and a click on it
-         * is the link's alone - the block's click (onEventClick) would open
-         * the same page a second time.
+         * Clicking the block opens a compact summary popover with Status Page
+         * reach, affected monitors, and quick Open / Mark as Ongoing / Ended
+         * actions instead of immediately navigating away from the calendar.
          */
         return (
-          <Link
-            to={getEventRoute(maintenanceEvent.maintenanceId).toString()}
-            className="oneuptime-calendar-event-link block truncate"
+          <button
+            type="button"
+            className="oneuptime-calendar-event-link block w-full truncate text-left"
             data-testid="scheduled-maintenance-calendar-event"
             data-maintenance-id={maintenanceEvent.maintenanceId}
+            aria-haspopup="dialog"
+            aria-expanded={isSelected}
             aria-label={
               maintenanceEvent.stateName
                 ? `${maintenanceEvent.title}, ${maintenanceEvent.stateName}`
                 : maintenanceEvent.title
             }
-            onClick={(clickEvent: React.MouseEvent<HTMLAnchorElement>) => {
+            onClick={(clickEvent: React.MouseEvent<HTMLButtonElement>) => {
               clickEvent.stopPropagation();
+              openEventPopover(maintenanceEvent, clickEvent.currentTarget);
             }}
           >
             {maintenanceEvent.title}
-          </Link>
+          </button>
         );
       },
-      [getEventRoute],
+      [selectedEvent, openEventPopover],
     );
 
   const onEventClick: (event: CalendarEvent) => void = useCallback(
@@ -476,12 +561,353 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
         return;
       }
 
-      Navigation.navigate(
-        getEventRoute((event as MaintenanceCalendarEvent).maintenanceId),
-      );
+      const maintenanceEvent: MaintenanceCalendarEvent =
+        event as MaintenanceCalendarEvent;
+      const clickedBlock: HTMLElement | null =
+        (lastClickedElementRef.current?.closest(
+          ".rbc-event",
+        ) as HTMLElement | null) ||
+        (calendarContainerRef.current?.querySelector(
+          `[data-maintenance-id="${maintenanceEvent.maintenanceId}"]`,
+        ) as HTMLElement | null);
+
+      openEventPopover(maintenanceEvent, clickedBlock);
     },
-    [getEventRoute],
+    [openEventPopover],
   );
+
+  const handleQuickStateChange: (
+    maintenanceEvent: MaintenanceCalendarEvent,
+    targetState: ScheduledMaintenanceState,
+  ) => Promise<void> = useCallback(
+    async (
+      maintenanceEvent: MaintenanceCalendarEvent,
+      targetState: ScheduledMaintenanceState,
+    ): Promise<void> => {
+      const targetStateId: string | undefined = targetState.id?.toString();
+      if (!targetStateId || !projectId) {
+        return;
+      }
+
+      setTransitioningStateId(targetStateId);
+      setTransitionError("");
+
+      try {
+        const timeline: ScheduledMaintenanceStateTimeline =
+          new ScheduledMaintenanceStateTimeline();
+        timeline.projectId = new ObjectID(projectId);
+        timeline.scheduledMaintenanceId = new ObjectID(
+          maintenanceEvent.maintenanceId,
+        );
+        timeline.scheduledMaintenanceStateId = new ObjectID(targetStateId);
+        timeline.shouldStatusPageSubscribersBeNotified =
+          PublicNoteSubscriberNotificationDefault.shouldNotifyForScheduledMaintenanceStateChange(
+            maintenanceEvent,
+            targetState,
+          );
+
+        await ModelAPI.create<ScheduledMaintenanceStateTimeline>({
+          model: timeline,
+          modelType: ScheduledMaintenanceStateTimeline,
+        });
+
+        const translatedStateName: string = translateRecordName(
+          translator,
+          StateListType.ScheduledMaintenanceState,
+          targetState.name,
+        );
+        Toast.success(
+          translator.translateTemplate("Marked as {{state}}.", {
+            state: translatedStateName,
+          }),
+        );
+        setSelectedEvent(null);
+        setReloadCount((count: number): number => {
+          return count + 1;
+        });
+      } catch (err: unknown) {
+        setTransitionError(API.getFriendlyMessage(err));
+      } finally {
+        setTransitioningStateId(null);
+      }
+    },
+    [projectId, translator],
+  );
+
+  const renderEventPopover: () => ReactElement = (): ReactElement => {
+    const activeEvent: MaintenanceCalendarEvent | undefined =
+      selectedEvent?.event;
+    const nowForReach: Date = props.now || OneUptimeDate.getCurrentDate();
+
+    const publicationState: ScheduledMaintenancePublicationState = activeEvent
+      ? ScheduledMaintenancePublication.getState(activeEvent, nowForReach)
+      : ScheduledMaintenancePublicationState.Hidden;
+
+    const hasStatusPages: boolean = Boolean(
+      activeEvent && activeEvent.statusPageNames.length > 0,
+    );
+
+    const reachPill: {
+      text: string;
+      tone: PillTone;
+      icon: IconProp;
+    } =
+      !hasStatusPages ||
+      publicationState === ScheduledMaintenancePublicationState.Hidden
+        ? {
+            text:
+              translator.translateText("Not on a status page") ||
+              "Not on a status page",
+            tone: PillTone.Neutral,
+            icon: IconProp.EyeSlash,
+          }
+        : publicationState === ScheduledMaintenancePublicationState.Scheduled
+          ? {
+              text: activeEvent?.publishOnStatusPageAt
+                ? translator.translateTemplate(
+                    "Scheduled to publish {{date}}",
+                    {
+                      date: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                        activeEvent.publishOnStatusPageAt,
+                      ),
+                    },
+                  )
+                : translator.translateText("Scheduled to publish") ||
+                  "Scheduled to publish",
+              tone: PillTone.Warning,
+              icon: IconProp.Clock,
+            }
+          : {
+              text: translator.translatePlural(
+                {
+                  one: "Visible on {{count}} status page",
+                  other: "Visible on {{count}} status pages",
+                },
+                activeEvent?.statusPageNames.length || 0,
+              ),
+              tone: PillTone.Info,
+              icon: IconProp.Globe,
+            };
+
+    const currentPhase: ScheduledMaintenancePhaseOfState | null =
+      activeEvent && activeEvent.stateId
+        ? ScheduledMaintenanceStartUtil.getPhase({
+            states: props.states,
+            state: { _id: activeEvent.stateId },
+          })
+        : null;
+
+    const ongoingState: ScheduledMaintenanceState | null =
+      ScheduledMaintenanceStartUtil.getOngoingState({ states: props.states });
+    const endedState: ScheduledMaintenanceState | null =
+      ScheduledMaintenanceStartUtil.getEndedState({ states: props.states });
+
+    const showMarkOngoing: boolean = Boolean(
+      canChangeState &&
+        projectId &&
+        activeEvent &&
+        ongoingState?.id &&
+        currentPhase === ScheduledMaintenancePhaseOfState.NotStarted,
+    );
+
+    const showMarkEnded: boolean = Boolean(
+      canChangeState &&
+        projectId &&
+        activeEvent &&
+        endedState?.id &&
+        (currentPhase === ScheduledMaintenancePhaseOfState.NotStarted ||
+          currentPhase === ScheduledMaintenancePhaseOfState.InProgress),
+    );
+
+    const monitorsSummary: string = activeEvent
+      ? activeEvent.monitorNames.length <= 2
+        ? activeEvent.monitorNames.join(", ")
+        : translator.translateTemplate("{{names}} +{{count}} more", {
+            names: activeEvent.monitorNames.slice(0, 2).join(", "),
+            count: translator.formatNumber(activeEvent.monitorNames.length - 2),
+          })
+      : "";
+
+    if (!selectedEvent || !activeEvent) {
+      return <></>;
+    }
+
+    return (
+      <LayeredPopover
+        key={activeEvent.maintenanceId}
+        anchorRef={selectedEventAnchorRef}
+        onClose={() => {
+          setSelectedEvent(null);
+          setTransitionError("");
+        }}
+        dataTestId="scheduled-maintenance-calendar-popover"
+      >
+        <div
+          role="dialog"
+          aria-label={
+            activeEvent.title ||
+            translator.translateText("Maintenance event details") ||
+            "Maintenance event details"
+          }
+          className="w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200 bg-white p-4 shadow-lg"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <AppLink
+              to={getEventRoute(activeEvent.maintenanceId)}
+              dataTestId="maintenance-calendar-popover-title-link"
+              onNavigateComplete={() => {
+                setSelectedEvent(null);
+              }}
+              className="min-w-0 text-sm font-semibold text-gray-900 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              {activeEvent.title}
+            </AppLink>
+            <button
+              type="button"
+              aria-label={translator.translateText("Close") || "Close"}
+              onClick={() => {
+                setSelectedEvent(null);
+                setTransitionError("");
+              }}
+              className="flex-shrink-0 rounded p-0.5 text-gray-500 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Icon icon={IconProp.Close} className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {activeEvent.stateName && (
+              <Pill
+                color={new Color(activeEvent.stateColor)}
+                text={activeEvent.stateName}
+                isUserContent={isRecordNameAsWritten(
+                  StateListType.ScheduledMaintenanceState,
+                  activeEvent.stateName,
+                )}
+                size={PillSize.Small}
+                dataTestId="maintenance-calendar-popover-state-pill"
+              />
+            )}
+            <Pill
+              text={reachPill.text}
+              isUserContent={true}
+              tone={reachPill.tone}
+              icon={reachPill.icon}
+              size={PillSize.Small}
+              dataTestId="maintenance-calendar-popover-reach-pill"
+            />
+          </div>
+
+          <div
+            className="mt-3 flex items-start gap-2 text-xs text-gray-600"
+            data-testid="maintenance-calendar-popover-window"
+          >
+            <Icon
+              icon={IconProp.Clock}
+              className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-gray-500"
+            />
+            <span>
+              {describeWindow(activeEvent.startsAt, activeEvent.endsAt)}
+            </span>
+          </div>
+
+          {activeEvent.monitorNames.length > 0 && (
+            <div
+              className="mt-2 flex items-start gap-2 text-xs text-gray-600"
+              data-testid="maintenance-calendar-popover-monitors"
+            >
+              <Icon
+                icon={IconProp.AltGlobe}
+                className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-gray-500"
+              />
+              <div className="min-w-0">
+                <div className="font-medium text-gray-700">
+                  {translator.translatePlural(
+                    {
+                      one: "{{count}} monitor affected",
+                      other: "{{count}} monitors affected",
+                    },
+                    activeEvent.monitorNames.length,
+                  )}
+                </div>
+                <div className="truncate text-gray-500">{monitorsSummary}</div>
+              </div>
+            </div>
+          )}
+
+          {transitionError && (
+            <p
+              className="mt-2.5 text-xs text-red-600"
+              role="alert"
+              data-testid="maintenance-calendar-popover-error"
+            >
+              {transitionError}
+            </p>
+          )}
+
+          <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-3">
+            <Button
+              title="Open event"
+              icon={IconProp.ExternalLink}
+              buttonStyle={ButtonStyleType.OUTLINE}
+              buttonSize={ButtonSize.Small}
+              dataTestId="maintenance-calendar-popover-open"
+              onClick={() => {
+                setSelectedEvent(null);
+                Navigation.navigate(getEventRoute(activeEvent.maintenanceId));
+              }}
+            />
+            {showMarkOngoing && ongoingState && (
+              <Button
+                title={translator.translateTemplate("Mark as {{state}}", {
+                  state: translateRecordName(
+                    translator,
+                    StateListType.ScheduledMaintenanceState,
+                    ongoingState.name,
+                  ),
+                })}
+                isTitleTranslated={true}
+                icon={IconProp.Play}
+                buttonStyle={ButtonStyleType.NORMAL}
+                buttonSize={ButtonSize.Small}
+                isLoading={transitioningStateId === ongoingState.id?.toString()}
+                disabled={Boolean(transitioningStateId)}
+                dataTestId="maintenance-calendar-popover-mark-ongoing"
+                onClick={() => {
+                  void handleQuickStateChange(activeEvent, ongoingState);
+                }}
+              />
+            )}
+            {showMarkEnded && endedState && (
+              <Button
+                title={translator.translateTemplate("Mark as {{state}}", {
+                  state: translateRecordName(
+                    translator,
+                    StateListType.ScheduledMaintenanceState,
+                    endedState.name,
+                  ),
+                })}
+                isTitleTranslated={true}
+                icon={IconProp.CheckCircle}
+                buttonStyle={
+                  currentPhase === ScheduledMaintenancePhaseOfState.InProgress
+                    ? ButtonStyleType.NORMAL
+                    : ButtonStyleType.OUTLINE
+                }
+                buttonSize={ButtonSize.Small}
+                isLoading={transitioningStateId === endedState.id?.toString()}
+                disabled={Boolean(transitioningStateId)}
+                dataTestId="maintenance-calendar-popover-mark-ended"
+                onClick={() => {
+                  void handleQuickStateChange(activeEvent, endedState);
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </LayeredPopover>
+    );
+  };
 
   const getCreateRoute: (startsAt: Date) => Route = props.getCreateRoute;
 
@@ -617,7 +1043,15 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        <div aria-busy={isLoading} data-loading={isLoading ? "true" : "false"}>
+        <div
+          ref={calendarContainerRef}
+          aria-busy={isLoading}
+          data-loading={isLoading ? "true" : "false"}
+          onClickCapture={(clickEvent: React.MouseEvent<HTMLDivElement>) => {
+            lastClickedElementRef.current =
+              clickEvent.target as HTMLElement | null;
+          }}
+        >
           <Calendar
             id={`${SCHEDULED_MAINTENANCE_CALENDAR_ID}-grid`}
             events={gridEvents}
@@ -724,6 +1158,8 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
         ) : (
           <></>
         )}
+
+        {renderEventPopover()}
       </div>
     </Card>
   );

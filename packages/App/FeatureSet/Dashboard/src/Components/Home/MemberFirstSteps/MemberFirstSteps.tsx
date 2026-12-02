@@ -279,8 +279,8 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
               className="block space-y-2 pt-1"
               data-testid={`member-first-steps-${tile.step}-loading`}
             >
-              <span className="block h-3 w-2/3 animate-pulse rounded bg-gray-200" />
-              <span className="block h-3 w-1/2 animate-pulse rounded bg-gray-100" />
+              <span className="block h-3 w-2/3 motion-safe:animate-pulse rounded bg-gray-200" />
+              <span className="block h-3 w-1/2 motion-safe:animate-pulse rounded bg-gray-100" />
             </span>
           ) : (
             <>

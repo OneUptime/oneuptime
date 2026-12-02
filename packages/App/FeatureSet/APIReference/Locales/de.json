@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouse-Speicherkapazität: Gesamtdatengröße, Festplattennutzung pro Knoten, die größten Tabellen und lokale Tabellengrößen pro Shard.",
       "clickhouseClusterDesc": "Zustand des ClickHouse-Clusters: Erreichbarkeit der Shards, die verteilte DDL-Warteschlange, Status von Replikaten und Replikationswarteschlange sowie die Keeper-Verbindung. Das ist es, was eine festgefahrene ON CLUSTER-Schemasynchronisation aufdeckt.",
       "clickhouseTelemetryIngestionDesc": "Durchsatz der Telemetrie-Aufnahme – wie viele Log-, Metrik- und Trace-Zeilen in der letzten Minute, der letzten Stunde und am letzten Tag in ClickHouse gelandet sind. Nützlich, um eine stockende oder überflutete Pipeline zu erkennen.",
+      "clickhouseTelemetryIngestionByProjectDesc": "Durchsatz der Telemetrie-Aufnahme aufgeschlüsselt nach Projekt – wie viele Log-, Metrik- und Trace-Zeilen jedes Projekt in ClickHouse geschrieben hat. Nützlich, um besonders aktive Mandanten oder unerwartete Aufnahmespitzen zu erkennen.",
       "postgresClusterDesc": "Zustand des Postgres-Clusters: Replikationsverzögerung, Zustand der Slots, Auslastung der Verbindungen, Sperr- und Blockierungsdruck, Cache-Trefferquote und verbleibender Spielraum bis zum Transaktions-ID-Wraparound.",
       "redisDesc": "Valkey-Verbindungsstatus sowie genutzter / maximaler Speicher.",
       "instanceHealthLogsDesc": "Die 50 neuesten Zustandsereignisse der Instanz, neueste zuerst – zum Beispiel Läufe zur Bewertung und Rückgewinnung von ClickHouse-Kapazität.",

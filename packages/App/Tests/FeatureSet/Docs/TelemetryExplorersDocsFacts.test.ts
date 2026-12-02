@@ -697,6 +697,7 @@ describe("Services (telemetry/services)", () => {
 
     expect(columns).toEqual([
       "Name",
+      "Health",
       "Description",
       "Technology",
       "Last Seen",
@@ -713,9 +714,7 @@ describe("Services (telemetry/services)", () => {
     );
     expect(list).toContain('searchableFields={["name", "description"]}');
     expect(list).toContain("showLabelsFacet: true,");
-    expect(list).toContain(
-      "query={mergeFiltersIntoQuery({ isArchived: false })}",
-    );
+    expect(list).toContain("mergeFiltersIntoQuery({ isArchived: false })");
 
     for (const bulk of [
       "useBulkLabelActions",

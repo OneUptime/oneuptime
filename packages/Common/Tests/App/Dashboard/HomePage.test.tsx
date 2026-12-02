@@ -1486,9 +1486,23 @@ describe("while Home decides", () => {
     });
 
     expect(homeMode()).toBe(HomeMode.Deciding);
-    expect(screen.getByTestId("home-deciding")).toBeInTheDocument();
-    // Drawn, so their reads start now - but not seen.
-    expect(screen.getByTestId("home-command-bar")).not.toBeVisible();
+    const deciding: HTMLElement = screen.getByTestId("home-deciding");
+    expect(deciding).toBeInTheDocument();
+    // Shape-matched skeleton: command bar + health card + 4-tile stats strip, using Skeleton shimmer (no bare animate-pulse).
+    expect(screen.getByTestId("home-deciding-command-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("home-deciding-health-card")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("home-deciding-stats-strip").children,
+    ).toHaveLength(4);
+    expect(deciding.querySelector(".ou-skeleton-shimmer")).not.toBeNull();
+    expect(deciding.className).not.toContain("animate-pulse");
+
+    // Drawn, so their reads start now - but not seen, and NOT running fade-in while hidden.
+    const commandBar: HTMLElement = screen.getByTestId("home-command-bar");
+    expect(commandBar).not.toBeVisible();
+    expect(commandBar.parentElement?.className).not.toContain(
+      "ou-animate-fade-in",
+    );
     expect(screen.getByTestId("home-project-resources")).not.toBeVisible();
     await waitFor(() => {
       expect(recordedOf("list", Incident)).toBe(1);
@@ -1499,12 +1513,14 @@ describe("while Home decides", () => {
     expect(screen.queryByTestId("getting-started")).toBeNull();
   });
 
-  test("a finished project's overview is the same overview once decided: nothing is read twice", async () => {
+  test("a finished project's overview is the same overview once decided: nothing is read twice, and fade-in activates on reveal", async () => {
     await renderHome();
 
     expect(homeMode()).toBe(HomeMode.Overview);
     expect(screen.queryByTestId("home-deciding")).toBeNull();
-    expect(screen.getByTestId("home-command-bar")).toBeVisible();
+    const commandBar: HTMLElement = screen.getByTestId("home-command-bar");
+    expect(commandBar).toBeVisible();
+    expect(commandBar.parentElement?.className).toContain("ou-animate-fade-in");
     expect(recordedOf("list", Incident)).toBe(1);
     expect(recordedOf("count", Workflow)).toBe(1);
   });

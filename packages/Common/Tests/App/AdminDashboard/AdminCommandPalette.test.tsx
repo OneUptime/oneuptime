@@ -88,6 +88,16 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
     customCommand?.onSelect();
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate.mock.calls[0]![0].toString()).toContain("custom-plugin");
+
+    const sendEmailCommand: PaletteCommand | undefined = commands.find(
+      (c: PaletteCommand) => {
+        return c.id === "admin-page-send-email";
+      },
+    );
+    expect(sendEmailCommand).toBeDefined();
+    sendEmailCommand?.onSelect();
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(navigate.mock.calls[1]![0].toString()).toBe("/admin/more/email");
   });
 
   test("opens on Cmd/Ctrl+K and Header Search button, filters settings, and searches live Users and Projects", async () => {

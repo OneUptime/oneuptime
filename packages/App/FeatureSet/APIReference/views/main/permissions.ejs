@@ -4,21 +4,21 @@
       totalPermissions += pageData.permissionGroups[pg].permissions.length;
    }
 %>
-<div class="py-12" data-permissions-explorer>
+<div class="py-8" data-permissions-explorer>
    <article class="prose">
       <!-- Hero Section -->
-      <div class="mb-8">
-         <div class="mb-4 flex items-center gap-3">
-            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-accent shadow-lg shadow-accent/25">
-               <svg aria-hidden="true" class="h-5 w-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div class="mb-7">
+         <div class="mb-3.5 flex flex-wrap items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
                </svg>
-            </div>
-            <span class="text-xs font-semibold uppercase tracking-wider text-accent"><%= t('pages.permissions.badge') %></span>
+               <span><%= t('pages.permissions.badge') %></span>
+            </span>
             <span class="rounded-full border border-line bg-surface-soft px-2.5 py-0.5 text-xs font-medium text-ink-subtle"><%= totalPermissions %></span>
          </div>
-         <h1 class="mb-3 text-3xl font-bold tracking-tight text-ink"><%= t('pages.permissions.title') %></h1>
-         <p class="max-w-2xl text-lg leading-relaxed text-ink-muted"><%- t('pages.permissions.intro') %></p>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.permissions.title') %></h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><%- t('pages.permissions.intro') %></p>
       </div>
 
       <!-- Instant Permission Live Filter -->

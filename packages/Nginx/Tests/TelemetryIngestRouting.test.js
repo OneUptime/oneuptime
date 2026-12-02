@@ -98,8 +98,9 @@ function assertReachesTheApp(location, label) {
   const directives = directivesOf(location);
 
   assert.ok(
-    directives.includes("proxy_pass ${BACKEND_APP_TARGET};"),
-    `${label} lands in location ${location.spec}, which does not proxy to the App`,
+    directives.includes("proxy_pass ${BACKEND_INGEST_TARGET};") ||
+      directives.includes("proxy_pass ${BACKEND_APP_TARGET};"),
+    `${label} lands in location ${location.spec}, which does not proxy to the ingest or App backend`,
   );
   assert.ok(
     !location.body.includes("$backend_home"),

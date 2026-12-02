@@ -35,7 +35,7 @@ export function ListSectionHeader({
         gap: spacing.sm,
         minHeight: 28,
         paddingTop: isActive ? spacing.xs : spacing.md,
-        marginBottom: spacing.md,
+        marginBottom: spacing.sm + 2,
       }}
     >
       <Ionicons
@@ -65,6 +65,10 @@ export function ListSectionHeader({
           backgroundColor: isActive
             ? theme.colors.statusErrorBg
             : theme.colors.backgroundTertiary,
+          borderWidth: 1,
+          borderColor: isActive
+            ? withAlpha(tone, theme.dark ? 0.3 : 0.2)
+            : theme.colors.borderSubtle,
         }}
       >
         <Text

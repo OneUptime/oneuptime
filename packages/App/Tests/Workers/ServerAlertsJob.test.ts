@@ -30,6 +30,7 @@ import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import {
   SERVER_ALERT_MIN_INTERVAL_MS,
+  ServerAlertClusterSignals,
   ServerAlertCondition,
   ServerAlertSubject,
 } from "Common/Types/ServerSending/ServerAlerts";
@@ -765,5 +766,140 @@ describe("where it goes", () => {
     ).toBe(false);
     expect(UserPushService.findBy).not.toHaveBeenCalled();
     expect(PushNotificationService.sendPushNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("Day 2 cluster outage alerts (#12025)", () => {
+  const HEALTHY_CLUSTER: ServerAlertClusterSignals = {
+    valkeyPressure: { isFailing: false },
+    postgresConnections: {
+      isFailing: false,
+      activeConnections: 25,
+      maxConnections: 100,
+      utilizationPercent: 25,
+    },
+    clickhouseBackpressure: { isFailing: false },
+  };
+
+  test("Valkey pressure, PostgreSQL connection saturation, and ClickHouse backpressure transition alerts and recover after an hour", async () => {
+    getAnswer.mockResolvedValue(standing() as never);
+    readBehind.mockResolvedValue([] as never);
+
+    // First look only notes baseline healthy state; sends nothing.
+    await tellMasterAdmins({
+      now: NOW,
+      senders,
+      clusterSignals: HEALTHY_CLUSTER,
+    });
+    expect(sent).toEqual([]);
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.ValkeyPressure],
+    ).toEqual({
+      told: ServerAlertCondition.Working,
+      toldAt: null,
+      triedAt: null,
+    });
+
+    // Five minutes later, all three critical cluster signals fire.
+    await tellMasterAdmins({
+      now: later(5),
+      senders,
+      clusterSignals: {
+        valkeyPressure: {
+          isFailing: true,
+          instance: "Queue Valkey",
+          reason: "memory is at 95% of its limit",
+        },
+        postgresConnections: {
+          isFailing: true,
+          activeConnections: 94,
+          maxConnections: 100,
+          utilizationPercent: 94,
+        },
+        clickhouseBackpressure: { isFailing: true },
+      },
+    });
+
+    // 3 subjects x 3 channels (Push, SMS, Email) = 9 notifications.
+    expect(sent).toHaveLength(9);
+    const titles: Array<string> = sent
+      .filter((item: Sent): boolean => {
+        return item.channel === "push";
+      })
+      .map((item: Sent): string => {
+        return item.title || "";
+      });
+    expect(titles).toEqual([
+      "Queue Valkey on oneuptime.acme.io is under pressure",
+      "PostgreSQL connections on oneuptime.acme.io are nearly full",
+      "ClickHouse on oneuptime.acme.io is refusing telemetry inserts",
+    ]);
+
+    // Staying failing 5 minutes later sends nothing and writes nothing.
+    sent = [];
+    updateOneById.mockClear();
+    await tellMasterAdmins({
+      now: later(10),
+      senders,
+      clusterSignals: {
+        valkeyPressure: { isFailing: true, instance: "Queue Valkey" },
+        postgresConnections: { isFailing: true },
+        clickhouseBackpressure: { isFailing: true },
+      },
+    });
+    expect(sent).toEqual([]);
+    expect(updateOneById).not.toHaveBeenCalled();
+
+    // Recovering within the hour waits.
+    await tellMasterAdmins({
+      now: later(30),
+      senders,
+      clusterSignals: HEALTHY_CLUSTER,
+    });
+    expect(sent).toEqual([]);
+
+    // Once the hour passes, recovery is sent for all three subjects.
+    await tellMasterAdmins({
+      now: new Date(later(5).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
+      senders,
+      clusterSignals: HEALTHY_CLUSTER,
+    });
+    expect(sent).toHaveLength(9);
+    const recoveryTitles: Array<string> = sent
+      .filter((item: Sent): boolean => {
+        return item.channel === "push";
+      })
+      .map((item: Sent): string => {
+        return item.title || "";
+      });
+    expect(recoveryTitles).toEqual([
+      "Valkey on oneuptime.acme.io is healthy again",
+      "PostgreSQL connections on oneuptime.acme.io are healthy again",
+      "ClickHouse on oneuptime.acme.io is accepting telemetry inserts again",
+    ]);
+  });
+
+  test("when Valkey and PostgreSQL are disconnected, default cluster readers return null without throwing or writing", async () => {
+    getAnswer.mockResolvedValue(standing() as never);
+    readBehind.mockResolvedValue([] as never);
+
+    // Seed already-known Email/GlobalProbes/GlobalProbesBehind working state.
+    await tellMasterAdmins({ now: NOW, senders });
+    sent = [];
+    updateOneById.mockClear();
+
+    // Second run with no datastores connected: no cluster keys written, no alerts sent.
+    await tellMasterAdmins({ now: later(5), senders });
+    expect(sent).toEqual([]);
+    expect(updateOneById).not.toHaveBeenCalled();
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.ValkeyPressure],
+    ).toBeUndefined();
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.PostgresConnections],
+    ).toBeUndefined();
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.ClickhouseBackpressure],
+    ).toBeUndefined();
   });
 });

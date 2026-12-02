@@ -1,0 +1,95 @@
+suite: migrate Job ClickHouse readiness wait and GitOps-safe naming
+release:
+  name: ou
+  namespace: oneuptime
+  revision: 7
+templates:
+  - templates/migrate-job.yaml
+tests:
+  - it: waits for bundled ClickHouse alongside Postgres on default installs
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ou-migrate-7
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 2
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: wait-for-clickhouse
+      - contains:
+          path: spec.template.spec.initContainers[1].env
+          content:
+            name: CHHOST
+            value: ou-clickhouse.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.initContainers[1].env
+          content:
+            name: CHPORT
+            value: "8123"
+
+  - it: waits for Altinity-managed ClickHouse when clickhouseOperator.altinity.enabled is true
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 2
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: wait-for-clickhouse
+      - contains:
+          path: spec.template.spec.initContainers[1].env
+          content:
+            name: CHHOST
+            value: ou-clickhouse-altinity.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.initContainers[1].env
+          content:
+            name: CHPORT
+            value: "8123"
+
+  - it: omits wait-for-clickhouse when using external ClickHouse
+    set:
+      clickhouse.enabled: false
+      externalClickhouse.host: ch.example.com
+      externalClickhouse.password: secret
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 1
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+
+  - it: lets migrate.waitForClickhouse.resources override waitForPostgres.resources
+    set:
+      migrate.waitForClickhouse.resources:
+        requests:
+          cpu: 100m
+          memory: 96Mi
+        limits:
+          cpu: 300m
+          memory: 256Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[1].resources.requests.cpu
+          value: 100m
+      - equal:
+          path: spec.template.spec.initContainers[1].resources.limits.memory
+          value: 256Mi
+
+  - it: uses deterministic image+chart hash naming independent of Release.Revision when gitopsSafeNaming is true
+    set:
+      migrate.gitopsSafeNaming: true
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: '^ou-migrate-[0-9a-f]{8}$'
+      - notEqual:
+          path: metadata.name
+          value: ou-migrate-7

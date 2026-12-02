@@ -1,134 +1,118 @@
 <%#
-   Interactive "Try It" live API Request Playground slide-over drawer.
+   Interactive "Try It" live API Request Playground slide-over console.
    Included once per page in pages/index.ejs; wired once via event delegation
    in scripts.ejs. Keeps zero <script> tags so page script counts stay equal.
 -%>
 <div id="try-it-drawer" class="fixed inset-0 z-50 hidden no-print" role="dialog" aria-modal="true"
    aria-labelledby="try-it-title">
-   <div class="absolute inset-0 bg-ink/40 backdrop-blur-sm" data-try-it-close></div>
+   <div class="absolute inset-0 bg-ink/50 backdrop-blur-md" data-try-it-close></div>
 
-   <div class="try-it-panel fixed inset-y-0 end-0 flex w-full max-w-2xl flex-col border-s border-line bg-surface shadow-2xl">
-      <!-- Header -->
-      <div class="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface-soft px-5 py-4">
+   <div class="try-it-panel fixed inset-y-0 end-0 flex w-full max-w-2xl flex-col border-s border-line bg-canvas shadow-2xl">
+      <!-- Top Console Header -->
+      <div class="flex shrink-0 items-center justify-between gap-3 border-b border-line-soft bg-surface-raised px-5 py-3.5">
          <div class="flex min-w-0 items-center gap-2.5">
             <span id="try-it-method-badge" class="ref-method-mini ref-method-mini--post">POST</span>
-            <h2 id="try-it-title" class="truncate text-base font-semibold text-ink"><%= t('ui.tryItTitle') %></h2>
+            <h2 id="try-it-title" class="truncate text-sm font-semibold tracking-tight text-ink"><%= t('ui.tryItTitle') %></h2>
          </div>
          <button type="button" id="try-it-close" data-try-it-close
             aria-label="<%= t('ui.tryItClose') %>"
-            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-surface hover:text-ink">
-            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18"></path>
             </svg>
          </button>
       </div>
 
-      <!-- Scrollable Studio Body -->
-      <div class="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-         <!-- Live Target URL Strip -->
-         <div class="rounded-xl border border-line bg-surface-soft p-3.5">
-            <div class="mb-2 flex items-center justify-between gap-2">
-               <label for="try-it-base-url" class="text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('ui.tryItBaseUrl') %></label>
+      <!-- Pinned Request Command Bar (Scalar / Postman Style) -->
+      <div class="shrink-0 border-b border-line bg-surface px-5 py-3">
+         <div class="flex flex-wrap items-center gap-2">
+            <div class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-surface-raised px-3 py-2 font-mono text-xs text-ink" dir="ltr">
+               <span id="try-it-full-url" class="min-w-0 flex-1 truncate"></span>
             </div>
-            <input id="try-it-base-url" type="url" autocomplete="off" spellcheck="false"
-               class="try-it-input font-mono text-xs" dir="ltr" placeholder="https://oneuptime.com">
-            <div class="mt-2.5 flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 font-mono text-xs text-ink-muted" dir="ltr">
-               <span id="try-it-full-url" class="min-w-0 flex-1 break-all"></span>
-            </div>
-         </div>
-
-         <!-- API Key Input (tab-local sessionStorage only) -->
-         <div class="rounded-xl border border-line bg-surface p-4">
-            <div class="mb-2 flex items-center justify-between gap-2">
-               <label for="try-it-apikey" class="text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('ui.tryItApiKey') %></label>
-               <div class="flex items-center gap-1.5">
-                  <button type="button" id="try-it-apikey-toggle"
-                     class="rounded-md border border-line bg-surface-soft px-2 py-0.5 text-xs font-medium text-ink-subtle transition-colors hover:text-ink">
-                     <%= t('ui.tryItShowKey') %>
-                  </button>
-                  <button type="button" id="try-it-apikey-clear"
-                     class="rounded-md border border-line bg-surface-soft px-2 py-0.5 text-xs font-medium text-ink-subtle transition-colors hover:text-danger">
-                     <%= t('ui.tryItClearKey') %>
-                  </button>
-               </div>
-            </div>
-            <input id="try-it-apikey" type="password" autocomplete="off" spellcheck="false"
-               placeholder="<%= t('ui.tryItApiKeyPlaceholder') %>"
-               class="try-it-input font-mono text-xs" dir="ltr">
-            <p class="mt-2 text-xs text-ink-subtle"><%= t('ui.tryItApiKeyNote') %></p>
-         </div>
-
-         <!-- Dynamic Path Parameters (shown when route contains :param) -->
-         <div id="try-it-path-params-section" class="rounded-xl border border-line bg-surface p-4" hidden>
-            <h3 class="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('ui.tryItPathParams') %></h3>
-            <div id="try-it-path-params" class="space-y-2.5"></div>
-         </div>
-
-         <!-- Dynamic Query Parameters -->
-         <div id="try-it-query-params-section" class="rounded-xl border border-line bg-surface p-4" hidden>
-            <h3 class="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('ui.tryItQueryParams') %></h3>
-            <div id="try-it-query-params" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2"></div>
-         </div>
-
-         <!-- JSON Request Body -->
-         <div id="try-it-body-section" class="rounded-xl border border-line bg-surface p-4">
-            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-               <label for="try-it-body" class="text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('ui.tryItRequestBody') %></label>
-               <div class="flex items-center gap-1.5">
-                  <span id="try-it-json-status" class="try-it-json-badge try-it-json-badge--ok"><%= t('ui.tryItJsonValid') %></span>
-                  <button type="button" id="try-it-format-json"
-                     class="rounded-md border border-line bg-surface-soft px-2 py-0.5 text-xs font-medium text-ink-subtle transition-colors hover:text-ink">
-                     <%= t('ui.tryItFormatJson') %>
-                  </button>
-                  <button type="button" id="try-it-reset-body"
-                     class="rounded-md border border-line bg-surface-soft px-2 py-0.5 text-xs font-medium text-ink-subtle transition-colors hover:text-ink">
-                     <%= t('ui.tryItResetBody') %>
-                  </button>
-               </div>
-            </div>
-            <textarea id="try-it-body" rows="8" spellcheck="false" dir="ltr"
-               class="try-it-textarea font-mono text-xs"></textarea>
-         </div>
-
-         <!-- Safety Confirmation for DELETE -->
-         <div id="try-it-delete-guard" class="rounded-xl border border-danger/30 bg-danger-soft p-3.5" hidden>
-            <label for="try-it-delete-confirm" class="flex cursor-pointer items-start gap-2.5 text-xs font-medium text-danger">
-               <input id="try-it-delete-confirm" type="checkbox" class="mt-0.5 h-4 w-4 shrink-0 rounded border-danger/40">
-               <span><%= t('ui.tryItDeleteWarning') %></span>
-            </label>
-         </div>
-
-         <!-- Send / Cancel Action Bar -->
-         <div class="flex flex-wrap items-center gap-2.5">
             <button type="button" id="try-it-send"
-               class="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-contrast shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50">
-               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+               class="ref-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+               <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"></path>
                </svg>
                <span id="try-it-send-label"><%= t('ui.tryItSend') %></span>
             </button>
             <button type="button" id="try-it-cancel" hidden
-               class="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-soft px-3.5 py-2.5 text-sm font-medium text-ink transition-colors hover:border-danger/40 hover:text-danger">
+               class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-soft px-3 py-2 text-xs font-medium text-ink transition-colors hover:border-danger/40 hover:text-danger">
                <%= t('ui.tryItCancel') %>
             </button>
          </div>
 
-         <!-- Live Auto-Synced cURL Preview -->
-         <div class="overflow-hidden rounded-xl code-surface" data-copy-scope>
-            <div class="flex items-center justify-between gap-2 border-b code-divider code-surface-raised px-3.5 py-2">
-               <span class="text-xs font-semibold tracking-wide code-text"><%= t('ui.tryItCurlPreview') %></span>
-               <button type="button" class="copy-btn" data-copy-button aria-label="<%= t('ui.copyCode') %>">
-                  <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                     <path stroke-linecap="round" stroke-linejoin="round"
-                        d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
-                  </svg>
-                  <svg class="check-icon hidden h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                     <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
-                  </svg>
-                  <span class="copy-text"><%= t('ui.copy') %></span>
-               </button>
+         <!-- Safety Confirmation for DELETE -->
+         <div id="try-it-delete-guard" class="mt-2.5 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2" hidden>
+            <label for="try-it-delete-confirm" class="flex cursor-pointer items-start gap-2 text-xs font-medium text-danger">
+               <input id="try-it-delete-confirm" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-danger/40">
+               <span><%= t('ui.tryItDeleteWarning') %></span>
+            </label>
+         </div>
+      </div>
+
+      <!-- Scrollable Studio Body -->
+      <div class="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+         <!-- Compact 2-Column Connection & Auth Strip -->
+         <div class="rounded-xl border border-line bg-surface p-3.5">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+               <div>
+                  <label for="try-it-base-url" class="mb-1.5 block text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-ink-faint"><%= t('ui.tryItBaseUrl') %></label>
+                  <input id="try-it-base-url" type="url" autocomplete="off" spellcheck="false"
+                     class="try-it-input font-mono text-xs" dir="ltr" placeholder="https://oneuptime.com">
+               </div>
+               <div>
+                  <div class="mb-1.5 flex items-center justify-between gap-2">
+                     <label for="try-it-apikey" class="text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-ink-faint"><%= t('ui.tryItApiKey') %></label>
+                     <div class="flex items-center gap-1">
+                        <button type="button" id="try-it-apikey-toggle"
+                           class="rounded border border-line bg-surface-soft px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-subtle transition-colors hover:text-ink">
+                           <%= t('ui.tryItShowKey') %>
+                        </button>
+                        <button type="button" id="try-it-apikey-clear"
+                           class="rounded border border-line bg-surface-soft px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-subtle transition-colors hover:text-danger">
+                           <%= t('ui.tryItClearKey') %>
+                        </button>
+                     </div>
+                  </div>
+                  <input id="try-it-apikey" type="password" autocomplete="off" spellcheck="false"
+                     placeholder="<%= t('ui.tryItApiKeyPlaceholder') %>"
+                     class="try-it-input font-mono text-xs" dir="ltr">
+               </div>
             </div>
-            <pre class="m-0 overflow-x-auto p-3.5"><code id="try-it-curl-code" class="font-mono text-xs code-text"></code></pre>
+            <p class="mt-2 text-[0.6875rem] text-ink-subtle"><%= t('ui.tryItApiKeyNote') %></p>
+         </div>
+
+         <!-- Dynamic Path Parameters (shown when route contains :param) -->
+         <div id="try-it-path-params-section" class="rounded-xl border border-line bg-surface p-3.5" hidden>
+            <h3 class="mb-2.5 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-ink-faint"><%= t('ui.tryItPathParams') %></h3>
+            <div id="try-it-path-params" class="space-y-2"></div>
+         </div>
+
+         <!-- Dynamic Query Parameters -->
+         <div id="try-it-query-params-section" class="rounded-xl border border-line bg-surface p-3.5" hidden>
+            <h3 class="mb-2.5 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-ink-faint"><%= t('ui.tryItQueryParams') %></h3>
+            <div id="try-it-query-params" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2"></div>
+         </div>
+
+         <!-- Obsidian Dark JSON Request Body Editor -->
+         <div id="try-it-body-section" class="overflow-hidden rounded-xl code-surface">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b code-divider code-surface-raised px-3.5 py-2">
+               <div class="flex items-center gap-2">
+                  <label for="try-it-body" class="text-xs font-semibold tracking-wide code-text"><%= t('ui.tryItRequestBody') %></label>
+                  <span id="try-it-json-status" class="try-it-json-badge try-it-json-badge--ok"><%= t('ui.tryItJsonValid') %></span>
+               </div>
+               <div class="flex items-center gap-1.5">
+                  <button type="button" id="try-it-format-json" class="copy-btn">
+                     <%= t('ui.tryItFormatJson') %>
+                  </button>
+                  <button type="button" id="try-it-reset-body" class="copy-btn">
+                     <%= t('ui.tryItResetBody') %>
+                  </button>
+               </div>
+            </div>
+            <textarea id="try-it-body" rows="8" spellcheck="false" dir="ltr"
+               class="try-it-code-editor font-mono text-xs"></textarea>
          </div>
 
          <!-- Live Response Inspector -->
@@ -148,7 +132,7 @@
                   <span class="copy-text"><%= t('ui.copy') %></span>
                </button>
             </div>
-            <div id="try-it-response-placeholder" class="px-4 py-6 text-center text-xs code-text-muted">
+            <div id="try-it-response-placeholder" class="px-4 py-5 text-center text-xs code-text-muted">
                <%= t('ui.tryItResponseEmpty') %>
             </div>
             <pre id="try-it-response-pre" class="m-0 max-h-80 overflow-auto p-3.5" hidden><code id="try-it-response-body" class="language-json font-mono text-xs code-text"></code></pre>
@@ -156,6 +140,24 @@
                <summary class="cursor-pointer px-3.5 py-2 text-xs font-medium code-text-muted hover:code-text"><%= t('ui.tryItResponseHeaders') %></summary>
                <div id="try-it-response-headers" class="border-t code-divider-soft px-3.5 py-2.5 font-mono text-xs code-text-muted" dir="ltr"></div>
             </details>
+         </div>
+
+         <!-- Live Auto-Synced cURL Preview -->
+         <div class="overflow-hidden rounded-xl code-surface" data-copy-scope>
+            <div class="flex items-center justify-between gap-2 border-b code-divider code-surface-raised px-3.5 py-2">
+               <span class="text-xs font-semibold tracking-wide code-text"><%= t('ui.tryItCurlPreview') %></span>
+               <button type="button" class="copy-btn" data-copy-button aria-label="<%= t('ui.copyCode') %>">
+                  <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round"
+                        d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                  </svg>
+                  <svg class="check-icon hidden h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                  </svg>
+                  <span class="copy-text"><%= t('ui.copy') %></span>
+               </button>
+            </div>
+            <pre class="m-0 overflow-x-auto p-3.5"><code id="try-it-curl-code" class="font-mono text-xs code-text"></code></pre>
          </div>
       </div>
    </div>

@@ -10,36 +10,35 @@
    var defaultSpecUrl = pageData.hostUrl + 'api/openapi/spec?group=core';
    var fullSpecUrl = pageData.hostUrl + 'api/openapi/spec';
 %>
-<div class="py-12">
+<div class="py-8">
     <article class="prose">
         <!-- Hero Section -->
-        <div class="mb-10">
-           <div class="mb-4 flex items-center gap-3">
-              <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-accent shadow-lg shadow-accent/25">
-                 <svg aria-hidden="true" class="h-5 w-5 text-accent-contrast" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <div class="mb-7">
+           <div class="mb-3.5 flex items-center gap-2">
+              <span class="ref-eyebrow-pill">
+                 <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"></path>
                  </svg>
-              </div>
-              <span class="text-xs font-semibold uppercase tracking-wider text-accent">OpenAPI 3.0</span>
+                 <span>OpenAPI 3.0</span>
+              </span>
            </div>
-           <h1 class="mb-3 text-3xl font-bold tracking-tight text-ink"><%= t('pages.openapi.title') %></h1>
-           <p class="max-w-2xl text-lg leading-relaxed text-ink-muted"><%= t('pages.openapi.intro') %></p>
+           <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.openapi.title') %></h1>
+           <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><%= t('pages.openapi.intro') %></p>
         </div>
 
         <p class="leading-relaxed text-ink-muted"><%= t('pages.openapi.body') %></p>
 
         <!-- Interactive Scoped Spec URL Builder -->
-        <h2 id="openapi-builder" class="mt-10 mb-3 scroll-mt-24 text-xl font-semibold text-ink">
+        <h2 id="openapi-builder" class="mt-8 mb-2.5 scroll-mt-24 text-xl font-semibold text-ink">
            <%= t('pages.openapi.builderTitle') %>
         </h2>
         <p class="mb-4 text-sm text-ink-subtle"><%= t('pages.openapi.builderSubtitle') %></p>
 
-        <div class="not-prose mb-10 rounded-xl border border-line bg-surface p-5 shadow-sm"
+        <div class="not-prose mb-10 rounded-2xl border border-line bg-surface p-5 shadow-sm"
            data-openapi-builder data-openapi-base="<%= fullSpecUrl %>">
            <div class="mb-4 flex flex-wrap items-center gap-2">
               <% openApiGroups.forEach(function (group) { %>
-              <label for="openapi-group-<%= group.key %>"
-                 class="inline-flex cursor-pointer items-center gap-2 rounded-full border border-line bg-surface-soft px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/40">
+              <label for="openapi-group-<%= group.key %>" class="openapi-chip">
                  <input id="openapi-group-<%= group.key %>" type="checkbox"
                     value="<%= group.key %>" data-openapi-group
                     <%= group.key === 'core' ? 'checked' : '' %>
@@ -48,15 +47,15 @@
               </label>
               <% }); %>
               <button type="button" data-openapi-select-all
-                 class="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-subtle transition-colors hover:border-accent/40 hover:text-accent">
+                 class="rounded-full border border-line bg-surface-soft px-3 py-1.5 text-xs font-medium text-ink-subtle transition-colors hover:border-accent/40 hover:text-ink">
                  <%= t('pages.openapi.builderFullSpec') %>
               </button>
            </div>
 
-           <div class="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-soft px-3.5 py-2.5" data-copy-scope>
-              <code id="openapi-builder-url" data-copy-body class="min-w-0 flex-1 break-all border-0 bg-transparent p-0 font-mono text-xs text-ink sm:text-sm" dir="ltr"><%= defaultSpecUrl %></code>
+           <div class="code-surface flex flex-wrap items-center gap-2.5 rounded-xl px-4 py-3" data-copy-scope>
+              <code id="openapi-builder-url" data-copy-body class="min-w-0 flex-1 break-all border-0 bg-transparent p-0 font-mono text-xs code-text sm:text-[0.8125rem]" dir="ltr"><%= defaultSpecUrl %></code>
               <button type="button" data-copy-button aria-label="<%= t('ui.copy') %>"
-                 class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-subtle transition-colors hover:border-accent/40 hover:text-ink">
+                 class="copy-btn shrink-0">
                  <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
                  </svg>
@@ -69,14 +68,14 @@
 
            <div class="mt-4 flex flex-wrap items-center gap-2.5">
               <a id="openapi-builder-download" href="<%= defaultSpecUrl %>" download="oneuptime-openapi.json"
-                 class="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-contrast shadow-sm transition-opacity hover:opacity-95">
+                 class="ref-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold">
                  <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
                  </svg>
                  <span><%= t('pages.openapi.builderDownload') %></span>
               </a>
               <a id="openapi-builder-open" href="<%= defaultSpecUrl %>" target="_blank" rel="noopener"
-                 class="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-soft px-3.5 py-2 text-xs font-medium text-ink transition-colors hover:border-accent/40 hover:text-accent">
+                 class="ref-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium">
                  <span><%= t('pages.openapi.builderOpenJson') %></span>
                  <svg class="rtl-mirror h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"></path>

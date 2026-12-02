@@ -7,12 +7,16 @@ import ScheduledMaintenanceStateService from "../../../Server/Services/Scheduled
 import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
 import { OnCreate, OnDelete } from "../../../Server/Types/Database/Hooks";
+import FormFollowUp, {
+  FormFollowUpStateChange,
+} from "../../../Server/Utils/Form/FormFollowUp";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import ScheduledMaintenanceStateTimeline from "../../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import URL from "../../../Types/API/URL";
 import Dictionary from "../../../Types/Dictionary";
+import FormTargetType from "../../../Types/Form/FormTargetType";
 import ObjectID from "../../../Types/ObjectID";
 import {
   afterEach,
@@ -612,4 +616,71 @@ describe("the mark a state change's feed line starts with", () => {
       expect(await emojiOfTheMove(from, into)).toBe(emoji);
     },
   );
+});
+
+/*
+ * The people following the request a form submission scheduled the event
+ * from are told of its moves (FormFollowUp.tellOfStateChange), for the moves
+ * its chat announcement is refreshed for: a move of its current state, never
+ * the state it is created in nor a row filled in back in its timeline.
+ * FormFollowUp is watched, not run - its own suite says whom it tells.
+ */
+describe("the people following the event's request", () => {
+  let told: Array<FormFollowUpStateChange>;
+
+  beforeEach(() => {
+    told = [];
+
+    jest
+      .spyOn(FormFollowUp, "tellOfStateChangeInBackground")
+      .mockImplementation((change: FormFollowUpStateChange): void => {
+        told.push(change);
+      });
+  });
+
+  test.each([
+    ["the start into Ongoing", ["scheduled"], "scheduled", "ongoing"],
+    ["the end into Ended", ["scheduled", "ongoing"], "ongoing", "ended"],
+    [
+      "a move into a state of the project's own",
+      ["scheduled"],
+      "scheduled",
+      "confirmed",
+    ],
+  ] as Array<[string, Array<StateKind>, StateKind, StateKind]>)(
+    "are told of %s, and of the state it moved into",
+    async (
+      _name: string,
+      kinds: Array<StateKind>,
+      from: StateKind,
+      into: StateKind,
+    ) => {
+      timelineOf(kinds);
+
+      await move({ from: from, into: into });
+
+      expect(told).toEqual([
+        {
+          recordType: FormTargetType.ScheduledMaintenance,
+          recordId: EVENT_ID,
+          projectId: PROJECT_ID,
+          stateId: new ObjectID(stateId(into)),
+        },
+      ]);
+    },
+  );
+
+  test("are not told of the state the event is created in", async () => {
+    await move({ from: null, into: "scheduled" });
+
+    expect(told).toEqual([]);
+  });
+
+  test("are not told of a row filled in back in the timeline", async () => {
+    timelineOf(["scheduled", "ongoing"]);
+
+    await move({ from: "scheduled", into: "confirmed", filledInBetween: true });
+
+    expect(told).toEqual([]);
+  });
 });

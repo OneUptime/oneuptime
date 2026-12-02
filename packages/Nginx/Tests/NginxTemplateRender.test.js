@@ -188,6 +188,7 @@ function baseEnvironment(overrides = {}) {
 
   Object.assign(environment, {
     APP_PORT: "3002",
+    INGEST_PORT: "3002",
     HOME_PORT: "1444",
     HOST: "oneuptime.example.com",
     BILLING_ENABLED: "false",
@@ -195,11 +196,14 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_OPTIONS: "",
     BACKEND_APP_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    BACKEND_INGEST_TARGET: "$backend_ingest",
+    BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
   });
 
@@ -962,6 +966,8 @@ async function withRunningIngress(billingEnabled, callback) {
         NGINX_RESOLVER: "127.0.0.1",
         SERVER_APP_HOSTNAME: "127.0.0.1",
         APP_PORT: String(app.port),
+        SERVER_INGEST_HOSTNAME: "127.0.0.1",
+        INGEST_PORT: String(app.port),
         SERVER_HOME_HOSTNAME: "127.0.0.1",
         HOME_PORT: String(home.port),
       }),

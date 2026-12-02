@@ -101,7 +101,8 @@ const PAGES: Array<RecordPage> = [
     recordType: WorkspaceChannelRecordType.ScheduledMaintenance,
     page: "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
     firstEarlyReturn: "if (!isCurrentEventLoaded) {",
-    secondaryActions: "secondaryActions={getOpenInChatActions(channelLinks)}",
+    secondaryActions:
+      "secondaryActions={[ ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/ScheduledMaintenance/ChangeState.tsx",
   },
 ];

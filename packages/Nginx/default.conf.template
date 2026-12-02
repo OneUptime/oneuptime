@@ -25,10 +25,19 @@ upstream backend_app {
     keepalive_requests 1000;
     keepalive_time 30s;
 }
-upstream backend_app_grpc {
-    zone backend_app_grpc 64k;
+upstream backend_ingest {
+    zone backend_ingest 64k;
     resolver ${NGINX_RESOLVER} valid=30s;
-    server ${SERVER_APP_HOSTNAME}:4317 ${NGINX_UPSTREAM_SERVER_PARAMS};
+    server ${SERVER_INGEST_HOSTNAME}:${INGEST_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};
+    keepalive ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS};
+    keepalive_timeout 60s;
+    keepalive_requests 1000;
+    keepalive_time 30s;
+}
+upstream backend_ingest_grpc {
+    zone backend_ingest_grpc 64k;
+    resolver ${NGINX_RESOLVER} valid=30s;
+    server ${SERVER_INGEST_HOSTNAME}:4317 ${NGINX_UPSTREAM_SERVER_PARAMS};
     keepalive ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS};
     keepalive_requests 1000;
     keepalive_time 30s;
@@ -241,7 +250,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     # traffic this server exists for keeps the 1M default.
     location /otlp {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -260,14 +269,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         if ($billing_enabled != true) {
-            proxy_pass ${BACKEND_APP_TARGET};
+            proxy_pass ${BACKEND_INGEST_TARGET};
         }
     }
 
     # Same as /otlp above: the App mounts the same OTLP router here.
     location /telemetry {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -286,7 +295,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         if ($billing_enabled != true) {
-            proxy_pass ${BACKEND_APP_TARGET};
+            proxy_pass ${BACKEND_INGEST_TARGET};
         }
     }
 
@@ -306,7 +315,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     # (Probe/API/IncomingRequestIngress.ts).
     location /probe-ingest {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -324,13 +333,13 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         if ($billing_enabled != true) {
-            proxy_pass ${BACKEND_APP_TARGET};
+            proxy_pass ${BACKEND_INGEST_TARGET};
         }
     }
 
     location /ingestor {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -348,13 +357,13 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         if ($billing_enabled != true) {
-            proxy_pass ${BACKEND_APP_TARGET};
+            proxy_pass ${BACKEND_INGEST_TARGET};
         }
     }
 
     location /incoming-request-ingest {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -371,7 +380,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
 
         if ($billing_enabled != true) {
-            proxy_pass ${BACKEND_APP_TARGET};
+            proxy_pass ${BACKEND_INGEST_TARGET};
         }
     }
 
@@ -796,7 +805,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     # Like `location /` here, they proxy unconditionally.
     location /otlp {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -810,12 +819,12 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         client_max_body_size 4M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /telemetry {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -829,7 +838,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         client_max_body_size 4M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     # A probe's reports over TLS under a Host the primary ingress does not
@@ -838,7 +847,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     # unconditionally.
     location /probe-ingest {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -851,12 +860,12 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         client_max_body_size 50M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /ingestor {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -869,12 +878,12 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         client_max_body_size 50M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /incoming-request-ingest {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -886,7 +895,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         client_max_body_size 50M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     # Calendar feeds. The URL IS the credential: a subscribed calendar
@@ -1477,7 +1486,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
     location /telemetry {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1502,12 +1511,12 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # Kept identical to the /session-replay block.
         client_max_body_size 4M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /incoming-request-ingest {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1517,7 +1526,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Connection $connection_upgrade;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         # A probe's incoming request ingress forwards the heartbeats it takes
         # here (Probe/API/IncomingRequestIngress.ts), so this path takes the
@@ -1529,7 +1538,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
     location /otlp {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1553,7 +1562,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # protobuf at its usual 5-15x stays inside that.
         client_max_body_size 4M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     # The host collector's supervisor, asking for its host's config (OpAMP
@@ -1574,7 +1583,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # answers one over 1 MiB with its own 413).
     location /opamp/ {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1590,7 +1599,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
         client_max_body_size 4M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     # Kubernetes cost-allocation ingestion endpoint, posted to by the
@@ -1600,7 +1609,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # root-path ingest would 404 instead of reaching the app.
     location /kubernetes-cost {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1617,7 +1626,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # Matches LARGE_REQUEST_BODY_LIMIT (50 MiB) on KubernetesCostIngest.
         client_max_body_size 50M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     # Security events (SIEM) ingestion, posted to by SOAR webhooks, log
@@ -1628,7 +1637,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # 404 instead of reaching the app.
     location /security-events {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1642,7 +1651,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # must match nginx.conf's access_log exactly; see /telemetry above.
         access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         # The same router is mounted on /telemetry/security-events/..., which
         # inherits /telemetry's 4M cap. Kept identical so a batch that fits
@@ -1657,7 +1666,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # ingest would 404 instead of reaching the app.
     location /session-replay {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1671,7 +1680,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # must match nginx.conf's access_log exactly; see /telemetry above.
         access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         # nginx.conf sets no global client_max_body_size, so without this line
         # nginx's 1M default would apply while Express allows 50M — chunks
@@ -1685,7 +1694,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # Pyroscope profiling ingestion endpoint
     location /pyroscope {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1699,7 +1708,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # must match nginx.conf's access_log exactly; see /telemetry above.
         access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         # pyroscope-dotnet never compresses its uploads, and one upload holds
         # every sample of a 15s window: at roughly 100 CPU samples per busy
@@ -1714,7 +1723,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
     location /source-maps {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1734,12 +1743,12 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # must match nginx.conf's access_log exactly; see /telemetry above.
         access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /dsyms {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1760,12 +1769,12 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # must match nginx.conf's access_log exactly; see /telemetry above.
         access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location ^~ /opentelemetry.proto.collector. {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app_grpc grpc://${SERVER_APP_HOSTNAME}:4317;
+        set $backend_ingest_grpc grpc://${SERVER_INGEST_HOSTNAME}:4317;
 
         # Operator-controllable ingest logging, enabled by default. Parameters
         # must match nginx.conf's access_log exactly; see /telemetry above.
@@ -1792,7 +1801,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # when PROVISION_SSL is on, and offers h2 unless NGINX_HTTP2 is off.
         client_max_body_size 4M;
 
-        grpc_pass ${BACKEND_APP_GRPC_TARGET};
+        grpc_pass ${BACKEND_INGEST_GRPC_TARGET};
     }
 
     location /notification {
@@ -1814,7 +1823,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
     location /fluentd/logs {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1833,12 +1842,12 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
 
         rewrite ^/fluentd/logs(.*)$ /fluentd/v1/logs$1 break;
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /syslog/v1/logs {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1855,7 +1864,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # Matches LARGE_REQUEST_BODY_LIMIT (50 MiB) on Syslog ingest.
         client_max_body_size 50M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     # Splunk's HTTP Event Collector (the App's compatible ingest endpoint,
@@ -1868,7 +1877,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # sized like /telemetry, where the same router also answers.
     location /services/collector {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1881,12 +1890,12 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
         client_max_body_size 4M;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
     location /probe-ingest {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1896,7 +1905,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         client_max_body_size 50M;
     }
@@ -1904,7 +1913,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # For backward compatibility with probes that are already deployed
     location /ingestor {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1914,14 +1923,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         client_max_body_size 50M;
     }
 
     location /server-monitor {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -1931,7 +1940,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         client_max_body_size 50M;
     }
@@ -2460,7 +2469,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # HTTP(S) ports as everything else, so no extra network surface.
     location /mqtt {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -2470,7 +2479,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         # MQTT keepalive (PINGREQ) intervals are device-controlled and
         # often sparse — allow idle gaps well past the 60s default so
@@ -2501,7 +2510,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
     location /heartbeat {
         resolver ${NGINX_RESOLVER} valid=30s;
-        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -2512,7 +2521,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         rewrite ^/heartbeat(.*)$ /incoming-request$1 break;
-        proxy_pass ${BACKEND_APP_TARGET};
+        proxy_pass ${BACKEND_INGEST_TARGET};
 
         client_max_body_size 50M;
     }

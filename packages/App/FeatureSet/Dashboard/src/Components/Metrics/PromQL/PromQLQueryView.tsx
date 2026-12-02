@@ -156,6 +156,38 @@ const drawableSeries: (result: PrometheusResult) => Array<PrometheusSeries> = (
   return result.series;
 };
 
+export interface PromQLTextSelection {
+  start: number;
+  end: number;
+}
+
+/**
+ * Insert a picked metric name at the editor's current selection cursor (or
+ * replace a selected range), falling back cleanly to appending when unfocused.
+ */
+export function insertMetricAtSelection(data: {
+  current: string;
+  metric: string;
+  selection: PromQLTextSelection | null;
+}): { value: string; caret: number } {
+  if (!data.selection) {
+    const trimmed: string = data.current.trimEnd();
+    const value: string = trimmed ? `${trimmed} ${data.metric}` : data.metric;
+    return { value, caret: value.length };
+  }
+
+  const start: number = Math.max(
+    0,
+    Math.min(data.selection.start, data.current.length),
+  );
+  const end: number = Math.max(
+    start,
+    Math.min(data.selection.end, data.current.length),
+  );
+  const value: string = `${data.current.slice(0, start)}${data.metric}${data.current.slice(end)}`;
+  return { value, caret: start + data.metric.length };
+}
+
 export interface ComponentProps {
   // The query the tab opens with: a link's ?query=, or none.
   initialQuery?: string | undefined;
@@ -241,6 +273,31 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
   // The query the result on screen is for, so a new window or view reruns it.
   const ranQueryRef: React.MutableRefObject<string | null> = useRef(null);
   const runSequenceRef: React.MutableRefObject<number> = useRef(0);
+  const editorContainerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const lastSelectionRef: React.MutableRefObject<PromQLTextSelection | null> =
+    useRef<PromQLTextSelection | null>(null);
+
+  const getEditorTextArea: () => HTMLTextAreaElement | null =
+    (): HTMLTextAreaElement | null => {
+      return editorContainerRef.current?.querySelector("textarea") || null;
+    };
+
+  const captureEditorSelection: () => void = (): void => {
+    const textarea: HTMLTextAreaElement | null = getEditorTextArea();
+    if (!textarea) {
+      return;
+    }
+    if (
+      typeof textarea.selectionStart === "number" &&
+      typeof textarea.selectionEnd === "number"
+    ) {
+      lastSelectionRef.current = {
+        start: textarea.selectionStart,
+        end: textarea.selectionEnd,
+      };
+    }
+  };
 
   useEffect(() => {
     PromQLQueryUtil.getMetricNames()
@@ -357,10 +414,43 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    setQuery((current: string): string => {
-      const trimmed: string = current.trimEnd();
-      return trimmed ? `${trimmed} ${value}` : value;
+    const textarea: HTMLTextAreaElement | null = getEditorTextArea();
+    const isEditorFocused: boolean = Boolean(
+      textarea &&
+        typeof document !== "undefined" &&
+        document.activeElement === textarea,
+    );
+    const activeSelection: PromQLTextSelection | null =
+      isEditorFocused &&
+      textarea &&
+      typeof textarea.selectionStart === "number" &&
+      typeof textarea.selectionEnd === "number"
+        ? { start: textarea.selectionStart, end: textarea.selectionEnd }
+        : lastSelectionRef.current;
+
+    const inserted: { value: string; caret: number } = insertMetricAtSelection({
+      current: query,
+      metric: value,
+      selection: activeSelection,
     });
+
+    setQuery(inserted.value);
+
+    if (activeSelection && textarea) {
+      lastSelectionRef.current = {
+        start: inserted.caret,
+        end: inserted.caret,
+      };
+      const restoreCaret: () => void = (): void => {
+        textarea.focus();
+        textarea.setSelectionRange(inserted.caret, inserted.caret);
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(restoreCaret);
+      } else {
+        restoreCaret();
+      }
+    }
   };
 
   const activePromQLQuery: string = (
@@ -470,11 +560,20 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
         }
       >
         <div className="space-y-3">
-          <div onKeyDown={onEditorKeyDown}>
+          <div
+            ref={editorContainerRef}
+            onKeyDown={onEditorKeyDown}
+            onKeyUp={captureEditorSelection}
+            onMouseUp={captureEditorSelection}
+            onSelect={captureEditorSelection}
+            onFocusCapture={captureEditorSelection}
+            onBlurCapture={captureEditorSelection}
+          >
             <TextArea
               value={query}
               onChange={(value: string) => {
                 setQuery(value);
+                captureEditorSelection();
               }}
               placeholder="sum by (job) (rate(http_requests_total[5m]))"
               className={PROMQL_EDITOR_CLASS_NAME}
@@ -571,6 +670,7 @@ const PromQLQueryView: FunctionComponent<ComponentProps> = (
                     title={example.query}
                     className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs text-gray-700 shadow-sm hover:border-indigo-300 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     onClick={() => {
+                      lastSelectionRef.current = null;
                       setQuery(example.query);
                     }}
                   >

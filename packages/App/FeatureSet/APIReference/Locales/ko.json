@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouse 스토리지 용량입니다. 전체 데이터 크기, 노드별 디스크 사용량, 가장 큰 테이블, 샤드별 로컬 테이블 크기를 제공합니다.",
       "clickhouseClusterDesc": "ClickHouse 클러스터 상태입니다. 샤드 연결 가능 여부, 분산 DDL 큐, 레플리카 및 복제 큐 상태, Keeper 연결을 제공합니다. ON CLUSTER 스키마 동기화가 멈춰 있는 상황을 드러내는 것이 바로 이 엔드포인트입니다.",
       "clickhouseTelemetryIngestionDesc": "텔레메트리 수집 처리량입니다. 지난 1분, 1시간, 1일 동안 ClickHouse에 적재된 로그, 메트릭, 트레이스 행의 수를 제공합니다. 파이프라인이 멈췄거나 과도하게 유입되고 있는지 파악하는 데 유용합니다.",
+      "clickhouseTelemetryIngestionByProjectDesc": "프로젝트별로 분류된 텔레메트리 수집 처리량입니다. 각 프로젝트가 ClickHouse에 기록한 로그, 메트릭, 트레이스 행 수를 제공합니다. 트래픽이 많은 테넌트나 예상치 못한 수집 급증을 파악하는 데 유용합니다.",
       "postgresClusterDesc": "Postgres 클러스터 상태입니다. 복제 지연, 슬롯 상태, 커넥션 포화도, 잠금 및 블로킹 부하, 캐시 적중률, 트랜잭션 ID 랩어라운드 여유를 제공합니다.",
       "redisDesc": "Valkey 연결 상태와 사용 중 / 최대 메모리입니다.",
       "instanceHealthLogsDesc": "가장 최근의 인스턴스 상태 이벤트 50개이며 최신순으로 정렬됩니다. 예를 들어 ClickHouse 용량 평가 및 회수 실행 기록이 여기에 해당합니다.",

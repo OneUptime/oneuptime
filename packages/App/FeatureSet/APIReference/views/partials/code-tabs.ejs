@@ -75,7 +75,7 @@
    </div>
    <% } %>
 
-   <div class="scrollbar-hide flex overflow-x-auto border-b code-divider" role="tablist"
+   <div class="scrollbar-hide code-tablist-scroll flex overflow-x-auto border-b code-divider pe-8" role="tablist"
       aria-label="<%= t('ui.codeLanguageTabsAria') %>">
       <% tabs.forEach(function(tab, index){ %>
       <button type="button" role="tab" id="<%= uniqueId %>-tab-<%= tab.id %>"

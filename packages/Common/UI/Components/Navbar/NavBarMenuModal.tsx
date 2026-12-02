@@ -157,6 +157,14 @@ export interface ComponentProps {
     | ((query: string, closeMenu: () => void) => ReactElement)
     | undefined;
   /*
+   * Optional action drawn continuously in a footer bar whenever a search query
+   * is non-empty (both when products match and when none do), e.g. to bridge
+   * from the Products menu to the full Cmd/Ctrl+K command palette (#11991).
+   */
+  searchFooterAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
+  /*
    * Defaults to visible for direct/legacy consumers. Dashboard hides it when
    * its command palette owns Cmd/Ctrl+K instead of this products menu.
    */
@@ -280,6 +288,11 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const [activeKey, setActiveKey] = useState<string | undefined>(undefined);
   // Drives the open transition (fade + scale-in) on the first paint.
   const [isShown, setIsShown] = useState<boolean>(false);
+  // Subtle inline confirmation shown after pinning or unpinning a product.
+  const [pinFeedback, setPinFeedback] = useState<string>("");
+  const pinFeedbackTimerRef: React.MutableRefObject<ReturnType<
+    typeof setTimeout
+  > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
   /*
    * The products opened from this menu before, the most recent first, read
    * once when the menu opens (NavBarRecentProducts.ts).
@@ -594,6 +607,14 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
   useEffect(() => {
     inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pinFeedbackTimerRef.current) {
+        clearTimeout(pinFeedbackTimerRef.current);
+      }
+    };
   }, []);
 
   // Keep the active cell scrolled into view as the selection moves.
@@ -926,6 +947,18 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
               onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 event.stopPropagation();
                 props.onTogglePin?.(item);
+                const feedback: string = translator.translateTemplate(
+                  isPinned ? "Unpinned {{product}}" : "Pinned {{product}}",
+                  { product: title },
+                );
+                setPinFeedback(feedback);
+                if (pinFeedbackTimerRef.current) {
+                  clearTimeout(pinFeedbackTimerRef.current);
+                }
+                pinFeedbackTimerRef.current = setTimeout(() => {
+                  setPinFeedback("");
+                  pinFeedbackTimerRef.current = null;
+                }, 2500);
               }}
               className={`block rounded-md p-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 isPinned ? "text-indigo-600" : "text-gray-400"
@@ -1121,6 +1154,24 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const foldableCategories: Array<string> = groups
+    .filter((group: MenuGroup): boolean => {
+      return Boolean(group.toggle);
+    })
+    .map((group: MenuGroup): string => {
+      return group.title;
+    });
+  const canShowExpandCollapseToggle: boolean =
+    !isSearching && folds.isEnabled && foldableCategories.length > 1;
+  const areAllCategoriesOpen: boolean =
+    canShowExpandCollapseToggle &&
+    foldableCategories.every((category: string): boolean => {
+      return folds.isOpen(category);
+    });
+  const canShowPinStatus: boolean = Boolean(props.onTogglePin);
+  const showToolbarStrip: boolean =
+    canShowPinStatus || canShowExpandCollapseToggle;
+
   return (
     <div
       className="relative z-50"
@@ -1220,6 +1271,69 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
               ) : null}
             </div>
 
+            {/* Pinned-count status, inline pin feedback, and Expand/Collapse all */}
+            {showToolbarStrip && (
+              <div
+                data-testid="navbar-menu-toolbar"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-gray-50/60 px-5 py-2"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  {canShowPinStatus && (
+                    <span
+                      data-testid="navbar-menu-pin-count"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-gray-600"
+                    >
+                      <Icon
+                        icon={IconProp.Pin}
+                        className="h-3.5 w-3.5 flex-none text-gray-400"
+                      />
+                      <span>
+                        {translator.translateTemplate(
+                          "{{pinned}}/{{max}} pinned",
+                          {
+                            pinned: translator.formatNumber(pinnedKeys.length),
+                            max: translator.formatNumber(MAX_PINNED_PRODUCTS),
+                          },
+                        )}
+                      </span>
+                    </span>
+                  )}
+                  {pinFeedback && (
+                    <span
+                      data-testid="navbar-menu-pin-feedback"
+                      role="status"
+                      aria-live="polite"
+                      className="ou-animate-fade-in text-xs font-medium text-emerald-700"
+                    >
+                      {pinFeedback}
+                    </span>
+                  )}
+                </div>
+                {canShowExpandCollapseToggle && (
+                  <button
+                    type="button"
+                    data-testid="navbar-menu-toggle-all"
+                    onMouseDown={(
+                      event: React.MouseEvent<HTMLButtonElement>,
+                    ) => {
+                      event.preventDefault();
+                    }}
+                    onClick={() => {
+                      folds.setAllOpen(
+                        foldableCategories,
+                        !areAllCategoriesOpen,
+                      );
+                    }}
+                    className="ms-auto inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    {areAllCategoriesOpen
+                      ? tx("Collapse all")
+                      : tx("Expand all")}
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Body */}
             <div
               ref={listboxRef}
@@ -1276,6 +1390,16 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 })
               )}
             </div>
+
+            {/* Persistent Cmd+K search bridge while typing */}
+            {isSearching && props.searchFooterAction && (
+              <div
+                data-testid="navbar-menu-search-footer"
+                className="border-t border-gray-100 bg-gray-50/80 px-5 py-2.5"
+              >
+                {props.searchFooterAction(query.trim(), props.onClose)}
+              </div>
+            )}
 
             {/* Footer */}
             {props.footer && (

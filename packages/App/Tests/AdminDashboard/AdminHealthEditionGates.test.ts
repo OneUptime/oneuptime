@@ -927,15 +927,24 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "clickhouseTelemetryIngestion",
           "components",
           "config",
+          "configWarnings",
+          "doctor",
           "generatedAt",
+          "globalProbesBehind",
           "instance",
           "logs",
           "migrations",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",
+          "postgresReadReplica",
+          "postgresSessionDiagnostics",
+          "probeFleetDiagnostics",
+          "probeWorkRefusals",
           "queueDiagnostics",
           "runtime",
+          "tlsCertificates",
+          "visitorAddresses",
         ].sort(),
       );
       expect(Object.keys(components).sort()).toEqual(
@@ -1132,6 +1141,7 @@ describe("the master admin API reference matches the routes", () => {
       "/clickhouse-capacity": false,
       "/clickhouse-cluster": true,
       "/clickhouse-telemetry-ingestion": true,
+      "/clickhouse-telemetry-ingestion-by-project": true,
       "/postgres-cluster": true,
       "/redis": true,
       "/instance-health-logs": false,
@@ -1159,16 +1169,6 @@ describe("the master admin API reference matches the routes", () => {
     },
   );
 
-  /*
-   * Accepts the master API key but has never been listed in the reference: its
-   * description needs a new pages.masterAdminApis.*Desc string in all 17
-   * APIReference locales. Listed here so the gap stays visible, and so a new
-   * undocumented route still fails this test.
-   */
-  const KNOWN_UNDOCUMENTED_KEY_ROUTES: Array<string> = [
-    "/clickhouse-telemetry-ingestion-by-project",
-  ];
-
   test("documents exactly the GET routes that accept the master API key", () => {
     const keyRoutes: Array<string> = routeLayers()
       .filter((layer: RouteLayer): boolean => {
@@ -1181,9 +1181,6 @@ describe("the master admin API reference matches the routes", () => {
       .map((layer: RouteLayer): string => {
         return String(layer.route?.path).replace(":queueName", "{queueName}");
       })
-      .filter((path: string): boolean => {
-        return !KNOWN_UNDOCUMENTED_KEY_ROUTES.includes(path);
-      })
       .sort();
 
     expect(keyRoutes).toEqual(
@@ -1191,13 +1188,6 @@ describe("the master admin API reference matches the routes", () => {
         return api.path;
       }).sort(),
     );
-  });
-
-  test("the known undocumented route is still a licensed one", async () => {
-    for (const path of KNOWN_UNDOCUMENTED_KEY_ROUTES) {
-      expect(ENTERPRISE_ROUTES).toContain(path);
-      expect((await get(path)).status).toBe(402);
-    }
   });
 });
 

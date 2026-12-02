@@ -235,16 +235,23 @@ case "${HOST_WITHOUT_PORT_LOWER}" in
   *) export HOST_SERVER_NAME="${HOST_WITHOUT_PORT}" ;;
 esac
 
+# Dedicated ingest tier defaults to the app backend when unset so Docker
+# Compose and single-tier Helm behave identically to a single upstream.
+export SERVER_INGEST_HOSTNAME="${SERVER_INGEST_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
+export INGEST_PORT="${INGEST_PORT:-${APP_PORT}}"
+
 # Upstream connection pooling (keepalive). When enabled, proxy_pass targets the
 # named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
 # `zone` + `resolve` so DNS changes re-resolve automatically without pinning a
 # stale container/pod IP. Set NGINX_UPSTREAM_RESOLVE=false to omit `resolve` if
 # a deployment runs behind a static IP without DNS. When keepalive is disabled,
-# we fall back to the resolver + per-request $backend_app variable already baked
-# into the template.
+# we fall back to the resolver + per-request $backend_app / $backend_ingest
+# variables already baked into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"
+  export BACKEND_INGEST_TARGET="http://backend_ingest"
+  export BACKEND_INGEST_GRPC_TARGET="grpc://backend_ingest_grpc"
   export NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS="${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-64}"
   if [ "${NGINX_UPSTREAM_RESOLVE}" = "false" ] || [ "${NGINX_UPSTREAM_RESOLVE}" = "off" ]; then
     export NGINX_UPSTREAM_SERVER_PARAMS=""
@@ -254,6 +261,8 @@ if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
 else
   export BACKEND_APP_TARGET="\$backend_app"
   export BACKEND_APP_GRPC_TARGET="\$backend_app_grpc"
+  export BACKEND_INGEST_TARGET="\$backend_ingest"
+  export BACKEND_INGEST_GRPC_TARGET="\$backend_ingest_grpc"
   export NGINX_UPSTREAM_SERVER_PARAMS=""
 fi
 

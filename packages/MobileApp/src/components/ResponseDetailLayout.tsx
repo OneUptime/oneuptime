@@ -4,12 +4,14 @@ import {
   ActivityIndicator,
   Animated,
   Pressable,
+  StyleSheet,
   Text,
   View,
   type DimensionValue,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
@@ -215,6 +217,8 @@ export function DetailHeaderIconButton({
           backgroundColor: pressed
             ? theme.colors.backgroundTertiary
             : theme.colors.backgroundElevated,
+          transform: pressed ? [{ scale: 0.95 }] : undefined,
+          ...elevation("card", theme.dark),
         };
       }}
     >
@@ -238,6 +242,71 @@ interface ResponseDetailHeaderProps {
   headerActions?: React.ReactNode;
 }
 
+function getDetailSeverityPalette(
+  severity: string,
+  colors: ReturnType<typeof useTheme>["theme"]["colors"],
+): { text: string; background: string } {
+  const lower: string = severity.trim().toLowerCase();
+  if (
+    lower.includes("critical") ||
+    lower.includes("sev 0") ||
+    lower.includes("sev0") ||
+    lower.includes("p0") ||
+    lower.includes("urgent")
+  ) {
+    return {
+      text: colors.severityCritical,
+      background: colors.severityCriticalBg,
+    };
+  }
+  if (
+    lower.includes("major") ||
+    lower.includes("high") ||
+    lower.includes("sev 1") ||
+    lower.includes("sev1") ||
+    lower.includes("p1")
+  ) {
+    return {
+      text: colors.severityMajor,
+      background: colors.severityMajorBg,
+    };
+  }
+  if (
+    lower.includes("warning") ||
+    lower.includes("medium") ||
+    lower.includes("sev 2") ||
+    lower.includes("sev2") ||
+    lower.includes("p2")
+  ) {
+    return {
+      text: colors.severityWarning,
+      background: colors.severityWarningBg,
+    };
+  }
+  if (
+    lower.includes("minor") ||
+    lower.includes("low") ||
+    lower.includes("sev 3") ||
+    lower.includes("sev3") ||
+    lower.includes("p3")
+  ) {
+    return {
+      text: colors.severityMinor,
+      background: colors.severityMinorBg,
+    };
+  }
+  if (lower.includes("info")) {
+    return {
+      text: colors.severityInfo,
+      background: colors.severityInfoBg,
+    };
+  }
+  return {
+    text: colors.textSecondary,
+    background: colors.backgroundTertiary,
+  };
+}
+
 /** The resource at the top of a detail page: what it is, and where it stands. */
 export function ResponseDetailHeader({
   title,
@@ -251,6 +320,13 @@ export function ResponseDetailHeader({
   headerActions,
 }: ResponseDetailHeaderProps): React.JSX.Element {
   const { theme } = useTheme();
+  const severityPalette: { text: string; background: string } | null = severity
+    ? getDetailSeverityPalette(severity, theme.colors)
+    : null;
+  const useSemanticSeverity: boolean = Boolean(
+    severityPalette &&
+      severityPalette.background !== theme.colors.backgroundTertiary,
+  );
   return (
     <View
       testID="response-detail-header"
@@ -286,26 +362,27 @@ export function ResponseDetailHeader({
             {kind}
           </Text>
           {number ? (
-            <>
-              <View
-                style={{
-                  width: 3,
-                  height: 3,
-                  borderRadius: 2,
-                  backgroundColor: theme.colors.textTertiary,
-                }}
-              />
+            <View
+              style={{
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 2,
+                borderRadius: radius.sm,
+                backgroundColor: theme.colors.backgroundTertiary,
+                borderWidth: 1,
+                borderColor: theme.colors.borderSubtle,
+              }}
+            >
               <Text
                 style={{
-                  ...typography.footnote,
-                  fontWeight: "600",
+                  ...typography.caption,
+                  fontWeight: "700",
                   color: theme.colors.textSecondary,
                   fontVariant: ["tabular-nums"],
                 }}
               >
                 {number}
               </Text>
-            </>
+            </View>
           ) : null}
         </View>
         {headerActions ? (
@@ -386,7 +463,7 @@ export function ResponseDetailHeader({
               </Text>
             </View>
           ) : null}
-          {severity ? (
+          {severity && severityPalette ? (
             <View
               testID="detail-severity-pill"
               style={{
@@ -397,19 +474,27 @@ export function ResponseDetailHeader({
                 paddingHorizontal: spacing.md,
                 paddingVertical: spacing.xs + 2,
                 borderRadius: radius.pill,
-                backgroundColor: theme.colors.backgroundTertiary,
+                backgroundColor: severityPalette.background,
+                borderWidth: 1,
+                borderColor: useSemanticSeverity
+                  ? withAlpha(severityPalette.text, theme.dark ? 0.3 : 0.2)
+                  : theme.colors.borderSubtle,
               }}
             >
               <Ionicons
                 name="flag"
                 size={13}
-                color={severityColor ?? theme.colors.textSecondary}
+                color={
+                  useSemanticSeverity
+                    ? severityPalette.text
+                    : severityColor ?? theme.colors.textSecondary
+                }
               />
               <Text
                 style={{
                   ...typography.subhead,
-                  fontWeight: "600",
-                  color: theme.colors.textSecondary,
+                  fontWeight: "700",
+                  color: severityPalette.text,
                 }}
               >
                 {severity}
@@ -480,16 +565,38 @@ export function ResponseGuidance({
     <View
       testID={testID}
       style={{
-        marginBottom: spacing.xxl,
+        marginBottom: spacing.xl,
         padding: spacing.lg,
         gap: spacing.lg,
         borderRadius: radius.lg,
+        overflow: "hidden",
         backgroundColor: theme.colors.backgroundElevated,
         borderWidth: 1,
         borderColor: theme.colors.borderSubtle,
         ...elevation("card", theme.dark),
       }}
     >
+      <LinearGradient
+        pointerEvents="none"
+        colors={[
+          withAlpha(toneColors.text, theme.dark ? 0.12 : 0.06),
+          "transparent",
+        ]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 0.7 }}
+        style={StyleSheet.absoluteFill}
+      />
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 3,
+          backgroundColor: toneColors.text,
+        }}
+      />
       <View
         style={{
           flexDirection: "row",
@@ -611,6 +718,7 @@ export function ResponseActions({
                 paddingVertical: spacing.md,
                 paddingHorizontal: spacing.lg,
                 borderRadius: radius.md,
+                overflow: "hidden",
                 justifyContent: "center",
                 alignItems: "center",
                 borderWidth: action.primary ? 0 : 1,
@@ -624,9 +732,25 @@ export function ResponseActions({
                     : theme.colors.backgroundElevated,
                 opacity: busy ? 0.65 : 1,
                 transform: [{ scale: pressed && !busy ? 0.98 : 1 }],
+                ...(action.primary && !busy
+                  ? {
+                      boxShadow: theme.dark
+                        ? "0px 4px 14px rgba(142, 149, 251, 0.22)"
+                        : "0px 4px 14px rgba(79, 70, 229, 0.28), 0px 1px 2px rgba(79, 70, 229, 0.16)",
+                    }
+                  : {}),
               };
             }}
           >
+            {action.primary && !busy ? (
+              <LinearGradient
+                pointerEvents="none"
+                colors={["rgba(255, 255, 255, 0.16)", "rgba(0, 0, 0, 0.08)"]}
+                start={{ x: 0.5, y: 0 }}
+                end={{ x: 0.5, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+            ) : null}
             {isActionSpinning ? (
               <ActivityIndicator size="small" color={contentColor} />
             ) : (
@@ -645,6 +769,104 @@ export function ResponseActions({
                 </Text>
               </>
             )}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+export interface CommanderActionItem {
+  testID?: string;
+  label: string;
+  accessibilityLabel: string;
+  icon: IconName;
+  iconColor?: string;
+  emphasized?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}
+
+/**
+ * Symmetrical quick-action tile grid for incident, alert, and episode
+ * commander controls — eliminates ragged multi-row pill clouds while keeping
+ * every target comfortable (>= 48pt tall) across phones and tablets.
+ */
+export function CommanderActionGrid({
+  items,
+  testID,
+}: {
+  items: CommanderActionItem[];
+  testID?: string;
+}): React.JSX.Element | null {
+  const { theme } = useTheme();
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <View
+      testID={testID}
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        gap: spacing.sm,
+        marginBottom: spacing.xl,
+      }}
+    >
+      {items.map((item: CommanderActionItem) => {
+        const tint: string = item.iconColor ?? theme.colors.actionPrimary;
+        return (
+          <Pressable
+            key={item.testID ?? item.label}
+            testID={item.testID}
+            accessibilityRole="button"
+            accessibilityLabel={item.accessibilityLabel}
+            accessibilityState={item.disabled ? { disabled: true } : undefined}
+            disabled={item.disabled}
+            onPress={item.onPress}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                flexBasis: "30%",
+                flexGrow: 1,
+                minWidth: 96,
+                minHeight: 72,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: spacing.sm + 2,
+                borderRadius: radius.md + 2,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: spacing.xs + 2,
+                borderWidth: 1,
+                borderColor: item.emphasized
+                  ? withAlpha(tint, theme.dark ? 0.4 : 0.28)
+                  : theme.colors.borderSubtle,
+                backgroundColor: item.emphasized
+                  ? pressed
+                    ? withAlpha(tint, theme.dark ? 0.24 : 0.16)
+                    : withAlpha(tint, theme.dark ? 0.14 : 0.08)
+                  : pressed
+                    ? theme.colors.backgroundTertiary
+                    : theme.colors.backgroundElevated,
+                opacity: item.disabled ? 0.55 : 1,
+                transform:
+                  pressed && !item.disabled ? [{ scale: 0.97 }] : undefined,
+                ...elevation("card", theme.dark),
+              };
+            }}
+          >
+            <IconBadge name={item.icon} color={tint} size="sm" />
+            <Text
+              numberOfLines={1}
+              style={{
+                ...typography.caption,
+                fontWeight: "600",
+                color: item.emphasized ? tint : theme.colors.textPrimary,
+                textAlign: "center",
+              }}
+            >
+              {item.label}
+            </Text>
           </Pressable>
         );
       })}

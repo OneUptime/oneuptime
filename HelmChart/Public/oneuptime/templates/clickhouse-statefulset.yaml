@@ -258,16 +258,34 @@ spec:
         app.kubernetes.io/component: clickhouse
     spec:
       accessModes: ["ReadWriteOnce"]
-      {{- if .Values.clickhouse.persistence.storageClass }}
+      {{- /*
+        volumeClaimTemplates cannot be changed on a live StatefulSet, so an
+        install that already has this StatefulSet keeps the storage class its
+        data volume was created with -- including none at all. Without this,
+        changing global.storageClass or clickhouse.persistence.storageClass on
+        upgrade fails with "updates to statefulset spec ... are forbidden".
+        lookup returns nothing under `helm template`, so fresh installs take
+        the normal path.
+      */}}
+      {{- $existingStatefulSet := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-clickhouse-shard0" .Release.Name) }}
+      {{- $existingClaim := dict }}
+      {{- range (dig "spec" "volumeClaimTemplates" list $existingStatefulSet) }}
+      {{- if eq (dig "metadata" "name" "" .) "data" }}
+      {{- $existingClaim = . }}
+      {{- end }}
+      {{- end }}
+      {{- if $existingClaim }}
+      {{- if hasKey ($existingClaim.spec | default dict) "storageClassName" }}
+      storageClassName: {{ $existingClaim.spec.storageClassName | quote }}
+      {{- end }}
+      {{- else if .Values.clickhouse.persistence.storageClass }}
       {{- if eq .Values.clickhouse.persistence.storageClass "-" }}
       storageClassName: ""
       {{- else }}
       storageClassName: {{ .Values.clickhouse.persistence.storageClass }}
       {{- end }}
-      {{- else }}
-      {{- if .Values.global.storageClass }}
+      {{- else if .Values.global.storageClass }}
       storageClassName: {{ .Values.global.storageClass }}
-      {{- end }}
       {{- end }}
       resources:
         requests:
