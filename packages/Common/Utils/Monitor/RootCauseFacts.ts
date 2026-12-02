@@ -1,6 +1,7 @@
 import NtpLeapIndicator from "../../Types/Monitor/NtpMonitor/NtpLeapIndicator";
 import {
   formatUnitAmount,
+  getNumberLocale,
   isEnglishDateLanguage,
 } from "../../Types/DateLanguage";
 import NtpMonitorUtil from "../../Types/Monitor/NtpMonitor/NtpMonitorUtil";
@@ -62,7 +63,38 @@ const NTP_MILLISECONDS: RegExp =
 
 const COUNT: RegExp = /^[0-9]{1,9}$/;
 
+// "0%", "12.5%", "100%": a percentage figure as the engine writes it.
+const PERCENT: RegExp = /^([0-9]{1,3}(?:\.[0-9]{1,2})?)%$/;
+
 const STRATUM_WITH_MEANING: RegExp = /^([0-9]{1,3}) \((.+)\)$/;
+
+// The packet-loss percentage a stored value names, when the engine wrote it.
+export const readRootCausePercent: (stored: string) => number | null = (
+  stored: string,
+): number | null => {
+  if (stored.length > MAX_FIGURE_LENGTH) {
+    return null;
+  }
+
+  const match: RegExpExecArray | null = PERCENT.exec(stored);
+
+  if (!match) {
+    return null;
+  }
+
+  const figure: string = match[1] as string;
+  const percent: number = Number(figure);
+
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+    return null;
+  }
+
+  const canonical: string = Number.isInteger(percent)
+    ? String(percent)
+    : Number(percent.toFixed(2)).toString();
+
+  return canonical === figure ? percent : null;
+};
 
 // The response time a stored value names, when the engine wrote exactly it.
 export const readRootCauseResponseTime: (stored: string) => number | null = (
@@ -652,7 +684,9 @@ export const wordRootCauseFact: (data: {
   const value: string = data.value;
 
   switch (data.label) {
-    case "Response Time": {
+    case "Response Time":
+    case "ICMP Response Time":
+    case "SNMP Response Time": {
       const milliseconds: number | null = readRootCauseResponseTime(value);
 
       return milliseconds === null
@@ -660,6 +694,22 @@ export const wordRootCauseFact: (data: {
         : formatMilliseconds(translator, milliseconds, {
             maximumFractionDigits: getResponseTimeFractionDigits(milliseconds),
           });
+    }
+    case "Packet Loss": {
+      const percent: number | null = readRootCausePercent(value);
+
+      if (percent === null) {
+        return null;
+      }
+
+      try {
+        return new Intl.NumberFormat(getNumberLocale(translator.language), {
+          style: "percent",
+          maximumFractionDigits: Number.isInteger(percent) ? 0 : 2,
+        }).format(percent / 100);
+      } catch {
+        return null;
+      }
     }
     case "Attempts":
       return COUNT.test(value) && String(Number(value)) === value

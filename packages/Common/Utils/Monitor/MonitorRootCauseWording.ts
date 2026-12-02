@@ -121,6 +121,11 @@ const FACT_LABELS: ReadonlyArray<string> = [
   translationKey("Request Method"),
   translationKey("Response Status Code"),
   translationKey("Response Time"),
+  translationKey("SNMP Response Time"),
+  translationKey("ICMP Reachability"),
+  translationKey("ICMP Response Time"),
+  translationKey("Packet Loss"),
+  translationKey("Ping Error"),
   translationKey("Timed Out"),
   translationKey("Attempts"),
   translationKey("Failed Phase"),
@@ -151,6 +156,14 @@ const YES_NO_FACTS: ReadonlySet<string> = new Set<string>([
   "Timed Out",
   "Synchronized",
 ]);
+
+// A fact whose value is OneUptime's own Reachable or Unreachable verdict.
+const REACHABILITY_FACTS: ReadonlySet<string> = new Set<string>([
+  "ICMP Reachability",
+]);
+
+// "- Ping Error: <why the device's ICMP ping failed>".
+const PING_ERROR: string = "Ping Error";
 
 const BOLD_LABEL_SET: ReadonlySet<string> = new Set<string>(BOLD_LABELS);
 const FACT_LABEL_SET: ReadonlySet<string> = new Set<string>(FACT_LABELS);
@@ -388,6 +401,22 @@ export default class MonitorRootCauseWording {
             (stored === "Yes" || stored === "No")
           ) {
             value = MonitorRootCauseWording.word(stored, translator);
+          } else if (
+            REACHABILITY_FACTS.has(label) &&
+            (stored === "Reachable" || stored === "Unreachable")
+          ) {
+            value = MonitorRootCauseWording.word(stored, translator);
+          } else if (label === PING_ERROR) {
+            value =
+              MonitorRootCauseWording.wordProbeTimeout(stored, translator) ??
+              MonitorRootCauseWording.wordFactFailureCause({
+                line: line,
+                label: label,
+                stored: stored,
+                translator: translator,
+                setsValuesApart: setsValuesApart,
+              }) ??
+              value;
           } else if (label === FAILED_PHASE) {
             value =
               MonitorRootCauseWording.wordFailedPhase(stored, translator) ??
@@ -487,6 +516,33 @@ export default class MonitorRootCauseWording {
     if (
       !readProbeFailureCause(text) ||
       mdText`**${CAUSE}**: ${text}`.toString() !== data.line
+    ) {
+      return null;
+    }
+
+    return wordProbeFailureCause({
+      translator: data.translator,
+      failureCause: text,
+      options: { setsValuesApart: data.setsValuesApart },
+    });
+  }
+
+  /*
+   * One of the probe's causes with values (ProbeFailureCauses), as the engine
+   * placed it under a Response Snapshot fact ("- Ping Error: ...").
+   */
+  private static wordFactFailureCause(data: {
+    line: string;
+    label: string;
+    stored: string;
+    translator: Translator;
+    setsValuesApart: boolean;
+  }): string | null {
+    const text: string = data.stored.replace(MARKDOWN_ESCAPE, "$1");
+
+    if (
+      !readProbeFailureCause(text) ||
+      mdText`- ${data.label}: ${text}`.toString() !== data.line
     ) {
       return null;
     }
