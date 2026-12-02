@@ -59,7 +59,15 @@ export const BREADCRUMB_ITEM_CLASS_NAME: string =
   "breadcrumb-item min-w-0 max-w-full";
 
 export const BREADCRUMB_LINK_CLASS_NAME: string =
-  "ml-1 min-w-0 text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700 -mt-1";
+  "ml-1 min-w-0 text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700";
+
+/*
+ * The active page at the end of the trail: high-contrast primary text with no
+ * hover colour shift so it reads clearly as the current location rather than a
+ * clickable parent crumb.
+ */
+export const BREADCRUMB_CURRENT_CLASS_NAME: string =
+  "ml-1 min-w-0 text-sm font-medium text-gray-900";
 
 const Breadcrumbs: FunctionComponent<ComponentProps> = ({
   links,
@@ -147,42 +155,49 @@ const Breadcrumbs: FunctionComponent<ComponentProps> = ({
                 key={i}
               >
                 {i === 0 && (
-                  <div className="-mt-1">
+                  <div className="flex min-w-0 items-center">
                     <UILink
                       to={link.to}
-                      className="text-gray-400 hover:text-gray-500 -mt-1"
+                      className="min-w-0 text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700"
                     >
-                      <span className="text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700 -mt-1">
-                        {shownTitle}
-                      </span>
+                      <span>{shownTitle}</span>
                     </UILink>
                   </div>
                 )}
 
-                {i !== 0 && (
-                  <div className="flex min-w-0 items-center">
-                    <Icon
-                      className="h-5 w-5 flex-shrink-0 text-gray-400"
-                      icon={IconProp.ChevronRight}
-                    />
-                    {/*
-                     * The page you are on is text, not a link to itself,
-                     * and says so to a screen reader (aria-current), as
-                     * the side menu's entry for it does.
-                     */}
-                    <UILink
-                      to={
-                        isCurrentPage(link.to)
-                          ? null // Avoid linking to current page
-                          : link.to
-                      }
-                      ariaCurrent={isCurrentPage(link.to) ? "page" : undefined}
-                      className={BREADCRUMB_LINK_CLASS_NAME}
-                    >
-                      {shownTitle}
-                    </UILink>
-                  </div>
-                )}
+                {i !== 0 &&
+                  (() => {
+                    const isCurrent: boolean = isCurrentPage(link.to);
+
+                    return (
+                      <div className="flex min-w-0 items-center">
+                        <Icon
+                          className="h-5 w-5 flex-shrink-0 text-gray-400"
+                          icon={IconProp.ChevronRight}
+                        />
+                        {/*
+                         * The page you are on is text, not a link to itself,
+                         * and says so to a screen reader (aria-current), as
+                         * the side menu's entry for it does.
+                         */}
+                        <UILink
+                          to={
+                            isCurrent
+                              ? null // Avoid linking to current page
+                              : link.to
+                          }
+                          ariaCurrent={isCurrent ? "page" : undefined}
+                          className={
+                            isCurrent
+                              ? BREADCRUMB_CURRENT_CLASS_NAME
+                              : BREADCRUMB_LINK_CLASS_NAME
+                          }
+                        >
+                          {shownTitle}
+                        </UILink>
+                      </div>
+                    );
+                  })()}
               </li>
             );
           })}
