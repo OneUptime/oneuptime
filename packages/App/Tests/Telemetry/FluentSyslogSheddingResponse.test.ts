@@ -18,14 +18,7 @@ import {
   TelemetryIngestionBudgetRefusalKind,
   TelemetryIngestionBudgetScope,
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  jest,
-  test,
-} from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 jest.mock("Common/Server/Infrastructure/Queue", () => {
   return {

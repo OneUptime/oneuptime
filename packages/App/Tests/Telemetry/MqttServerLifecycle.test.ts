@@ -20,14 +20,7 @@ import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
 import logger from "Common/Server/Utils/Logger";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  jest,
-  test,
-} from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 const mockCreateBroker: jest.Mock = jest.fn();
 
@@ -156,7 +149,8 @@ describe("MqttServer graceful shutdown and maxConnections enforcement (#12030)",
       });
 
     // Simulate 2 active WebSocket clients already connected (at cap).
-    const clients: Set<unknown> = wsHandle!.wss.clients as unknown as Set<unknown>;
+    const clients: Set<unknown> = wsHandle!.wss
+      .clients as unknown as Set<unknown>;
     const clientA: { terminate: jest.Mock } = {
       terminate: jest.fn(() => {
         clients.delete(clientA);

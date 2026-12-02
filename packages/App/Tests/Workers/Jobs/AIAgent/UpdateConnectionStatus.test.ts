@@ -509,7 +509,9 @@ describe("AIAgent:UpdateConnectionStatus worker", () => {
       { length: LIMIT_MAX },
       (_value: unknown, index: number): AIAgent => {
         return makeAIAgent({
-          id: new ObjectID(`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
+          id: new ObjectID(
+            `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          ),
           projectId: PROJECT_1_ID,
         });
       },

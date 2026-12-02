@@ -1200,8 +1200,7 @@ export function startWebSocketListener(
   ): void => {
     const url: string = req.url || "";
     const queryIndex: number = url.indexOf("?");
-    const pathname: string =
-      queryIndex === -1 ? url : url.slice(0, queryIndex);
+    const pathname: string = queryIndex === -1 ? url : url.slice(0, queryIndex);
 
     if (pathname !== MQTT_WEBSOCKET_PATH) {
       // Not ours — another listener (e.g. socket.io) handles it.
@@ -1319,11 +1318,13 @@ export async function shutdownMqttServer(
       ? new Promise<void>((resolve: () => void): void => {
           try {
             tcpListener.server.close((err?: Error): void => {
-              if (err && (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") {
-                logger.warn(
-                  `MQTT: error closing TCP server: ${err.message}`,
-                  { service: "telemetry" },
-                );
+              if (
+                err &&
+                (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING"
+              ) {
+                logger.warn(`MQTT: error closing TCP server: ${err.message}`, {
+                  service: "telemetry",
+                });
               }
               resolve();
             });

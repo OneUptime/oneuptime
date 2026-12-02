@@ -16,8 +16,7 @@ import XcpNgPoolService from "../../../Server/Services/XcpNgPoolService";
 import ReceivingCoverage from "../../../Server/Utils/Telemetry/ReceivingCoverage";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
 import { SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES } from "../../../Types/Serverless/ServerlessFunctionStatus";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import type { Mock } from "jest-mock";
+import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
  * Regression suite for issue #12030: all 13 collector disconnect sweepers
@@ -210,11 +209,14 @@ describe("Collector disconnect sweepers execute single unbounded bulk UPDATEs (#
         .spyOn(ReceivingCoverage, "getSilenceCutoff")
         .mockResolvedValue(CUTOFF);
 
-      const query: Mock<
-        (sql: string, params: Array<unknown>) => Promise<unknown>
-      > = jest.fn(async () => {
-        return [];
-      });
+      const query: jest.Mock<
+        Promise<unknown>,
+        [string, Array<unknown>]
+      > = jest.fn(
+        async (_sql: string, _params: Array<unknown>): Promise<unknown> => {
+          return [];
+        },
+      );
 
       jest.spyOn(sweeper.service, "getRepository").mockReturnValue({
         manager: { query },

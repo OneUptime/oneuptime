@@ -9,7 +9,7 @@ import logger from "Common/Server/Utils/Logger";
 import { ExpressRouter, RequestHandler } from "Common/Server/Utils/Express";
 import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "Common/Types/JSON";
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import { beforeEach, describe, expect, test } from "@jest/globals";
 
 jest.mock(
   "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService",
