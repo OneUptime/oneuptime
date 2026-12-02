@@ -66,6 +66,7 @@ import {
   type ExecuteOrQueueResult,
 } from "../api/offlineMutationQueue";
 import { useHaptics } from "../hooks/useHaptics";
+import { useToast } from "../components/Toast";
 import IncidentCard from "../components/IncidentCard";
 import EpisodeCard from "../components/EpisodeCard";
 import SwipeableCard from "../components/SwipeableCard";
@@ -259,6 +260,7 @@ export default function IncidentsScreen({
     refetch: refetchEpisodes,
   } = useAllProjectIncidentEpisodes(recordFilters.filters);
   const { successFeedback, errorFeedback, lightImpact } = useHaptics();
+  const { showToast } = useToast();
   const queryClient: QueryClient = useQueryClient();
 
   /*
@@ -468,8 +470,15 @@ export default function IncidentsScreen({
           if (outcome.status === "completed") {
             await refetch();
             await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+            showToast({
+              message: "Incident acknowledged",
+              tone: "success",
+            });
           } else {
-            Alert.alert("Queued", "Queued — will sync when online.");
+            showToast({
+              message: "Queued — will sync when online",
+              tone: "warning",
+            });
           }
         } catch {
           await errorFeedback();
@@ -490,7 +499,14 @@ export default function IncidentsScreen({
           );
         }
       },
-      [statesMap, successFeedback, errorFeedback, refetch, queryClient],
+      [
+        statesMap,
+        successFeedback,
+        errorFeedback,
+        refetch,
+        queryClient,
+        showToast,
+      ],
     );
 
   const showLoading: boolean =

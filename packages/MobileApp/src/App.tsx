@@ -9,6 +9,7 @@ import { ProjectProvider } from "./hooks/useProject";
 import { queryCachePersistOptions, queryClient } from "./api/queryClient";
 import RootNavigator from "./navigation/RootNavigator";
 import OfflineBanner from "./components/OfflineBanner";
+import { ToastProvider } from "./components/Toast";
 import { WindowLayoutProvider } from "./layout/WindowLayoutProvider";
 import { ProjectSwitcherHost } from "./components/ProjectSwitcher";
 import {
@@ -74,11 +75,13 @@ export default function App(): React.JSX.Element {
           persistOptions={queryCachePersistOptions}
         >
           <ThemeProvider>
-            <AuthProvider>
-              <ProjectProvider>
-                <AppContent />
-              </ProjectProvider>
-            </AuthProvider>
+            <ToastProvider>
+              <AuthProvider>
+                <ProjectProvider>
+                  <AppContent />
+                </ProjectProvider>
+              </AuthProvider>
+            </ToastProvider>
           </ThemeProvider>
         </PersistQueryClientProvider>
       </WindowLayoutProvider>
