@@ -1660,6 +1660,28 @@ autoscaling:
   maxReplicas: 100
   targetCPUUtilizationPercentage: 80
   targetMemoryUtilizationPercentage: 80
+  # Scaling velocity and stabilization behavior for Kubernetes HPAs.
+  # Dampens scale-down flapping during traffic bursts (5m stabilization window,
+  # max 25% scale-down per minute) while still scaling up quickly on surges.
+  # Any tier can override scaleUp or scaleDown under <service>.autoscaling.behavior.
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60
 
 # Pod Disruption Budgets for the stateless OneUptime deployments (app, worker,
 # nginx, home, probes, pgbouncer). A PDB caps how many pods the
