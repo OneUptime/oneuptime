@@ -1,0 +1,197 @@
+<%#
+  The Exceptions triage view in the Dashboard: ExceptionsNavTabs with unresolved
+  badge, search and status filter toolbar, Exceptions over time histogram, and
+  a split two-column layout pairing grouped ExceptionRows with the Crash Point
+  stack trace and AI Explanation for PoolExhaustedError.
+-%>
+<%
+  const histogramBars = [
+    8, 10, 7, 9, 11, 8, 6, 9, 10, 8, 7, 12, 9, 10, 8, 11, 14, 18, 42, 78, 96, 88, 72, 64, 58, 52, 46, 44,
+  ];
+
+  const exceptionGroups = [
+    {
+      title: 'PoolExhaustedError',
+      subtitle: 'Timeout waiting for idle connection',
+      service: 'checkout-api',
+      badges: [
+        { text: 'Unhandled', tone: 'bg-red-50 text-red-700 ring-red-200' },
+        { text: 'Regressed', tone: 'bg-amber-50 text-amber-700 ring-amber-200' },
+      ],
+      stats: '1,482 events · 412 users',
+      sparkline: '0,16 14,15 28,16 42,14 56,5 70,2 84,4 96,6',
+      sparkColor: '#ef4444',
+      selected: true,
+    },
+    {
+      title: "TypeError: Cannot read properties of undefined (reading 'currency')",
+      subtitle: 'src/payments/format.ts:31',
+      service: 'payments-svc',
+      badges: [
+        { text: 'New', tone: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
+      ],
+      stats: '94 events · 31 users',
+      sparkline: '0,16 14,16 28,15 42,14 56,12 70,10 84,11 96,10',
+      sparkColor: '#f59e0b',
+      selected: false,
+    },
+    {
+      title: 'TimeoutError: upstream gRPC deadline exceeded',
+      subtitle: 'src/inventory/client.ts:89',
+      service: 'inventory-svc',
+      badges: [
+        { text: 'Unresolved', tone: 'bg-gray-100 text-gray-600 ring-gray-200' },
+      ],
+      stats: '38 events · 19 users',
+      sparkline: '0,15 14,14 28,16 42,15 56,14 70,13 84,15 96,14',
+      sparkColor: '#9ca3af',
+      selected: false,
+    },
+  ];
+
+  const stackFrames = [
+    {
+      file: 'src/db/pool.ts:48',
+      fn: 'acquireConnection',
+      code: 'throw new PoolExhaustedError(this.max, this.active, this.waiting);',
+      crash: true,
+    },
+    {
+      file: 'src/orders/repo.ts:112',
+      fn: 'OrdersRepository.createOrder',
+      code: 'const client = await this.pool.acquireConnection();',
+      crash: false,
+    },
+    {
+      file: 'src/routes/checkout.ts:64',
+      fn: 'checkoutHandler',
+      code: 'const order = await ordersRepo.createOrder(req.body);',
+      crash: false,
+    },
+  ];
+-%>
+<div role="img" aria-label="The OneUptime Exceptions view filtered to status:unresolved over the past 24 hours, with 4 active exceptions and a spike histogram. The left column lists three grouped exceptions led by PoolExhaustedError on checkout-api (Unhandled, Regressed, 1,482 events, 412 users), while the right detail panel shows the crash point stack trace at src/db/pool.ts:48 in acquireConnection, Resolve and Fix with AI buttons, and an AI Explanation linking the regression to Release 2026.09.14-2 setting DB_POOL_MAX=10.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Exceptions</span></div>
+
+      <!-- Header + ExceptionsNavTabs -->
+      <div class="mt-1 flex items-center justify-between gap-3">
+        <p class="text-[17px] font-semibold text-gray-950">Exceptions</p>
+        <div class="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-0.5 text-[11px]">
+          <span class="inline-flex items-center gap-1.5 rounded-md bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-700">Exceptions <span class="rounded-full bg-red-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white">4</span></span>
+          <span class="rounded-md px-2.5 py-1 text-gray-500">Insights</span>
+          <span class="rounded-md px-2.5 py-1 text-gray-500">AI</span>
+          <span class="rounded-md px-2.5 py-1 text-gray-500">Settings</span>
+          <span class="rounded-md px-2.5 py-1 text-gray-500">Setup Guide</span>
+        </div>
+      </div>
+
+      <!-- Toolbar -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white p-2.5 text-[10.5px]">
+        <div class="flex min-w-0 flex-1 items-center gap-2">
+          <div class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/80 px-2.5 py-1 font-mono text-[10.5px] text-gray-700">
+            <svg class="h-3.5 w-3.5 flex-none text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" /></svg>
+            <span class="truncate">status:unresolved</span>
+          </div>
+          <span class="inline-flex flex-none items-center rounded-md border border-gray-200 bg-gray-50 p-0.5">
+            <span class="rounded bg-white px-2 py-0.5 font-medium text-indigo-700 shadow-sm">Unresolved</span>
+            <span class="px-2 py-0.5 text-gray-500">Resolved</span>
+            <span class="px-2 py-0.5 text-gray-500">Archived</span>
+            <span class="px-2 py-0.5 text-gray-500">All</span>
+          </span>
+        </div>
+        <div class="flex flex-none items-center gap-1.5">
+          <span class="rounded-md border border-gray-200 px-2 py-1 text-gray-600">Past 24 hours</span>
+          <span class="rounded-md border border-gray-200 px-2 py-1 font-medium text-gray-700">Create monitor</span>
+        </div>
+      </div>
+
+      <!-- Exceptions over time histogram -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5">
+        <div class="flex items-center justify-between text-[10.5px]">
+          <span class="font-semibold text-gray-900">Exceptions over time</span>
+          <span class="font-mono text-[10px] text-rose-600">1,614 events · spike after v2026.09.14-2</span>
+        </div>
+        <div class="mt-2 flex h-[38px] items-end gap-[4px]">
+          <% histogramBars.forEach(function (height, index) { -%>
+          <span class="flex-1 rounded-t-[2px] <%= index >= 18 ? 'bg-rose-500' : 'bg-orange-300' %>" style="height: <%= height %>%;"></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Split 2-Column Body -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Exception Groups -->
+        <div class="col-span-5 divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <% exceptionGroups.forEach(function (exc) { -%>
+          <div class="px-3.5 py-3 <%= exc.selected ? 'bg-indigo-50/50 border-l-2 border-indigo-600' : '' %>">
+            <div class="flex items-start justify-between gap-2">
+              <p class="truncate text-[11.5px] font-semibold text-gray-950"><%= exc.title %></p>
+              <svg class="h-4 w-12 flex-none" viewBox="0 0 96 20">
+                <polyline fill="none" stroke="<%= exc.sparkColor %>" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="<%= exc.sparkline %>" />
+              </svg>
+            </div>
+            <p class="mt-0.5 truncate font-mono text-[9.5px] text-gray-500"><%= exc.subtitle %></p>
+            <div class="mt-2 flex flex-wrap items-center gap-1">
+              <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[9.5px] text-gray-700"><%= exc.service %></span>
+              <% exc.badges.forEach(function (badge) { -%>
+              <span class="rounded px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= badge.tone %>"><%= badge.text %></span>
+              <% }); -%>
+            </div>
+            <p class="mt-1.5 font-mono text-[10px] text-gray-500"><%= exc.stats %></p>
+          </div>
+          <% }); -%>
+        </div>
+
+        <!-- Right: Selected Exception Detail -->
+        <div class="col-span-7 flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-3.5">
+          <div>
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="truncate text-[13.5px] font-semibold text-gray-950">PoolExhaustedError</p>
+                <p class="mt-0.5 truncate font-mono text-[10.5px] text-gray-600">Timeout waiting for idle connection</p>
+              </div>
+              <div class="flex flex-none items-center gap-1.5">
+                <span class="rounded-md bg-indigo-600 px-2.5 py-1 text-[10.5px] font-medium text-white shadow-sm">Resolve</span>
+                <span class="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10.5px] font-medium text-indigo-700">
+                  <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+                  Fix with AI
+                </span>
+              </div>
+            </div>
+
+            <!-- Crash Point Stack Trace -->
+            <div class="mt-3 overflow-hidden rounded-lg border border-gray-200">
+              <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-3 py-1.5 text-[10px]">
+                <span class="font-semibold text-gray-700">Crash Point · Stack Trace</span>
+                <span class="font-mono text-gray-400">checkout-api · v2026.09.14-2</span>
+              </div>
+              <div class="divide-y divide-gray-100 font-mono text-[10px]">
+                <% stackFrames.forEach(function (frame) { -%>
+                <div class="px-3 py-2 <%= frame.crash ? 'bg-rose-50/80 border-l-2 border-rose-500' : '' %>">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="truncate font-semibold <%= frame.crash ? 'text-rose-700' : 'text-gray-800' %>"><%= frame.file %></span>
+                    <span class="truncate text-gray-500">in <%= frame.fn %></span>
+                  </div>
+                  <p class="mt-1 truncate text-[9.5px] <%= frame.crash ? 'text-rose-900' : 'text-gray-500' %>"><%= frame.code %></p>
+                </div>
+                <% }); -%>
+              </div>
+            </div>
+          </div>
+
+          <!-- AI Explanation Strip -->
+          <div class="mt-3 flex items-start gap-2 rounded-lg bg-indigo-50/80 px-3 py-2 ring-1 ring-inset ring-indigo-200">
+            <span class="mt-0.5 flex h-4 w-4 flex-none items-center justify-center rounded bg-indigo-600 text-white">
+              <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+            </span>
+            <p class="text-[10.5px] leading-snug text-indigo-950"><span class="font-semibold text-indigo-700">AI Explanation:</span> Release <span class="font-mono font-semibold">2026.09.14-2</span> set <span class="font-mono font-semibold">DB_POOL_MAX=10</span>, exhausting idle slots under checkout traffic.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

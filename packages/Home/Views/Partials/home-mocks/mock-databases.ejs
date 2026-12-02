@@ -1,0 +1,215 @@
+<%#
+  The Databases fleet page in the Dashboard: 4-tile summary strip, a Needs
+  attention card flagging orders-db-primary and sessions-redis, and the fleet
+  table spanning all five discovery sources. Drawn after the real Databases
+  list and DatabaseServerSummaryStrip.
+-%>
+<%
+  const summaryTiles = [
+    { label: 'Databases', value: '5', note: 'from traces, clusters & collector', dot: 'bg-emerald-500', bar: null },
+    { label: 'Seen recently', value: '5', note: 'in the last 15 min', dot: 'bg-emerald-500', bar: null },
+    { label: 'Engine metrics', value: '4', note: '80% of databases', dot: null, bar: 'w-[80%] bg-indigo-500' },
+    { label: 'Without engine metrics', value: '1', note: 'trace-discovered only', dot: 'bg-amber-500', bar: null },
+  ];
+
+  const attentionItems = [
+    {
+      engine: 'PostgreSQL',
+      engineTone: 'bg-sky-50 text-sky-700 ring-sky-200',
+      name: 'orders-db-primary',
+      detail: 'Connections at 96/100 (96%) · p95 query latency 412 ms',
+      severity: 'Critical',
+      bar: 'bg-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      engine: 'Redis',
+      engineTone: 'bg-rose-50 text-rose-700 ring-rose-200',
+      name: 'sessions-redis',
+      detail: 'Memory at 86% of maxmemory',
+      severity: 'Warning',
+      bar: 'bg-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+  ];
+
+  const databasesList = [
+    {
+      name: 'orders-db-primary',
+      endpoint: '10.0.4.12:5432',
+      status: 'Degraded',
+      statusPill: 'bg-amber-50 text-amber-700 ring-amber-200',
+      statusDot: 'bg-amber-500',
+      engine: 'PostgreSQL',
+      version: '16.4',
+      source: 'OpenTelemetry Collector',
+      sourcePill: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
+      perf: '412 ms · 3.4k/s',
+      perfTone: 'text-amber-700 font-semibold',
+    },
+    {
+      name: 'sessions-redis',
+      endpoint: '10.0.4.18:6379',
+      status: 'Degraded',
+      statusPill: 'bg-amber-50 text-amber-700 ring-amber-200',
+      statusDot: 'bg-amber-500',
+      engine: 'Redis',
+      version: '7.4',
+      source: 'Kubernetes',
+      sourcePill: 'bg-sky-50 text-sky-700 ring-sky-200',
+      perf: '1.4 ms · 18.2k/s',
+      perfTone: 'text-gray-700',
+    },
+    {
+      name: 'catalog-mysql',
+      endpoint: '10.0.5.21:3306',
+      status: 'Healthy',
+      statusPill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      statusDot: 'bg-emerald-500',
+      engine: 'MySQL',
+      version: '8.4',
+      source: 'Docker',
+      sourcePill: 'bg-cyan-50 text-cyan-700 ring-cyan-200',
+      perf: '8.6 ms · 1.9k/s',
+      perfTone: 'text-gray-700',
+    },
+    {
+      name: 'analytics-ch',
+      endpoint: 'clickhouse.internal:9000',
+      status: 'Healthy',
+      statusPill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      statusDot: 'bg-emerald-500',
+      engine: 'ClickHouse',
+      version: '24.8',
+      source: 'Application traces',
+      sourcePill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      perf: '34 ms · 620/s',
+      perfTone: 'text-gray-700',
+    },
+    {
+      name: 'archive-mongo',
+      endpoint: '10.0.8.40:27017',
+      status: 'Healthy',
+      statusPill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      statusDot: 'bg-emerald-500',
+      engine: 'MongoDB',
+      version: '7.0',
+      source: 'Added manually',
+      sourcePill: 'bg-gray-100 text-gray-600 ring-gray-200',
+      perf: '11 ms · 290/s',
+      perfTone: 'text-gray-700',
+    },
+  ];
+-%>
+<div role="img" aria-label="The Databases page in OneUptime for Acme Commerce showing 5 discovered databases, all 5 seen in the last 15 minutes, 4 with engine metrics and 1 trace-discovered only. Needs attention highlights PostgreSQL orders-db-primary with connections at 96 of 100 and 412 ms p95 query latency, and Redis sessions-redis at 86% of maxmemory. The databases table lists orders-db-primary from OpenTelemetry Collector, sessions-redis from Kubernetes, catalog-mysql from Docker, analytics-ch from Application traces, and archive-mongo added manually.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Databases</span></div>
+      <div class="mt-1 flex items-center justify-between gap-3">
+        <div>
+          <p class="text-[17px] font-semibold text-gray-950">Databases</p>
+          <p class="text-[11px] text-gray-500">Auto-discovered from traces, clusters and engine collectors.</p>
+        </div>
+        <div class="flex flex-none items-center gap-2">
+          <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] text-gray-600">
+            <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+            Past 1 hour
+          </span>
+          <span class="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm">
+            <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+            Add Database
+          </span>
+        </div>
+      </div>
+
+      <!-- 4-Tile DatabaseServerSummaryStrip -->
+      <div class="mt-3 grid grid-cols-4 divide-x divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <% summaryTiles.forEach(function (tile) { -%>
+        <div class="px-3.5 py-3">
+          <p class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <% if (tile.bar) { -%>
+          <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>"></div>
+          </div>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.note %></p>
+          <% } else { -%>
+          <p class="mt-1.5 flex items-center gap-1.5 truncate text-[10px] text-gray-500"><span class="h-1.5 w-1.5 flex-none rounded-full <%= tile.dot %>"></span><span class="truncate"><%= tile.note %></span></p>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2.5">
+          <div class="flex items-center gap-2">
+            <p class="text-[13px] font-semibold text-gray-950">Needs attention</p>
+            <span class="text-[11px] text-gray-400">Live threshold &amp; latency signals</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200"><span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>1 critical</span>
+            <span class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200"><span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>1 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center gap-3 px-4 py-2.5">
+            <span class="h-7 w-1 flex-none rounded-full <%= item.bar %>"></span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= item.engineTone %>"><%= item.engine %></span>
+                <span class="truncate text-[12px] font-semibold text-gray-950"><%= item.name %></span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-gray-600"><%= item.detail %></p>
+            </div>
+            <span class="flex-none rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= item.badgeTone %>"><%= item.severity %></span>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Databases table -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+          <div class="flex items-center gap-2">
+            <p class="text-[13px] font-semibold text-gray-950">Databases</p>
+            <span class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium tabular-nums text-gray-600">5</span>
+          </div>
+          <div class="flex items-center gap-1.5 text-[10px] text-gray-500">
+            <span class="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5">Engine</span>
+            <span class="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5">Discovered from</span>
+            <span class="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5">Status</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-12 gap-2 border-b border-gray-100 bg-gray-50/80 px-4 py-2 text-[9.5px] font-semibold uppercase tracking-wider text-gray-500">
+          <div class="col-span-4">Name</div>
+          <div class="col-span-2">Status</div>
+          <div class="col-span-2">Engine</div>
+          <div class="col-span-2">Discovered From</div>
+          <div class="col-span-2 text-right">p95 / QPS</div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% databasesList.forEach(function (db) { -%>
+          <div class="grid grid-cols-12 items-center gap-2 px-4 py-2.5 text-[11px]">
+            <div class="col-span-4 min-w-0">
+              <p class="truncate font-semibold text-gray-950"><%= db.name %></p>
+              <p class="truncate font-mono text-[10px] text-gray-500"><%= db.endpoint %></p>
+            </div>
+            <div class="col-span-2">
+              <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= db.statusPill %>"><span class="h-1.5 w-1.5 rounded-full <%= db.statusDot %>"></span><%= db.status %></span>
+            </div>
+            <div class="col-span-2 truncate text-gray-700"><%= db.engine %> <span class="font-mono text-[10px] text-gray-400"><%= db.version %></span></div>
+            <div class="col-span-2 min-w-0">
+              <span class="inline-block max-w-full truncate rounded-md px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= db.sourcePill %>"><%= db.source %></span>
+            </div>
+            <div class="col-span-2 text-right font-mono text-[10.5px] tabular-nums <%= db.perfTone %>"><%= db.perf %></div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

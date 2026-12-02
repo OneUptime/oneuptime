@@ -59,119 +59,12 @@
             </div>
           </div>
 
-          <!-- Hero visual - Trace + correlated signals mockup -->
+          <!-- The product, on a stage -->
           <div class="mt-16 sm:mt-20">
-            <div class="relative mx-auto max-w-5xl">
-              <div class="rounded-xl bg-gray-900/5 p-1.5 ring-1 ring-gray-900/10">
-                <!-- Observability Dashboard Mockup -->
-                <div class="rounded-lg bg-white shadow-lg overflow-hidden">
-                  <!-- Header bar -->
-                  <div class="bg-gray-50 px-6 py-3 flex items-center justify-between border-b border-gray-200">
-                    <div class="flex items-center gap-3">
-                      <div class="flex gap-1.5">
-                        <div class="w-3 h-3 rounded-full bg-red-400"></div>
-                        <div class="w-3 h-3 rounded-full bg-yellow-400"></div>
-                        <div class="w-3 h-3 rounded-full bg-green-400"></div>
-                      </div>
-                      <div class="flex items-center gap-2">
-                        <%- include('./Partials/icons/observability', {iconClass: 'h-4 w-4'}) %>
-                        <span class="text-sm text-gray-700 font-semibold">Trace &middot; POST /api/checkout</span>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-3">
-                      <div class="flex items-center gap-1.5 px-2.5 py-1 bg-white rounded-md border border-gray-200 text-xs text-gray-500">
-                        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        842 ms &middot; 14 spans
-                      </div>
-                      <span class="flex items-center gap-1.5 px-2.5 py-1 bg-red-50 rounded-md text-xs font-medium text-red-600 border border-red-200">
-                        <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-                        error
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- Dashboard content -->
-                  <div class="p-5">
-                    <!-- Waterfall -->
-                    <div class="bg-white rounded-lg border border-gray-200 shadow-sm p-4 mb-4">
-                      <div class="text-sm font-semibold text-gray-800 mb-3">Waterfall</div>
-                      <div class="space-y-2">
-                        <div class="flex items-center gap-3">
-                          <span class="w-32 text-[11px] font-mono text-gray-600 truncate">web-frontend</span>
-                          <div class="flex-1 relative h-4 bg-gray-50 rounded">
-                            <div class="absolute h-4 rounded bg-indigo-400" style="left:0%;width:96%"></div>
-                          </div>
-                          <span class="w-14 text-right text-[10px] text-gray-400">842 ms</span>
-                        </div>
-                        <div class="flex items-center gap-3">
-                          <span class="w-32 text-[11px] font-mono text-gray-600 truncate">&nbsp;&nbsp;checkout-service</span>
-                          <div class="flex-1 relative h-4 bg-gray-50 rounded">
-                            <div class="absolute h-4 rounded bg-indigo-300" style="left:6%;width:84%"></div>
-                          </div>
-                          <span class="w-14 text-right text-[10px] text-gray-400">718 ms</span>
-                        </div>
-                        <div class="flex items-center gap-3">
-                          <span class="w-32 text-[11px] font-mono text-gray-600 truncate">&nbsp;&nbsp;&nbsp;&nbsp;payments-api</span>
-                          <div class="flex-1 relative h-4 bg-gray-50 rounded">
-                            <div class="absolute h-4 rounded bg-red-400" style="left:22%;width:58%"></div>
-                          </div>
-                          <span class="w-14 text-right text-[10px] text-red-500 font-medium">497 ms</span>
-                        </div>
-                        <div class="flex items-center gap-3">
-                          <span class="w-32 text-[11px] font-mono text-gray-600 truncate">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;postgres</span>
-                          <div class="flex-1 relative h-4 bg-gray-50 rounded">
-                            <div class="absolute h-4 rounded bg-sky-300" style="left:30%;width:12%"></div>
-                          </div>
-                          <span class="w-14 text-right text-[10px] text-gray-400">104 ms</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- Correlated signals row -->
-                    <div class="grid grid-cols-2 gap-3">
-                      <!-- Correlated logs -->
-                      <div class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
-                        <div class="px-4 py-2.5 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
-                          <span class="text-xs font-semibold text-gray-700">Logs for this trace</span>
-                          <span class="text-[10px] text-gray-400">same trace.id</span>
-                        </div>
-                        <div class="divide-y divide-gray-100 font-mono">
-                          <div class="px-4 py-2 text-[10px] text-gray-500"><span class="text-gray-400">14:02:11.204</span> <span class="text-sky-600">INFO</span> charge requested order=8841</div>
-                          <div class="px-4 py-2 text-[10px] text-gray-500"><span class="text-gray-400">14:02:11.688</span> <span class="text-amber-600">WARN</span> upstream retry attempt=2</div>
-                          <div class="px-4 py-2 text-[10px] bg-red-50/50 text-gray-600"><span class="text-gray-400">14:02:11.701</span> <span class="text-red-600 font-bold">ERROR</span> gateway timeout after 450ms</div>
-                        </div>
-                      </div>
-
-                      <!-- Correlated metric + exception -->
-                      <div class="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
-                        <div class="px-4 py-2.5 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
-                          <span class="text-xs font-semibold text-gray-700">payments-api &middot; error rate</span>
-                          <span class="text-[10px] text-red-500 font-medium">&uarr; 4.2%</span>
-                        </div>
-                        <div class="p-3">
-                          <svg viewBox="0 0 400 70" class="w-full h-16">
-                            <defs>
-                              <linearGradient id="obsErrGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                                <stop offset="0%" style="stop-color:#ef4444;stop-opacity:0.2"/>
-                                <stop offset="100%" style="stop-color:#ef4444;stop-opacity:0"/>
-                              </linearGradient>
-                            </defs>
-                            <line x1="0" y1="23" x2="400" y2="23" stroke="#f3f4f6" stroke-width="1"/>
-                            <line x1="0" y1="46" x2="400" y2="46" stroke="#f3f4f6" stroke-width="1"/>
-                            <path d="M0,60 L40,59 L80,60 L120,58 L160,59 L200,57 L240,58 L280,40 L320,22 L360,14 L400,12 L400,70 L0,70 Z" fill="url(#obsErrGrad)"/>
-                            <path d="M0,60 L40,59 L80,60 L120,58 L160,59 L200,57 L240,58 L280,40 L320,22 L360,14 L400,12" fill="none" stroke="#ef4444" stroke-width="2" stroke-linecap="round"/>
-                          </svg>
-                          <div class="mt-2 flex items-center justify-between p-2 bg-red-50 rounded-lg border border-red-100">
-                            <span class="text-[11px] font-mono text-gray-600">GatewayTimeoutError</span>
-                            <span class="text-[10px] text-red-600 font-semibold">28 occurrences &middot; grouped</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              <%# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. -%>
+              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                <%- include('./Partials/home-mocks/mock-observability') -%>
               </div>
             </div>
           </div>
