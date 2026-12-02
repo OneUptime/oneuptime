@@ -6,6 +6,7 @@ import {
   readCustomFieldFiles,
 } from "Common/Types/CustomField/CustomFieldFile";
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   FormSubmissionAnswer,
   readFormSubmissionAnswers,
@@ -301,7 +302,7 @@ export function formatFormSubmissionAnswersForCopy(data: {
   if (answers.length > 0) {
     lines.push("");
     for (const answer of answers) {
-      const valueText: string = getAnswerPlainText(answer) || "—";
+      const valueText: string = getAnswerPlainText(answer) || EMPTY_VALUE_MARK;
       lines.push(`${answer.label}: ${valueText}`);
     }
   }
