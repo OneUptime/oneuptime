@@ -908,6 +908,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
       <div
         ref={setMenuRef}
         id={menuId}
+        data-ou-own-entrance="true"
         /*
          * Once settled the menu carries no transform class at all: a
          * lingering scale would make it the containing block for any

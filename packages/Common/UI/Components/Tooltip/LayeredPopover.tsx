@@ -258,6 +258,64 @@ const getWindowHeight: (element: Element) => number = (
   );
 };
 
+// The window's width, as Popper reads it (the page's viewport).
+const getWindowWidth: (element: Element) => number = (
+  element: Element,
+): number => {
+  const document: Document = element.ownerDocument;
+
+  return (
+    document.documentElement.clientWidth ||
+    document.defaultView?.innerWidth ||
+    0
+  );
+};
+
+const CLIPPING_OVERFLOW_PATTERN: RegExp = /auto|scroll|hidden|clip/;
+
+/*
+ * Whether an ancestor clipping box (a scrolling table, a side panel body, a
+ * card with overflow hidden) has clipped the trigger completely out of view.
+ * Document scroll on html/body is excluded: a popover in the document flow
+ * scrolls with its trigger and remains anchored to it.
+ */
+const isReferenceClippedByAncestor: (reference: Element) => boolean = (
+  reference: Element,
+): boolean => {
+  const view: Window | null = reference.ownerDocument.defaultView;
+
+  if (!view) {
+    return false;
+  }
+
+  const refRect: DOMRect = reference.getBoundingClientRect();
+  const docElement: Element = reference.ownerDocument.documentElement;
+  const body: Element = reference.ownerDocument.body;
+  let parent: Element | null = reference.parentElement;
+
+  while (parent && parent !== body && parent !== docElement) {
+    const style: CSSStyleDeclaration = view.getComputedStyle(parent);
+    const overflow: string = `${style.overflow}${style.overflowX}${style.overflowY}`;
+
+    if (CLIPPING_OVERFLOW_PATTERN.test(overflow)) {
+      const box: DOMRect = parent.getBoundingClientRect();
+
+      if (
+        refRect.bottom <= box.top ||
+        refRect.top >= box.bottom ||
+        refRect.right <= box.left ||
+        refRect.left >= box.right
+      ) {
+        return true;
+      }
+    }
+
+    parent = parent.parentElement;
+  }
+
+  return false;
+};
+
 // The menu: the layer's one child.
 const getMenu: (popper: HTMLElement) => HTMLElement | null = (
   popper: HTMLElement,
@@ -418,6 +476,70 @@ const APPLY_MAX_HEIGHT_MODIFIER: PopperModifier = {
   },
 };
 
+/*
+ * Popper's hide modifier marks data-popper-reference-hidden whenever the
+ * trigger scrolls past the viewport edge, even when no clipping ancestor hides
+ * the trigger and the popover itself is still in view (e.g. scrolling down
+ * slightly to reach an item near the bottom of an open menu). Keep the popover
+ * visible and interactive while the popover intersects the viewport and no
+ * clipping ancestor hides its trigger.
+ */
+const KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER: PopperModifier = {
+  name: "layeredPopoverKeepVisibleInViewport",
+  enabled: true,
+  phase: "beforeWrite",
+  requiresIfExists: ["hide"],
+  fn: ({ state }: { state: PopperState }): void => {
+    const popperAttrs: Record<string, boolean | string> | undefined =
+      state.attributes["popper"];
+
+    if (!popperAttrs || !popperAttrs["data-popper-reference-hidden"]) {
+      return;
+    }
+
+    const reference: Element = state.elements.reference as Element;
+
+    if (!(reference instanceof Element)) {
+      return;
+    }
+
+    if (isReferenceClippedByAncestor(reference)) {
+      return;
+    }
+
+    const popperOffsets: { x: number; y: number } | undefined =
+      state.modifiersData.popperOffsets;
+
+    if (
+      !popperOffsets ||
+      state.rects.popper.width <= 0 ||
+      state.rects.popper.height <= 0
+    ) {
+      return;
+    }
+
+    const refRect: DOMRect = reference.getBoundingClientRect();
+    const popperTop: number =
+      refRect.top + (popperOffsets.y - state.rects.reference.y);
+    const popperBottom: number = popperTop + state.rects.popper.height;
+    const popperLeft: number =
+      refRect.left + (popperOffsets.x - state.rects.reference.x);
+    const popperRight: number = popperLeft + state.rects.popper.width;
+    const viewportWidth: number = getWindowWidth(reference);
+    const viewportHeight: number = getWindowHeight(reference);
+
+    const isPopperInViewport: boolean =
+      popperBottom > 0 &&
+      popperTop < viewportHeight &&
+      popperRight > 0 &&
+      popperLeft < viewportWidth;
+
+    if (isPopperInViewport) {
+      popperAttrs["data-popper-reference-hidden"] = false;
+    }
+  },
+};
+
 const LayeredPopover: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
@@ -500,6 +622,7 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
             },
           },
           getFitToWindowModifier({ preferred: side, gap: gap }),
+          KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER,
           APPLY_MAX_HEIGHT_MODIFIER,
           ANCHOR_WIDTH_MODIFIER,
         ],

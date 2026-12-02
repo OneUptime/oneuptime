@@ -64,6 +64,16 @@
     animation: ou-popover-enter-up var(--ou-duration-fast, 140ms)
       var(--ou-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
   }
+
+  /*
+   * Surfaces that drive their own entrance transition (e.g. MoreMenu's
+   * opacity/scale transition) opt out of the wrapper keyframe so two
+   * competing transform animations never fight each other.
+   */
+  .layered-popover[data-popper-placement]
+    > [data-ou-own-entrance="true"]:first-child {
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
