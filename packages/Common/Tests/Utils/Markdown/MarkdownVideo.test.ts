@@ -74,8 +74,7 @@ describe("MarkdownVideo", () => {
       ).toEqual({
         isVideo: true,
         src: "https://app.example/file/image/access-token/abc",
-        canonicalUrl:
-          "https://app.example/file/image/access-token/abc#video",
+        canonicalUrl: "https://app.example/file/image/access-token/abc#video",
         width: 520,
         hasVideoFragment: true,
       });
@@ -189,9 +188,9 @@ describe("MarkdownVideo", () => {
     });
 
     test("falls back to extension when browser supplies empty or octet-stream type", () => {
-      expect(resolveVideoMimeType({ type: "", name: "Screen Recording.MOV" })).toBe(
-        MimeType.mov,
-      );
+      expect(
+        resolveVideoMimeType({ type: "", name: "Screen Recording.MOV" }),
+      ).toBe(MimeType.mov);
       expect(
         resolveVideoMimeType({
           type: "application/octet-stream",

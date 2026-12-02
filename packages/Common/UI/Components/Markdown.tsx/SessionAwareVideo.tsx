@@ -36,9 +36,7 @@ export interface ComponentProps {
   style?: React.CSSProperties | undefined;
   refreshSession?: RefreshSessionFunction | undefined;
   isSignedIn?: (() => boolean) | undefined;
-  onError?:
-    | ((event: SyntheticEvent<HTMLVideoElement>) => void)
-    | undefined;
+  onError?: ((event: SyntheticEvent<HTMLVideoElement>) => void) | undefined;
 }
 
 const isSafeVideoHref: (url: string | undefined) => url is string = (
@@ -135,7 +133,8 @@ const SessionAwareVideo: FunctionComponent<ComponentProps> = ({
   const labelText: string =
     (alt && alt.trim()) ||
     (title && title.trim()) ||
-    translator.translateText("Video");
+    translator.translateText("Video") ||
+    "Video";
   const openHref: string | null = isSafeVideoHref(currentSrc)
     ? currentSrc
     : isSafeVideoHref(src)

@@ -315,7 +315,10 @@ export const resolveVideoMimeType: (file: VideoFileLike) => MimeType | null = (
 
   const ext: string = getLowerExtension(file.name);
 
-  if (ext && Object.prototype.hasOwnProperty.call(VIDEO_MIME_BY_EXTENSION, ext)) {
+  if (
+    ext &&
+    Object.prototype.hasOwnProperty.call(VIDEO_MIME_BY_EXTENSION, ext)
+  ) {
     return VIDEO_MIME_BY_EXTENSION[ext] || null;
   }
 

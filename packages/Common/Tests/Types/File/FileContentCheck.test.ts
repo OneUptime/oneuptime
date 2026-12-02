@@ -155,12 +155,12 @@ describe("the same bytes under another kind's type fail", () => {
   });
 
   test("classic QuickTime .mov atoms without ftyp pass as mov", () => {
-    expect(
-      check(MimeType.mov, bytes([0x00, 0x00, 0x00, 0x08], "moov")),
-    ).toBe(true);
-    expect(
-      check(MimeType.mov, bytes([0x00, 0x00, 0x00, 0x08], "mdat")),
-    ).toBe(true);
+    expect(check(MimeType.mov, bytes([0x00, 0x00, 0x00, 0x08], "moov"))).toBe(
+      true,
+    );
+    expect(check(MimeType.mov, bytes([0x00, 0x00, 0x00, 0x08], "mdat"))).toBe(
+      true,
+    );
   });
 });
 

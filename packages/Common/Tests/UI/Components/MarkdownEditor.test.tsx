@@ -2650,9 +2650,7 @@ describe("MarkdownEditor without image upload", () => {
     expect(screen.getByTitle("Upload Image")).toBeInTheDocument();
     expect(screen.getByTitle("Upload Video")).toBeInTheDocument();
     expect(document.querySelector('input[type="file"]')).not.toBeNull();
-    expect(
-      screen.getByText(/upload media inline/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/upload media inline/)).toBeInTheDocument();
   });
 
   test("hides the Image and Video buttons, file pickers and upload tip when turned off", () => {

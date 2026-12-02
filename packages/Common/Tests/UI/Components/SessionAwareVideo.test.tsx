@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 
 jest.mock("../../../UI/Utils/User", () => {
   return {
@@ -125,11 +132,7 @@ describe("SessionAwareVideo", () => {
 
   it("hides the external link when showLinksAsText is enabled", () => {
     render(
-      <SessionAwareVideo
-        src={PUBLIC_SRC}
-        alt="Demo"
-        showLinksAsText={true}
-      />,
+      <SessionAwareVideo src={PUBLIC_SRC} alt="Demo" showLinksAsText={true} />,
     );
 
     expect(screen.queryByRole("link", { name: "Open video" })).toBeNull();

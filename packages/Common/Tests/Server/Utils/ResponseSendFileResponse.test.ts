@@ -269,9 +269,9 @@ describe("Response.sendFileResponse", () => {
       { disposition: "attachment" },
     );
 
-    expect(captured.headers["Content-Disposition"]?.startsWith("attachment;")).toBe(
-      true,
-    );
+    expect(
+      captured.headers["Content-Disposition"]?.startsWith("attachment;"),
+    ).toBe(true);
   });
 
   test("serves 206 Partial Content for valid HTTP Range requests (explicit, open-ended, and suffix)", async () => {

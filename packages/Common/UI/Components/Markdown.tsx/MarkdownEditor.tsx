@@ -2671,6 +2671,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     outdent: () => void;
     link: () => void;
     image: () => void;
+    video: () => void;
     code: () => void;
     codeBlock: () => void;
     quote: () => void;

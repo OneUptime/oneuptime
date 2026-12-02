@@ -176,9 +176,7 @@ const isElementRightToLeft: (element: HTMLElement | null) => boolean = (
 const getNaturalMediaSize: (element: HTMLElement) => {
   naturalWidth: number;
   naturalHeight: number;
-} = (
-  element: HTMLElement,
-): { naturalWidth: number; naturalHeight: number } => {
+} = (element: HTMLElement): { naturalWidth: number; naturalHeight: number } => {
   if (element instanceof HTMLImageElement) {
     return {
       naturalWidth: element.naturalWidth || 0,
