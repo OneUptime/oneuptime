@@ -4,6 +4,7 @@ import AnalyticsDatabaseService, {
 import ClickhouseDatabase, {
   ClickhouseClient,
 } from "../../../Server/Infrastructure/ClickhouseDatabase";
+import * as ClusterConfig from "../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
   SQL,
   Statement,
@@ -1117,6 +1118,204 @@ describe("AnalyticsDatabaseService", () => {
         svc.execute("SELECT 1", MigrationExecuteOptions),
       ).rejects.toThrow("ClickHouse migration client is not connected");
       expect(ensureConnectedMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("setColumnCodecIfNotSet and schema metadata primary routing", () => {
+    const originalClusterEnv: string | undefined =
+      process.env["CLICKHOUSE_CLUSTER_NAME"];
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      if (originalClusterEnv === undefined) {
+        delete process.env["CLICKHOUSE_CLUSTER_NAME"];
+      } else {
+        process.env["CLICKHOUSE_CLUSTER_NAME"] = originalClusterEnv;
+      }
+    });
+
+    function buildSplitReplicaService(data?: {
+      primaryCodec?: string;
+      replicaCodec?: string;
+      primaryColumnType?: string;
+      primaryColumnCount?: number;
+    }): {
+      svc: AnalyticsDatabaseService<TestModel>;
+      replicaQuery: jest.Mock;
+      primaryQuery: jest.Mock;
+      primaryCommand: jest.Mock;
+    } {
+      const replicaQuery: jest.Mock = jest.fn(async () => {
+        return {
+          json: async () => {
+            return {
+              data: [{ compression_codec: data?.replicaCodec ?? "" }],
+            };
+          },
+        };
+      });
+      const primaryQuery: jest.Mock = jest.fn(
+        async (params: { query: string }) => {
+          if (params.query.includes("compression_codec")) {
+            return {
+              json: async () => {
+                return {
+                  data: [{ compression_codec: data?.primaryCodec ?? "" }],
+                };
+              },
+            };
+          }
+          if (params.query.includes("SELECT type FROM system.columns")) {
+            return {
+              json: async () => {
+                return {
+                  data: [{ type: data?.primaryColumnType ?? "String" }],
+                };
+              },
+            };
+          }
+          return {
+            json: async () => {
+              return {
+                data: [{ cnt: data?.primaryColumnCount ?? 1 }],
+              };
+            },
+          };
+        },
+      );
+      const primaryCommand: jest.Mock = jest.fn(async () => {
+        return { query_id: "codec-cmd" };
+      });
+
+      const replicaDb: ClickhouseDatabase = {
+        isConnected: jest.fn(() => {
+          return true;
+        }),
+        isReadReplicaDatabase: jest.fn(() => {
+          return true;
+        }),
+        getDataSource: jest.fn(() => {
+          return { query: replicaQuery } as unknown as ClickhouseClient;
+        }),
+        getDatasourceOptions: jest.fn(() => {
+          return { database: "oneuptime" };
+        }),
+      } as unknown as ClickhouseDatabase;
+
+      const primaryMigrationDb: ClickhouseDatabase = {
+        isConnected: jest.fn(() => {
+          return true;
+        }),
+        isReadReplicaDatabase: jest.fn(() => {
+          return false;
+        }),
+        getDataSource: jest.fn(() => {
+          return {
+            query: primaryQuery,
+            command: primaryCommand,
+          } as unknown as ClickhouseClient;
+        }),
+        getDatasourceOptions: jest.fn(() => {
+          return { database: "oneuptime" };
+        }),
+      } as unknown as ClickhouseDatabase;
+
+      const svc: AnalyticsDatabaseService<TestModel> =
+        new AnalyticsDatabaseService<TestModel>({
+          modelType: TestModel,
+          database: replicaDb,
+          ingestDatabase: primaryMigrationDb,
+        });
+      svc.migrationDatabase = primaryMigrationDb;
+      svc.migrationDatabaseClient = primaryMigrationDb.getDataSource();
+
+      return { svc, replicaQuery, primaryQuery, primaryCommand };
+    }
+
+    test("emits ON CLUSTER on ALTER TABLE MODIFY COLUMN CODEC using default and custom cluster names", async () => {
+      delete process.env["CLICKHOUSE_CLUSTER_NAME"];
+      const { svc, replicaQuery, primaryQuery, primaryCommand } =
+        buildSplitReplicaService({ primaryCodec: "" });
+
+      await svc.setColumnCodecIfNotSet({
+        columnName: "column_1",
+        columnType: "String",
+        codec: "ZSTD(1)",
+        expectedCodecValue: "CODEC(ZSTD(1))",
+      });
+
+      expect(primaryQuery).toHaveBeenCalledTimes(1);
+      expect(replicaQuery).not.toHaveBeenCalled();
+      expect(primaryCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query:
+            "ALTER TABLE <table-name>Local ON CLUSTER 'oneuptime' MODIFY COLUMN column_1 String CODEC(ZSTD(1)) SETTINGS mutations_sync=0",
+        }),
+      );
+
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = "analytics-eu";
+      primaryCommand.mockClear();
+
+      await svc.setColumnCodecIfNotSet({
+        columnName: "column_2",
+        columnType: "String",
+        codec: "ZSTD(3)",
+        expectedCodecValue: "CODEC(ZSTD(3))",
+      });
+
+      expect(primaryCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query:
+            "ALTER TABLE <table-name>Local ON CLUSTER 'analytics-eu' MODIFY COLUMN column_2 String CODEC(ZSTD(3)) SETTINGS mutations_sync=0",
+        }),
+      );
+    });
+
+    test("emits no ON CLUSTER clause when onClusterClause() returns empty string", async () => {
+      jest.spyOn(ClusterConfig, "onClusterClause").mockReturnValue("");
+      const { svc, primaryCommand } = buildSplitReplicaService({
+        primaryCodec: "",
+      });
+
+      await svc.setColumnCodecIfNotSet({
+        columnName: "column_1",
+        columnType: "String",
+        codec: "ZSTD(1)",
+        expectedCodecValue: "CODEC(ZSTD(1))",
+      });
+
+      expect(primaryCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query:
+            "ALTER TABLE <table-name>Local MODIFY COLUMN column_1 String CODEC(ZSTD(1)) SETTINGS mutations_sync=0",
+        }),
+      );
+    });
+
+    test("reads getColumnCodec, getColumnDatabaseType, and doesColumnExist from primary migration pool rather than lagging read replica", async () => {
+      const { svc, replicaQuery, primaryQuery, primaryCommand } =
+        buildSplitReplicaService({
+          primaryCodec: "CODEC(ZSTD(1))",
+          replicaCodec: "",
+          primaryColumnType: "LowCardinality(String)",
+          primaryColumnCount: 1,
+        });
+
+      // Primary already has CODEC(ZSTD(1)), even though replica lags with "".
+      await svc.setColumnCodecIfNotSet({
+        columnName: "column_1",
+        columnType: "String",
+        codec: "ZSTD(1)",
+        expectedCodecValue: "CODEC(ZSTD(1))",
+      });
+      expect(primaryCommand).not.toHaveBeenCalled();
+
+      expect(await svc.getColumnDatabaseType("column_1")).toBe(
+        "LowCardinality(String)",
+      );
+      expect(await svc.doesColumnExist("column_1")).toBe(true);
+      expect(primaryQuery).toHaveBeenCalledTimes(3);
+      expect(replicaQuery).not.toHaveBeenCalled();
     });
   });
 });

@@ -1040,12 +1040,23 @@ export default class AnalyticsDatabaseService<
     );
   }
 
+  private getSchemaMetadataQueryOptions():
+    | ClickhouseExecuteOptions
+    | undefined {
+    const hasMigrationClient: boolean = Boolean(
+      this.migrationDatabaseClient || this.migrationDatabase?.getDataSource?.(),
+    );
+
+    return hasMigrationClient ? MigrationExecuteOptions : undefined;
+  }
+
   public async doesColumnExist(columnName: string): Promise<boolean> {
     // Columns live on the physical (local) storage table in cluster mode.
     const tableName: string = getStorageTableName(this.model.tableName);
     const result: { data: Array<JSONObject> } = await (
       await this.executeQuery(
         `SELECT count() as cnt FROM system.columns WHERE database = currentDatabase() AND table = '${tableName}' AND name = '${columnName}'`,
+        this.getSchemaMetadataQueryOptions(),
       )
     ).json();
 
@@ -1059,6 +1070,7 @@ export default class AnalyticsDatabaseService<
     const result: { data: Array<JSONObject> } = await (
       await this.executeQuery(
         `SELECT compression_codec FROM system.columns WHERE database = currentDatabase() AND table = '${tableName}' AND name = '${columnName}'`,
+        this.getSchemaMetadataQueryOptions(),
       )
     ).json();
 
@@ -1082,6 +1094,7 @@ export default class AnalyticsDatabaseService<
     const result: { data: Array<JSONObject> } = await (
       await this.executeQuery(
         `SELECT type FROM system.columns WHERE database = currentDatabase() AND table = '${tableName}' AND name = '${columnName}'`,
+        this.getSchemaMetadataQueryOptions(),
       )
     ).json();
 
@@ -1101,8 +1114,8 @@ export default class AnalyticsDatabaseService<
     expectedCodecValue: string;
   }): Promise<void> {
     /*
-     * MODIFY COLUMN on the local table; ReplicatedMergeTree fans the codec
-     * change out to the other replicas through Keeper.
+     * MODIFY COLUMN on the local table ON CLUSTER so codec updates propagate
+     * across every shard (Keeper only replicates within a single shard).
      */
     const tableName: string = getStorageTableName(this.model.tableName);
     const currentCodec: string = await this.getColumnCodec(data.columnName);
@@ -1116,7 +1129,7 @@ export default class AnalyticsDatabaseService<
     }
 
     await this.execute(
-      `ALTER TABLE ${tableName} MODIFY COLUMN ${data.columnName} ${data.columnType} CODEC(${data.codec}) SETTINGS mutations_sync=0`,
+      `ALTER TABLE ${tableName}${onClusterClause()} MODIFY COLUMN ${data.columnName} ${data.columnType} CODEC(${data.codec}) SETTINGS mutations_sync=0`,
       MigrationExecuteOptions,
     );
     logger.info(
