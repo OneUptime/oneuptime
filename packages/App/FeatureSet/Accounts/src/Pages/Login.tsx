@@ -61,7 +61,8 @@ import React, { ComponentType, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import useAsyncEffect from "use-async-effect";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
-import OtpCodeInput from "Common/UI/Components/OtpCodeInput/OtpCodeInput";
+// A file of its own: drawn only on the second-step verification/enrolment screen.
+import OtpCodeInput from "Common/UI/Components/OtpCodeInput/LazyOtpCodeInput";
 import Clipboard from "Common/UI/Utils/Clipboard";
 import useClipboardCopy, {
   ClipboardCopy,
@@ -83,7 +84,8 @@ import {
 } from "Common/UI/Components/SignInOption/SignInOptionStyle";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import AuthenticatorAppSetupCode from "Common/UI/Components/AuthenticatorAppSetupCode/AuthenticatorAppSetupCode";
+// A file of its own: drawn only during forced two-factor enrolment.
+import AuthenticatorAppSetupCode from "Common/UI/Components/AuthenticatorAppSetupCode/LazyAuthenticatorAppSetupCode";
 import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "Common/Types/SSO/SignInMethods";
 import {
   MAGIC_LINK_ROUTE,
