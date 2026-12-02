@@ -379,7 +379,6 @@ const RunbookRunWithInputsModal: FunctionComponent<ComponentProps> = (
                 setJsonText(value);
               }}
               placeholder={JSON_INPUTS_PLACEHOLDER}
-              isPlaceholderTranslated={true}
             />
           </div>
         )}

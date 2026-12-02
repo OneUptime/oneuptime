@@ -137,4 +137,15 @@ describe("OtpCodeInput", () => {
 
     expect(onComplete).not.toHaveBeenCalled();
   });
+
+  test("renders field errors through FieldError with alert semantics", () => {
+    render(
+      <OtpCodeInput dataTestId="otp" error="Invalid authentication code." />,
+    );
+
+    const errorEl: HTMLElement = screen.getByTestId("error-message");
+    expect(errorEl).toHaveAttribute("role", "alert");
+    expect(errorEl).toHaveTextContent("Invalid authentication code.");
+    expect(errorEl.className).toContain("text-red-700");
+  });
 });
