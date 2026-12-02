@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "在 ChatGPT 中開啟 {{chatgptAppsMenu}}，選擇 {{createApp}}，然後設定下方的伺服器 URL 和標頭：",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "在 ChatGPT 中開啟 {{chatgptAppsMenu}}，選擇 {{createApp}}，然後輸入上方的伺服器 URL。ChatGPT 首次需要您的資料時，會請您登入 OneUptime。",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "新增伺服器，然後執行 {{codexLogin}} 以使用 OneUptime 登入：",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "將以下內容新增到 {{file}}。Windsurf 會開啟 OneUptime 讓您登入："
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "將以下內容新增到 {{file}}。Windsurf 會開啟 OneUptime 讓您登入：",
+  "Checked and reporting operational.": "已檢查並回報運作中。",
+  "Could not resume monitoring": "無法恢復監控",
+  "Currently reporting offline.": "目前回報離線。",
+  "Evaluating criteria": "正在評估條件",
+  "Monitor status summary": "監測器狀態摘要",
+  "Monitoring is turned off.": "監控已關閉。",
+  "Monitoring paused.": "監控已暫停。",
+  "Monitoring resumed.": "監控已恢復。",
+  "Not operational and not offline.": "既非運作中，也非離線。",
+  "Resume Monitoring": "恢復監控",
+  "Running check": "正在執行檢查",
+  "Running check from {{probe}}": "正在從 {{probe}} 執行檢查",
+  "Test Another Probe": "測試其他探測器",
+  "Test progress": "測試進度",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "正在等待探測器執行檢查並回報結果。結果會自動顯示於此。",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}：{{count}}。啟用後會將下方的監測器清單篩選為這些監測器。",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}：{{count}}。正在篩選下方的監測器清單 - 啟用即可移除此篩選。"
 }

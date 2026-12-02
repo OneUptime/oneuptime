@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "ChatGPT에서 {{chatgptAppsMenu}}을(를) 열고 {{createApp}}을(를) 선택한 다음 아래 서버 URL과 헤더를 구성하세요:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "ChatGPT에서 {{chatgptAppsMenu}}을(를) 열고 {{createApp}}을(를) 선택한 다음 위의 서버 URL을 입력하세요. ChatGPT가 처음으로 데이터가 필요할 때 OneUptime에 로그인하라고 요청합니다.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "서버를 추가한 다음 {{codexLogin}}을(를) 실행해 OneUptime으로 로그인하세요:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "{{file}}에 다음을 추가하세요. Windsurf가 OneUptime을 열어 로그인하게 합니다:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "{{file}}에 다음을 추가하세요. Windsurf가 OneUptime을 열어 로그인하게 합니다:",
+  "Checked and reporting operational.": "확인되었으며 정상 작동 중으로 보고됩니다.",
+  "Could not resume monitoring": "모니터링을 재개할 수 없습니다",
+  "Currently reporting offline.": "현재 오프라인으로 보고됩니다.",
+  "Evaluating criteria": "기준 평가 중",
+  "Monitor status summary": "모니터 상태 요약",
+  "Monitoring is turned off.": "모니터링이 꺼져 있습니다.",
+  "Monitoring paused.": "모니터링이 일시 중지되었습니다.",
+  "Monitoring resumed.": "모니터링이 재개되었습니다.",
+  "Not operational and not offline.": "정상 작동도 오프라인도 아닙니다.",
+  "Resume Monitoring": "모니터링 재개",
+  "Running check": "점검 실행 중",
+  "Running check from {{probe}}": "{{probe}}에서 점검 실행 중",
+  "Test Another Probe": "다른 프로브 테스트",
+  "Test progress": "테스트 진행 상황",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "프로브가 점검을 실행하고 결과를 보고할 때까지 기다리고 있습니다. 결과는 여기에 자동으로 표시됩니다.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. 아래 모니터 목록을 이 모니터로 필터링하려면 활성화하세요.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. 아래 모니터 목록을 필터링하는 중 - 이 필터를 제거하려면 활성화하세요."
 }

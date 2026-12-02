@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "في ChatGPT، افتح {{chatgptAppsMenu}}، واختر {{createApp}} ثم اضبط عنوان URL للخادم والترويسة أدناه:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "في ChatGPT، افتح {{chatgptAppsMenu}}، واختر {{createApp}} وأدخل عنوان URL للخادم أعلاه. يطلب منك ChatGPT تسجيل الدخول إلى OneUptime في أول مرة يحتاج فيها إلى بياناتك.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "أضف الخادم، ثم شغّل {{codexLogin}} لتسجيل الدخول باستخدام OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "أضف هذا إلى {{file}}. يفتح Windsurf صفحة OneUptime لتسجيل الدخول:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "أضف هذا إلى {{file}}. يفتح Windsurf صفحة OneUptime لتسجيل الدخول:",
+  "Checked and reporting operational.": "يتم الفحص ويعمل بشكل طبيعي.",
+  "Could not resume monitoring": "تعذّر استئناف المراقبة",
+  "Currently reporting offline.": "يُبلغ حاليًا عن عدم الاتصال.",
+  "Evaluating criteria": "تقييم المعايير",
+  "Monitor status summary": "ملخص حالة المراقبات",
+  "Monitoring is turned off.": "المراقبة متوقفة.",
+  "Monitoring paused.": "تم إيقاف المراقبة مؤقتًا.",
+  "Monitoring resumed.": "تم استئناف المراقبة.",
+  "Not operational and not offline.": "لا يعمل بشكل طبيعي وليس غير متصل.",
+  "Resume Monitoring": "استئناف المراقبة",
+  "Running check": "جارٍ تشغيل الفحص",
+  "Running check from {{probe}}": "جارٍ تشغيل الفحص من {{probe}}",
+  "Test Another Probe": "اختبار مسبار آخر",
+  "Test progress": "تقدّم الاختبار",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "بانتظار قيام المسبار بتشغيل الفحص وإرسال النتيجة. تظهر النتائج هنا تلقائيًا.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. فعّل لتصفية قائمة المراقبات أدناه إلى هذه المراقبات.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. قائمة المراقبات أدناه مُصفّاة - فعّل لإزالة عامل التصفية هذا."
 }

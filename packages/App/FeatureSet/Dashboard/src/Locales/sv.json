@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "Öppna {{chatgptAppsMenu}} i ChatGPT, välj {{createApp}} och konfigurera server-URL:en och rubriken nedan:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "Öppna {{chatgptAppsMenu}} i ChatGPT, välj {{createApp}} och ange server-URL:en ovan. ChatGPT ber dig logga in i OneUptime första gången den behöver dina data.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Lägg till servern och kör sedan {{codexLogin}} för att logga in med OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Lägg till detta i {{file}}. Windsurf öppnar OneUptime så att du kan logga in:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Lägg till detta i {{file}}. Windsurf öppnar OneUptime så att du kan logga in:",
+  "Checked and reporting operational.": "Kontrollerad och rapporterar att den fungerar.",
+  "Could not resume monitoring": "Kunde inte återuppta övervakningen",
+  "Currently reporting offline.": "Rapporterar för närvarande offline.",
+  "Evaluating criteria": "Utvärderar kriterier",
+  "Monitor status summary": "Översikt över monitorstatus",
+  "Monitoring is turned off.": "Övervakningen är avstängd.",
+  "Monitoring paused.": "Övervakningen pausades.",
+  "Monitoring resumed.": "Övervakningen återupptogs.",
+  "Not operational and not offline.": "Fungerar inte normalt och är inte offline.",
+  "Resume Monitoring": "Återuppta övervakningen",
+  "Running check": "Kör kontroll",
+  "Running check from {{probe}}": "Kör kontroll från {{probe}}",
+  "Test Another Probe": "Testa en annan sond",
+  "Test progress": "Testförlopp",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Väntar på att sonden ska köra kontrollen och rapportera tillbaka. Resultaten visas här automatiskt.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktivera för att filtrera monitorlistan nedan till dessa monitorer.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlistan nedan filtreras — aktivera för att ta bort filtret."
 }
