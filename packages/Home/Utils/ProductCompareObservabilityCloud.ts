@@ -8,7 +8,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     logo: ProviderLogo.Datadog,
     group: "observability",
     competitorArchetype: "Proprietary Observability Suite",
-    heroHeadline: "Beyond Datadog. OpenTelemetry-native observability, incident response, and AI fixes.",
+    heroHeadline:
+      "Beyond Datadog. OpenTelemetry-native observability, incident response, and AI fixes.",
     tagline:
       "Datadog locks your telemetry inside proprietary agents and still leaves you stitching together separate status pages and on-call workflows. OneUptime unifies full-stack observability, incidents, status pages, and AI fix PRs in one open-source platform.",
     verdictSummary:
@@ -125,7 +126,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Unified Outage Resolution",
-        scenario: "Kubernetes deployment introduces memory pressure and elevated 5xx errors",
+        scenario:
+          "Kubernetes deployment introduces memory pressure and elevated 5xx errors",
         competitorExperience:
           "Datadog detects the spike and triggers a PagerDuty alert. Responders navigate separate APM, log, and profiler screens inside Datadog, open GitHub to find the deploy, and manually update Atlassian Statuspage.",
         competitorOutcome: "3 vendors & fragmented triage loop",
@@ -135,7 +137,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Portable OpenTelemetry Architecture",
-        scenario: "Platform engineering standardizes instrumentation across 40 microservices",
+        scenario:
+          "Platform engineering standardizes instrumentation across 40 microservices",
         competitorExperience:
           "Adopting Datadog-specific agent integrations, dd-trace libraries, and proprietary dashboard JSON deepens lock-in every quarter.",
         competitorOutcome: "High switching friction & proprietary agents",
@@ -145,7 +148,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Data Residency & Air-Gapped Sovereignty",
-        scenario: "Financial or public-sector workload cannot transmit logs or traces to third-party SaaS",
+        scenario:
+          "Financial or public-sector workload cannot transmit logs or traces to third-party SaaS",
         competitorExperience:
           "Datadog is closed multi-tenant SaaS only and cannot be deployed inside customer-owned VPCs or air-gapped clusters.",
         competitorOutcome: "Ineligible for strict sovereign environments",
@@ -160,31 +164,36 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry-Native Logs, Metrics & Traces",
-            description: "First-class OTLP ingestion with correlated trace waterfalls and log tailing",
+            description:
+              "First-class OTLP ingestion with correlated trace waterfalls and log tailing",
             productColumn: "Proprietary agent focus + OTLP",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
             title: "Error Tracking, Continuous Profiling & RUM",
-            description: "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
+            description:
+              "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Service Topology & Live Dependency Maps",
-            description: "Real request paths with live throughput, error rates, and latency",
+            description:
+              "Real request paths with live throughput, error rates, and latency",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "AI / LLM & Data Observability",
-            description: "Track LLM tokens, prompts, and latency plus dataset freshness and lineage",
+            description:
+              "Track LLM tokens, prompts, and latency plus dataset freshness and lineage",
             productColumn: "Separate modules",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Security Events (SIEM & Sigma Detections)",
-            description: "Ingest security signals and run scheduled Sigma detection rules",
+            description:
+              "Ingest security signals and run scheduled Sigma detection rules",
             productColumn: "Separate Cloud SIEM",
             oneuptimeColumn: "Built-in",
           },
@@ -195,25 +204,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Kubernetes (eBPF), Docker, Podman & Swarm",
-            description: "Cluster health, pods, events, eBPF service maps, and container telemetry",
+            description:
+              "Cluster health, pods, events, eBPF service maps, and container telemetry",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "AWS, GCP, Azure & Hybrid Virtualization",
-            description: "Cloud accounts, ECS/Cloud Run, VMware, Proxmox, OpenStack, and Ceph",
+            description:
+              "Cloud accounts, ECS/Cloud Run, VMware, Proxmox, OpenStack, and Ceph",
             productColumn: "Cloud-focused",
             oneuptimeColumn: "Cloud + VMware, Proxmox, Ceph, OpenStack",
           },
           {
             title: "Databases, Queues, Hosts, Network & IoT",
-            description: "Query health, queue lag, Linux/macOS/Windows hosts, switches, routers, fleets",
+            description:
+              "Query health, queue lag, Linux/macOS/Windows hosts, switches, routers, fleets",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Global & Private Synthetic Monitoring",
-            description: "HTTP, API, TCP, DNS, SSL, and multi-step Playwright browser checks",
+            description:
+              "HTTP, API, TCP, DNS, SSL, and multi-step Playwright browser checks",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -224,25 +237,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited branded pages & subscribers driven directly by monitors",
+            description:
+              "Unlimited branded pages & subscribers driven directly by monitors",
             productColumn: "",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Full schedules, voice/SMS/push paging, and inbound live call policies",
+            description:
+              "Full schedules, voice/SMS/push paging, and inbound live call policies",
             productColumn: "Basic on-call module",
             oneuptimeColumn: "Complete on-call + live calls",
           },
           {
             title: "AI Root-Cause Analysis & Automated Fix PRs",
-            description: "Investigates live telemetry + deploys and opens GitHub/GitLab fix PRs",
+            description:
+              "Investigates live telemetry + deploys and opens GitHub/GitLab fix PRs",
             productColumn: "Bits AI query/summary assistant",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Local / BYO LLM & Built-In MCP Server",
-            description: "Run AI with your keys or in-cluster models plus native IDE MCP integration",
+            description:
+              "Run AI with your keys or in-cluster models plus native IDE MCP integration",
             productColumn: "Hosted SaaS AI only",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
@@ -253,19 +270,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Open-Source Core (Apache 2.0)",
-            description: "Public codebase on GitHub with SAML & OIDC SSO in Community Edition",
+            description:
+              "Public codebase on GitHub with SAML & OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Apache 2.0 Community Edition",
           },
           {
             title: "Self-Hosted Kubernetes & Docker",
-            description: "Run the entire platform on your own clusters with our signed Helm chart",
+            description:
+              "Run the entire platform on your own clusters with our signed Helm chart",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Air-Gapped Operation",
-            description: "Zero outbound connectivity with private registry and local AI models",
+            description:
+              "Zero outbound connectivity with private registry and local AI models",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -282,12 +302,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     ],
     faq: [
       {
-        question: "Can OneUptime really replace Datadog for full-stack observability?",
+        question:
+          "Can OneUptime really replace Datadog for full-stack observability?",
         answer:
           "Yes. OneUptime natively covers logs, metrics, distributed traces, error tracking, continuous profiling, real user monitoring, service topology, security events, AI/LLM observability, data observability, Kubernetes with eBPF, AWS/GCP/Azure, databases, queues, hosts, VMware, Proxmox, Ceph, OpenStack, and network devices—all built on OpenTelemetry. On top of that, OneUptime includes native uptime monitoring, full on-call scheduling with live call routing, incident management, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
-        question: "Why is OpenTelemetry-native architecture better than proprietary Datadog agents?",
+        question:
+          "Why is OpenTelemetry-native architecture better than proprietary Datadog agents?",
         answer:
           "With OpenTelemetry, your applications and infrastructure emit vendor-neutral traces, metrics, and logs. You never rewrite instrumentation to switch backends, your team builds on industry standards, and all signals correlate cleanly across services inside OneUptime.",
       },
@@ -302,12 +324,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "OneUptime AI goes beyond answering questions in a sidebar: when an incident triggers, it reads the correlated traces, logs, metrics, exceptions, and recent deploys, writes a cited root-cause explanation, and opens a pull request fix on GitHub or GitLab for your team to review. You can also bring your own LLM keys or run an in-cluster local model with automatic secret redaction.",
       },
       {
-        question: "Can we self-host OneUptime inside our own cloud or air-gapped network?",
+        question:
+          "Can we self-host OneUptime inside our own cloud or air-gapped network?",
         answer:
           "Yes. OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) deploys on Kubernetes via our signed Helm chart or Docker Compose on a single host, and runs completely air-gapped with zero outbound connectivity. Enterprise Edition adds SCIM, audit logs, custom roles, IP allowlists, and instance health dashboards.",
       },
       {
-        question: "How do teams migrate from Datadog without disrupting production?",
+        question:
+          "How do teams migrate from Datadog without disrupting production?",
         answer:
           "Deploy OpenTelemetry collectors that dual-export to both Datadog and OneUptime while you verify dashboards, alerts, on-call rotations, and status pages service by service. Once validated, switch off the Datadog exporter cleanly.",
       },
@@ -319,7 +343,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     logo: ProviderLogo.NewRelic,
     group: "observability",
     competitorArchetype: "Legacy Proprietary APM Suite",
-    heroHeadline: "Beyond New Relic. OpenTelemetry observability unified with incidents and AI fixes.",
+    heroHeadline:
+      "Beyond New Relic. OpenTelemetry observability unified with incidents and AI fixes.",
     tagline:
       "New Relic built a proprietary APM ecosystem that still leaves on-call rotations, incident command, and customer status pages to other vendors. OneUptime delivers the complete open-source stack in one platform.",
     verdictSummary:
@@ -436,7 +461,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Slow Trace to Merged Fix",
-        scenario: "Database N+1 query regression degrades API p95 latency after a release",
+        scenario:
+          "Database N+1 query regression degrades API p95 latency after a release",
         competitorExperience:
           "New Relic fires a webhook to PagerDuty. An engineer logs into New Relic, digs through NRQL and transaction traces, manually finds the offending commit in GitHub, and updates a separate status page.",
         competitorOutcome: "Multi-tool debugging & manual handoffs",
@@ -446,7 +472,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Retiring Fragmented Incident Tools",
-        scenario: "Team currently pays for and maintains New Relic, PagerDuty, and Atlassian Statuspage",
+        scenario:
+          "Team currently pays for and maintains New Relic, PagerDuty, and Atlassian Statuspage",
         competitorExperience:
           "Three separate logins, permission systems, webhook bridges, and service catalogs must stay in sync as microservices evolve.",
         competitorOutcome: "Constant operational overhead across 3 tools",
@@ -456,7 +483,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Regulated & Sovereign Deployments",
-        scenario: "Compliance requires telemetry and APM payloads never to leave customer infrastructure",
+        scenario:
+          "Compliance requires telemetry and APM payloads never to leave customer infrastructure",
         competitorExperience:
           "New Relic operates strictly as closed multi-tenant SaaS with no self-hosted cluster or air-gapped architecture.",
         competitorOutcome: "Cannot meet on-prem or air-gapped mandates",
@@ -471,25 +499,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry-Native Traces, Metrics & Logs",
-            description: "Native OTLP ingestion with zero proprietary agent lock-in",
+            description:
+              "Native OTLP ingestion with zero proprietary agent lock-in",
             productColumn: "Proprietary agents + OTLP",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
             title: "Error Tracking, Continuous Profiling & RUM",
-            description: "Grouped exceptions, CPU/memory flamegraphs, and browser telemetry",
+            description:
+              "Grouped exceptions, CPU/memory flamegraphs, and browser telemetry",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Service Topology & AI/Data Observability",
-            description: "Live dependency maps, LLM token/prompt monitoring, and data lineage",
+            description:
+              "Live dependency maps, LLM token/prompt monitoring, and data lineage",
             productColumn: "Partial",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud, VMware, Proxmox & Network",
-            description: "Deep eBPF clusters, AWS/GCP/Azure, virtualization, databases, queues, SNMP",
+            description:
+              "Deep eBPF clusters, AWS/GCP/Azure, virtualization, databases, queues, SNMP",
             productColumn: "Cloud & hosts focus",
             oneuptimeColumn: "Full hybrid + bare-metal stack",
           },
@@ -500,19 +532,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Escalations & Live Calls",
-            description: "Full schedules, voice/SMS/push paging, and inbound live call routing",
+            description:
+              "Full schedules, voice/SMS/push paging, and inbound live call routing",
             productColumn: "Requires external tool",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Incident Command, Runbooks & Postmortems",
-            description: "Slack/Teams war rooms, executable runbooks, and structured retrospectives",
+            description:
+              "Slack/Teams war rooms, executable runbooks, and structured retrospectives",
             productColumn: "Basic issue alerts",
             oneuptimeColumn: "Complete incident platform",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers linked to monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers linked to monitors",
             productColumn: "",
             oneuptimeColumn: "Unlimited built-in",
           },
@@ -523,19 +558,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
             productColumn: "Query & summary assistant",
             oneuptimeColumn: "Telemetry RCA + Fix PRs",
           },
           {
             title: "Built-In MCP Server & Local LLM Support",
-            description: "Connect coding agents via MCP and run local models in-cluster",
+            description:
+              "Connect coding agents via MCP and run local models in-cluster",
             productColumn: "Hosted SaaS AI only",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
+            description:
+              "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -567,12 +605,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "Yes. OneUptime includes global and private-network uptime monitoring for HTTP/HTTPS, APIs, TCP, UDP, DNS, SSL certificates, and multi-step Playwright browser synthetics—connected directly to your incidents and status pages.",
       },
       {
-        question: "Does OneUptime include on-call and status pages out of the box?",
+        question:
+          "Does OneUptime include on-call and status pages out of the box?",
         answer:
           "Yes. Unlike New Relic, OneUptime includes complete on-call rotations, escalations, live incoming call routing, Slack/Teams incident command, postmortems, and unlimited public and private status pages with unlimited subscribers.",
       },
       {
-        question: "Can we self-host OneUptime instead of sending telemetry to SaaS?",
+        question:
+          "Can we self-host OneUptime instead of sending telemetry to SaaS?",
         answer:
           "Yes. OneUptime's Apache 2.0 Community Edition (SAML and OIDC SSO included) runs on Docker Compose or Kubernetes via our signed Helm chart, and operates completely air-gapped. Enterprise Edition adds SCIM, audit logs, custom roles, IP allowlists, and instance health dashboards.",
       },
@@ -589,7 +629,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     logo: ProviderLogo.Grafana,
     group: "observability",
     competitorArchetype: "Multi-Backend Dashboarding Stack",
-    heroHeadline: "Beyond Grafana. One unified platform instead of stitching four backends together.",
+    heroHeadline:
+      "Beyond Grafana. One unified platform instead of stitching four backends together.",
     tagline:
       "Grafana asks you to wire together Mimir, Loki, Tempo, Pyroscope, k6, and Grafana IRM—each with its own query language, config, and quirks. OneUptime gives you one cohesive open-source platform with AI fixes and status pages built in.",
     verdictSummary:
@@ -706,7 +747,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Eliminating Operational Overhead",
-        scenario: "Platform team maintains self-hosted Grafana + Prometheus + Loki + Tempo + Alertmanager",
+        scenario:
+          "Platform team maintains self-hosted Grafana + Prometheus + Loki + Tempo + Alertmanager",
         competitorExperience:
           "Engineers spend weeks every quarter upgrading five independent storage clusters, debugging LogQL/TraceQL correlation, and maintaining broken community dashboard JSON alongside a separate status page tool.",
         competitorOutcome: "Heavy multi-cluster maintenance burden",
@@ -726,7 +768,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Enterprise Licensing & Air-Gapped Clarity",
-        scenario: "Legal and security teams review open-source compliance for internal deployment",
+        scenario:
+          "Legal and security teams review open-source compliance for internal deployment",
         competitorExperience:
           "AGPLv3 terms across Grafana, Loki, Tempo, and Mimir raise legal review flags, and configuring air-gapped IRM + telemetry + AI across multiple charts adds major complexity.",
         competitorOutcome: "AGPLv3 friction & complex air-gap wiring",
@@ -741,7 +784,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Unified Logs, Metrics, Traces & Profiling",
-            description: "All telemetry correlated natively in one platform and query workflow",
+            description:
+              "All telemetry correlated natively in one platform and query workflow",
             productColumn: "4 separate backends (Loki/Mimir/Tempo/Pyroscope)",
             oneuptimeColumn: "Single unified engine",
           },
@@ -753,13 +797,15 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           },
           {
             title: "Curated Infrastructure, Cloud & Virtualization Views",
-            description: "Turnkey views for K8s eBPF, AWS/GCP/Azure, DBs, queues, VMware, Proxmox, Ceph",
+            description:
+              "Turnkey views for K8s eBPF, AWS/GCP/Azure, DBs, queues, VMware, Proxmox, Ceph",
             productColumn: "DIY JSON dashboards",
             oneuptimeColumn: "Curated out of the box",
           },
           {
             title: "Error Tracking, RUM, Security Events & Data Observability",
-            description: "Exceptions, browser monitoring, Sigma SIEM rules, and data lineage",
+            description:
+              "Exceptions, browser monitoring, Sigma SIEM rules, and data lineage",
             productColumn: "Partial / separate tools",
             oneuptimeColumn: "All built in",
           },
@@ -770,19 +816,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Global, API & Playwright Synthetic Monitoring",
-            description: "Uptime, SSL, DNS, and multi-step browser checks natively integrated",
+            description:
+              "Uptime, SSL, DNS, and multi-step browser checks natively integrated",
             productColumn: "Separate k6 / Synthetic module",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers updated by monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers updated by monitors",
             productColumn: "",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
             title: "On-Call Schedules, Incident Command & Live Call Routing",
-            description: "Rotations, escalations, Slack/Teams war rooms, and inbound phone routing",
+            description:
+              "Rotations, escalations, Slack/Teams war rooms, and inbound phone routing",
             productColumn: "Bolted-on IRM (no live call routing)",
             oneuptimeColumn: "Complete on-call + live calls",
           },
@@ -793,7 +842,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Diagnoses live telemetry + commits and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Diagnoses live telemetry + commits and opens reviewed GitHub/GitLab PRs",
             productColumn: "Investigation summaries",
             oneuptimeColumn: "Telemetry RCA + Fix PRs",
           },
@@ -805,7 +855,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           },
           {
             title: "Single-Chart Self-Hosted & Air-Gapped Ops",
-            description: "Deploy full stack with one signed Helm chart and local AI support",
+            description:
+              "Deploy full stack with one signed Helm chart and local AI support",
             productColumn: "Multi-stack operational burden",
             oneuptimeColumn: "One signed Helm chart + Air-Gap",
           },
@@ -822,17 +873,20 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     ],
     faq: [
       {
-        question: "How does OneUptime compare to Grafana Cloud and the LGTM stack?",
+        question:
+          "How does OneUptime compare to Grafana Cloud and the LGTM stack?",
         answer:
           "Grafana connects separate engines—Mimir, Loki, Tempo, Pyroscope, k6, and Grafana IRM—each with its own architecture and query language, and still leaves out public and private status pages. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, uptime monitoring, on-call with live call routing, incident management, unlimited status pages, and AI fix PRs in one Apache 2.0 platform.",
       },
       {
-        question: "Why is OneUptime's Apache 2.0 license an advantage over Grafana's AGPLv3?",
+        question:
+          "Why is OneUptime's Apache 2.0 license an advantage over Grafana's AGPLv3?",
         answer:
           "Many enterprise legal teams restrict or prohibit AGPLv3 deployments. OneUptime's Community Edition is permissively licensed under Apache 2.0 (including SAML and OIDC single sign-on), while Enterprise Edition modules in ee/ (SCIM, audit logs, team compliance, custom roles, IP allowlists, instance health dashboards) are clearly separated under a commercial license.",
       },
       {
-        question: "Can we still use Prometheus and OpenTelemetry with OneUptime?",
+        question:
+          "Can we still use Prometheus and OpenTelemetry with OneUptime?",
         answer:
           "Yes. OneUptime is OpenTelemetry-native and Prometheus-compatible—keep your existing OTel SDKs, collectors, and Prometheus metrics pipelines while simplifying your backend to one platform.",
       },
@@ -842,7 +896,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "Yes. OneUptime includes both curated, ready-to-use views across 30+ observability and infrastructure products AND flexible custom Dashboards where you can combine metrics, logs, traces, monitors, and SLOs on one canvas.",
       },
       {
-        question: "How much simpler is self-hosting OneUptime than the Grafana LGTM stack?",
+        question:
+          "How much simpler is self-hosting OneUptime than the Grafana LGTM stack?",
         answer:
           "Instead of sizing, upgrading, and interconnecting five separate distributed backends plus Alertmanager and IRM, OneUptime deploys the entire observability and incident platform through one signed Kubernetes Helm chart or Docker Compose—and supports true air-gapped operation out of the box.",
       },
@@ -859,7 +914,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     logo: ProviderLogo.Dynatrace,
     group: "observability",
     competitorArchetype: "Heavy Proprietary Enterprise APM",
-    heroHeadline: "Beyond Dynatrace. OpenTelemetry freedom, AI code fixes, and full incident command.",
+    heroHeadline:
+      "Beyond Dynatrace. OpenTelemetry freedom, AI code fixes, and full incident command.",
     tagline:
       "Dynatrace locks enterprises into OneAgent and closed proprietary workflows while leaving on-call scheduling and customer status pages outside the box. OneUptime unifies modern OpenTelemetry observability, incident response, status pages, and AI fix PRs.",
     verdictSummary:
@@ -976,7 +1032,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Faster Developer Resolution",
-        scenario: "Microservice update triggers downstream latency across Kubernetes services",
+        scenario:
+          "Microservice update triggers downstream latency across Kubernetes services",
         competitorExperience:
           "Dynatrace raises a Davis problem card and triggers a ticket in ServiceNow or PagerDuty. Developers still dig through complex screens, switch to GitHub to author fixes, and rely on a separate tool for status updates.",
         competitorOutcome: "Complex console & external incident/status silos",
@@ -986,7 +1043,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Hybrid Cloud + Virtualization Estate",
-        scenario: "Enterprise operates AWS Kubernetes clusters alongside on-prem VMware and bare-metal databases",
+        scenario:
+          "Enterprise operates AWS Kubernetes clusters alongside on-prem VMware and bare-metal databases",
         competitorExperience:
           "Managing proprietary OneAgent licensing and deployment across mixed cloud and on-prem hypervisors creates heavy procurement and operational lock-in.",
         competitorOutcome: "Heavy proprietary agent footprint",
@@ -996,7 +1054,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Air-Gapped & Classified Networks",
-        scenario: "Defense or critical-infrastructure team needs full observability with zero internet",
+        scenario:
+          "Defense or critical-infrastructure team needs full observability with zero internet",
         competitorExperience:
           "Closed binary platform limits code auditability and complicates sovereign AI usage inside isolated enclaves.",
         competitorOutcome: "Closed-box binary risk & rigid AI stack",
@@ -1011,25 +1070,30 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry-Native Logs, Metrics & Traces",
-            description: "Vendor-neutral OTLP ingestion with automatic span-to-log correlation",
+            description:
+              "Vendor-neutral OTLP ingestion with automatic span-to-log correlation",
             productColumn: "Proprietary OneAgent / Grail",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
             title: "Error Tracking, Continuous Profiling & RUM",
-            description: "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
+            description:
+              "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Service Topology & eBPF Kubernetes Maps",
-            description: "Live service request paths, latency, error rates, and cluster visibility",
+            description:
+              "Live service request paths, latency, error rates, and cluster visibility",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
-            title: "Hybrid Infra (Cloud, VMware, Proxmox, Ceph, OpenStack, Network)",
-            description: "Unified coverage from public cloud and serverless to hypervisors and switches",
+            title:
+              "Hybrid Infra (Cloud, VMware, Proxmox, Ceph, OpenStack, Network)",
+            description:
+              "Unified coverage from public cloud and serverless to hypervisors and switches",
             productColumn: "Enterprise agents",
             oneuptimeColumn: "Full hybrid + bare-metal built in",
           },
@@ -1040,19 +1104,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Multi-layer schedules, voice/SMS/push paging, and inbound hotlines",
+            description:
+              "Multi-layer schedules, voice/SMS/push paging, and inbound hotlines",
             productColumn: "Requires external tool",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Slack/Teams Incident Command & Postmortems",
-            description: "Complete war rooms, executable runbooks, and structured retrospectives",
+            description:
+              "Complete war rooms, executable runbooks, and structured retrospectives",
             productColumn: "External ITSM / alerting",
             oneuptimeColumn: "Complete incident platform",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers updated by monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers updated by monitors",
             productColumn: "",
             oneuptimeColumn: "Unlimited built-in",
           },
@@ -1063,25 +1130,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Correlates telemetry + commits and opens reviewed GitHub/GitLab fix PRs",
+            description:
+              "Correlates telemetry + commits and opens reviewed GitHub/GitLab fix PRs",
             productColumn: "Davis AI correlation only",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Bring Your Own or Local In-Cluster LLM + MCP",
-            description: "Run local Ollama/vLLM models and expose live telemetry via MCP",
+            description:
+              "Run local Ollama/vLLM models and expose live telemetry via MCP",
             productColumn: "Proprietary Davis AI only",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
           {
             title: "Open-Source Auditable Codebase (Apache 2.0 Core)",
-            description: "Public GitHub repository with SAML/OIDC SSO in Community Edition",
+            description:
+              "Public GitHub repository with SAML/OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Air-Gapped Kubernetes Deployment",
-            description: "Signed Helm chart, cosign verification, zero outbound connectivity",
+            description:
+              "Signed Helm chart, cosign verification, zero outbound connectivity",
             productColumn: "Complex Managed setup",
             oneuptimeColumn: "Standard signed Helm chart",
           },
@@ -1108,17 +1179,20 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "Davis AI correlates events inside Dynatrace's proprietary ecosystem. OneUptime AI inspects your live OpenTelemetry traces, logs, metrics, exceptions, and recent code commits, explains the root cause in plain English with citations, and opens a fix pull request on GitHub or GitLab—while letting you bring your own LLM or run a local model inside your cluster.",
       },
       {
-        question: "Does OneUptime support hybrid on-premise infrastructure like VMware and network devices?",
+        question:
+          "Does OneUptime support hybrid on-premise infrastructure like VMware and network devices?",
         answer:
           "Yes. Alongside Kubernetes (eBPF), Docker, Podman, AWS, GCP, and Azure, OneUptime natively monitors VMware vCenter/ESXi, Proxmox, OpenStack, Ceph storage clusters, databases, queues, Linux/macOS/Windows hosts, IoT fleets, and network switches, routers, and firewalls.",
       },
       {
-        question: "Can OneUptime run in air-gapped defense or financial environments?",
+        question:
+          "Can OneUptime run in air-gapped defense or financial environments?",
         answer:
           "Yes. OneUptime ships a signed Kubernetes Helm chart with cosign-verified images and runs with zero outbound internet connectivity, internal identity/mail integration, and local in-cluster LLM support.",
       },
       {
-        question: "What enterprise compliance and governance controls does OneUptime provide?",
+        question:
+          "What enterprise compliance and governance controls does OneUptime provide?",
         answer:
           "OneUptime Cloud is ISO/IEC 27001, 27017, 27018, 9001 and CSA STAR Level 2 certified, SOC 2 Type II and PCI DSS attested, and supports GDPR DPA and HIPAA BAA. SAML and OIDC single sign-on are included in the Apache 2.0 Community Edition, and Enterprise Edition adds SCIM, audit logs, team compliance, custom roles, IP allowlists, and instance health dashboards.",
       },
@@ -1135,7 +1209,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     logo: ProviderLogo.Splunk,
     group: "observability",
     competitorArchetype: "Legacy Log Indexer & Acquired Suite",
-    heroHeadline: "Beyond Splunk. One modern open-source platform instead of stitched-together acquisitions.",
+    heroHeadline:
+      "Beyond Splunk. One modern open-source platform instead of stitched-together acquisitions.",
     tagline:
       "Splunk spans legacy SPL log indexing, acquired SignalFx observability, and VictorOps on-call across disconnected products. OneUptime unifies OpenTelemetry logs, metrics, traces, SIEM signals, on-call, status pages, and AI fix PRs in one modern engine.",
     verdictSummary:
@@ -1252,7 +1327,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Correlated Log-to-Trace Investigation",
-        scenario: "Elevated 500 errors hit production checkout across multiple services",
+        scenario:
+          "Elevated 500 errors hit production checkout across multiple services",
         competitorExperience:
           "Splunk On-Call wakes the responder, who runs complex SPL queries in Splunk Enterprise for logs, jumps to Splunk Observability Cloud for traces, and manually posts status updates elsewhere.",
         competitorOutcome: "Split across 3 separate UIs & query worlds",
@@ -1262,7 +1338,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Security & Reliability Together",
-        scenario: "Suspicious auth anomalies coincide with degraded API performance",
+        scenario:
+          "Suspicious auth anomalies coincide with degraded API performance",
         competitorExperience:
           "Security teams stay inside Splunk SIEM while SREs work inside Observability Cloud and VictorOps, delaying cross-team triage.",
         competitorOutcome: "Siloed security and reliability teams",
@@ -1272,7 +1349,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Air-Gapped & Self-Hosted Scale",
-        scenario: "Enterprise requires high-volume telemetry inside an isolated Kubernetes environment",
+        scenario:
+          "Enterprise requires high-volume telemetry inside an isolated Kubernetes environment",
         competitorExperience:
           "Managing legacy Splunk indexer clusters and forwarders on-prem requires specialized admins and closed proprietary binaries.",
         competitorOutcome: "Heavy legacy indexer maintenance",
@@ -1287,25 +1365,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Unified OpenTelemetry Logs, Metrics & Traces",
-            description: "One data model and UI for high-volume logs, metrics, and distributed traces",
+            description:
+              "One data model and UI for high-volume logs, metrics, and distributed traces",
             productColumn: "Split across Splunk Cloud & O11y Cloud",
             oneuptimeColumn: "Single unified platform",
           },
           {
             title: "Error Tracking, Profiling, RUM & Topology",
-            description: "Grouped exceptions, flamegraphs, browser monitoring, and live service maps",
+            description:
+              "Grouped exceptions, flamegraphs, browser monitoring, and live service maps",
             productColumn: "Separate modules",
             oneuptimeColumn: "All built in",
           },
           {
             title: "Security Events & Sigma Detections",
-            description: "Security log pipelines with scheduled Sigma detection rules",
+            description:
+              "Security log pipelines with scheduled Sigma detection rules",
             productColumn: "Separate Enterprise Security",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Open Standards Ingestion",
-            description: "Standard OpenTelemetry collectors instead of proprietary forwarders",
+            description:
+              "Standard OpenTelemetry collectors instead of proprietary forwarders",
             productColumn: "Universal Forwarder + OTel",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
@@ -1316,19 +1398,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Uptime, API & Synthetic Monitoring",
-            description: "Global and private checks for websites, APIs, certs, and Playwright flows",
+            description:
+              "Global and private checks for websites, APIs, certs, and Playwright flows",
             productColumn: "Separate Synthetic module",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "On-Call Scheduling, Escalations & Live Calls",
-            description: "Rotations, voice/SMS/push, Slack/Teams war rooms, and live call routing",
+            description:
+              "Rotations, voice/SMS/push, Slack/Teams war rooms, and live call routing",
             productColumn: "Separate Splunk On-Call",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited branded pages & subscribers linked to live monitors",
+            description:
+              "Unlimited branded pages & subscribers linked to live monitors",
             productColumn: "",
             oneuptimeColumn: "Unlimited built-in",
           },
@@ -1339,19 +1424,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Diagnoses live telemetry + commits and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Diagnoses live telemetry + commits and opens reviewed GitHub/GitLab PRs",
             productColumn: "SPL query assistant",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Open Source (Apache 2.0 Core)",
-            description: "Auditable codebase on GitHub with SAML & OIDC SSO in Community Edition",
+            description:
+              "Auditable codebase on GitHub with SAML & OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted Kubernetes & Air-Gapped",
-            description: "ClickHouse-backed signed Helm chart with zero outbound calls & local LLM",
+            description:
+              "ClickHouse-backed signed Helm chart with zero outbound calls & local LLM",
             productColumn: "Closed proprietary Enterprise",
             oneuptimeColumn: "Open-source Helm + Air-Gap",
           },
@@ -1373,12 +1461,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "Splunk splits log indexing, APM/observability, and on-call across separate acquired products with proprietary SPL lock-in and no status pages. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, security events, uptime monitoring, on-call with live call routing, unlimited status pages, and AI root-cause fix PRs inside one modern open-source platform.",
       },
       {
-        question: "Can OneUptime handle high-volume log management like Splunk?",
+        question:
+          "Can OneUptime handle high-volume log management like Splunk?",
         answer:
           "Yes. OneUptime stores telemetry in horizontally scalable ClickHouse with sharding, replication, and a dedicated writer tier, supporting structured OpenTelemetry log ingestion, fast full-text and attribute search, live tailing, drop filters, and log-based monitors.",
       },
       {
-        question: "Does OneUptime cover security signals alongside observability?",
+        question:
+          "Does OneUptime cover security signals alongside observability?",
         answer:
           "Yes. OneUptime Security Events ingests security telemetry from cloud providers, hosts, and Kubernetes and evaluates scheduled Sigma detection rules—connecting security findings straight into your incident workflows and on-call policies.",
       },
@@ -1388,7 +1478,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "Yes. OneUptime includes complete on-call rotations, follow-the-sun schedules, multi-level escalations, voice/SMS/push alerts, live incoming call routing, Slack/Teams war rooms, and postmortems natively.",
       },
       {
-        question: "Can we self-host OneUptime in an air-gapped environment like Splunk Enterprise?",
+        question:
+          "Can we self-host OneUptime in an air-gapped environment like Splunk Enterprise?",
         answer:
           "Yes. OneUptime deploys on Kubernetes via our signed Helm chart (or Docker Compose) and runs completely air-gapped with mirrored container images, internal identity/mail, and local in-cluster AI models.",
       },
@@ -1405,7 +1496,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     logo: undefined,
     group: "observability",
     competitorArchetype: "Legacy Enterprise APM",
-    heroHeadline: "Beyond AppDynamics. Modern OpenTelemetry observability, incidents, and AI fixes.",
+    heroHeadline:
+      "Beyond AppDynamics. Modern OpenTelemetry observability, incidents, and AI fixes.",
     tagline:
       "AppDynamics was designed for monolithic legacy APM with proprietary agents and heavy setup. OneUptime delivers cloud-native OpenTelemetry observability, full infrastructure coverage, on-call, status pages, and AI fix PRs in one open-source platform.",
     verdictSummary:
@@ -1522,7 +1614,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Modernizing Legacy Java & Microservices",
-        scenario: "Enterprise migrates core services from monoliths to Kubernetes microservices",
+        scenario:
+          "Enterprise migrates core services from monoliths to Kubernetes microservices",
         competitorExperience:
           "AppDynamics agents add heavy runtime overhead and lag on modern polyglot microservices, while logs, on-call, and customer status remain split across separate tools.",
         competitorOutcome: "Legacy APM slows cloud-native modernization",
@@ -1532,7 +1625,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Closing the Alert-to-Fix Loop",
-        scenario: "Critical API transaction slows down during peak order volume",
+        scenario:
+          "Critical API transaction slows down during peak order volume",
         competitorExperience:
           "AppDynamics flags a baseline deviation and emails or webhooks an external pager. Engineers still manually correlate logs, code changes, and external customer updates.",
         competitorOutcome: "Slow handoffs from detection to fix",
@@ -1542,7 +1636,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Air-Gapped On-Premise Control",
-        scenario: "Regulated enterprise runs self-hosted APM inside an isolated data center",
+        scenario:
+          "Regulated enterprise runs self-hosted APM inside an isolated data center",
         competitorExperience:
           "Operating on-prem AppDynamics controllers is notoriously heavy, closed-source, and tightly coupled to proprietary tooling.",
         competitorOutcome: "Heavy proprietary on-prem controller",
@@ -1557,25 +1652,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry Distributed Tracing, Logs & Metrics",
-            description: "Polyglot OTLP instrumentation with correlated trace waterfalls and logs",
+            description:
+              "Polyglot OTLP instrumentation with correlated trace waterfalls and logs",
             productColumn: "Proprietary runtime agents",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
             title: "Continuous Profiling, Error Tracking & RUM",
-            description: "CPU/memory flamegraphs, grouped exceptions, and real user monitoring",
+            description:
+              "CPU/memory flamegraphs, grouped exceptions, and real user monitoring",
             productColumn: "Partial / separate modules",
             oneuptimeColumn: "All built in",
           },
           {
             title: "Service Topology & Live Dependency Maps",
-            description: "Automatic request maps with live throughput, errors, and latency",
+            description:
+              "Automatic request maps with live throughput, errors, and latency",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Kubernetes (eBPF), Cloud & On-Prem Hybrid Infra",
-            description: "K8s, AWS/GCP/Azure, VMware, Proxmox, OpenStack, Ceph, DBs, queues, network",
+            description:
+              "K8s, AWS/GCP/Azure, VMware, Proxmox, OpenStack, Ceph, DBs, queues, network",
             productColumn: "Legacy infra focus",
             oneuptimeColumn: "Complete modern + hybrid stack",
           },
@@ -1586,19 +1685,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "Global, API & Playwright Synthetic Monitoring",
-            description: "External and private-network endpoint and multi-step browser checks",
+            description:
+              "External and private-network endpoint and multi-step browser checks",
             productColumn: "Separate module",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "On-Call Scheduling, Escalations & Live Call Routing",
-            description: "Rotations, voice/SMS/push paging, Slack/Teams war rooms, live calls",
+            description:
+              "Rotations, voice/SMS/push paging, Slack/Teams war rooms, live calls",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers updated by monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers updated by monitors",
             productColumn: "",
             oneuptimeColumn: "Unlimited built-in",
           },
@@ -1609,19 +1711,22 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Correlates telemetry + commits and opens reviewed GitHub/GitLab fix PRs",
+            description:
+              "Correlates telemetry + commits and opens reviewed GitHub/GitLab fix PRs",
             productColumn: "Static anomaly baselines",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Open Source (Apache 2.0 Core)",
-            description: "Auditable codebase on GitHub with SAML & OIDC SSO in Community Edition",
+            description:
+              "Auditable codebase on GitHub with SAML & OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted Kubernetes & Air-Gapped",
-            description: "Signed Helm chart and Docker Compose with local in-cluster AI",
+            description:
+              "Signed Helm chart and Docker Compose with local in-cluster AI",
             productColumn: "Heavy closed on-prem controller",
             oneuptimeColumn: "Modern signed Helm + Air-Gap",
           },
@@ -1643,27 +1748,32 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           "AppDynamics is built around heavy proprietary APM agents and leaves out on-call rotations, incident command, and status pages. OneUptime gives you a modern, OpenTelemetry-native platform unifying distributed traces, logs, metrics, profiling, RUM, hybrid infrastructure, uptime monitoring, on-call with live call routing, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
-        question: "Does OneUptime support Java and .NET alongside modern microservices?",
+        question:
+          "Does OneUptime support Java and .NET alongside modern microservices?",
         answer:
           "Yes. Because OneUptime is 100% OpenTelemetry-native, Java (JVM), .NET, Go, Python, Node.js, Ruby, Rust, and PHP services all connect seamlessly using official zero-code or SDK OpenTelemetry instrumentation.",
       },
       {
-        question: "Does OneUptime cover on-premise infrastructure like VMware and databases?",
+        question:
+          "Does OneUptime cover on-premise infrastructure like VMware and databases?",
         answer:
           "Yes. OneUptime natively monitors VMware vCenter/ESXi, Proxmox, OpenStack, Ceph, Linux/macOS/Windows hosts, PostgreSQL/MySQL/MongoDB/Redis databases, queues, and network devices alongside Kubernetes and public clouds.",
       },
       {
-        question: "Can OneUptime be deployed on-premise or air-gapped like AppDynamics Controller?",
+        question:
+          "Can OneUptime be deployed on-premise or air-gapped like AppDynamics Controller?",
         answer:
           "Yes—and far more cleanly. OneUptime deploys via a single signed Kubernetes Helm chart or Docker Compose, operates completely air-gapped with mirrored images and local AI models, and keeps the Community Edition under Apache 2.0 with SAML and OIDC SSO included.",
       },
       {
-        question: "How does OneUptime help developers fix slow transactions faster?",
+        question:
+          "How does OneUptime help developers fix slow transactions faster?",
         answer:
           "Every trace waterfall links directly to correlated logs, database queries, profiling flamegraphs, and recent deploys—and OneUptime AI investigates incidents automatically and opens reviewed fix pull requests on GitHub or GitLab.",
       },
       {
-        question: "How can we migrate off AppDynamics without disrupting production?",
+        question:
+          "How can we migrate off AppDynamics without disrupting production?",
         answer:
           "Roll out OpenTelemetry instrumentation service by service in parallel with AppDynamics, verify service maps, alerts, and dashboards in OneUptime, and retire proprietary agents cleanly at your own pace.",
       },

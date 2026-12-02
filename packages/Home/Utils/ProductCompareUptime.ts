@@ -8,7 +8,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: ProviderLogo.Pingdom,
     group: "uptime-monitoring",
     competitorArchetype: "External Website Ping Monitor",
-    heroHeadline: "Beyond Pingdom. Go from external pings to full-stack observability and AI fixes.",
+    heroHeadline:
+      "Beyond Pingdom. Go from external pings to full-stack observability and AI fixes.",
     tagline:
       "Pingdom tells you a URL returned 500—then leaves you blind to everything inside your infrastructure. OneUptime pairs global & Playwright synthetics with full OpenTelemetry observability, on-call, unlimited status pages, and AI fix PRs.",
     verdictSummary:
@@ -135,7 +136,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Monitoring Private Internal Endpoints",
-        scenario: "Team needs synthetic checks against internal VPC microservices and databases",
+        scenario:
+          "Team needs synthetic checks against internal VPC microservices and databases",
         competitorExperience:
           "Pingdom checks run only from SolarWinds' public cloud probes—exposing internal services just to monitor them creates unacceptable security risk.",
         competitorOutcome: "Blind inside private networks & VPCs",
@@ -145,7 +147,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Consolidating Legacy Point Tools",
-        scenario: "Growing team outgrows Pingdom + separate status page + separate pager",
+        scenario:
+          "Growing team outgrows Pingdom + separate status page + separate pager",
         competitorExperience:
           "Maintaining three separate vendors with brittle webhooks slows onboarding and leaves blind spots during high-severity outages.",
         competitorOutcome: "Fragmented point-tool stack",
@@ -166,19 +169,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           },
           {
             title: "Multi-Step Playwright Browser Synthetics",
-            description: "Test real login, checkout, and multi-page user journeys in real browsers",
+            description:
+              "Test real login, checkout, and multi-page user journeys in real browsers",
             productColumn: "Legacy transaction script",
             oneuptimeColumn: "Modern Playwright engine",
           },
           {
             title: "Self-Hosted Private Network Probes",
-            description: "Monitor internal VPC, Kubernetes, and firewall-protected endpoints",
+            description:
+              "Monitor internal VPC, Kubernetes, and firewall-protected endpoints",
             productColumn: "",
             oneuptimeColumn: "Deploy probes anywhere",
           },
           {
             title: "Real User Monitoring (RUM)",
-            description: "Track Core Web Vitals, page loads, and frontend errors from real users",
+            description:
+              "Track Core Web Vitals, page loads, and frontend errors from real users",
             productColumn: "Separate RUM product",
             oneuptimeColumn: "Built-in & trace-correlated",
           },
@@ -189,19 +195,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry Logs, Metrics, Traces & Profiling",
-            description: "Correlate failed checks straight to backend traces, logs, and flamegraphs",
+            description:
+              "Correlate failed checks straight to backend traces, logs, and flamegraphs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud, Databases, Queues & Hosts",
-            description: "Full infrastructure health beside your synthetic monitors",
+            description:
+              "Full infrastructure health beside your synthetic monitors",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Diagnoses live telemetry + deploys and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens reviewed GitHub/GitLab PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -212,19 +221,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Multi-layer schedules, voice/SMS/push paging, and inbound hotlines",
+            description:
+              "Multi-layer schedules, voice/SMS/push paging, and inbound hotlines",
             productColumn: "Basic alert contacts",
             oneuptimeColumn: "Complete on-call + live calls",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited branded pages, SSO private pages, and unlimited subscribers",
+            description:
+              "Unlimited branded pages, SSO private pages, and unlimited subscribers",
             productColumn: "Basic public report",
             oneuptimeColumn: "Unlimited public & private",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
+            description:
+              "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -246,12 +258,14 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Pingdom focuses on external website uptime checks and standalone page-speed reports. OneUptime includes global and private synthetic monitoring plus real user monitoring, full-stack OpenTelemetry logs, metrics, traces, and profiling, infrastructure observability, on-call rotations with live call routing, incident management, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
-        question: "Can OneUptime monitor internal endpoints that Pingdom can't reach?",
+        question:
+          "Can OneUptime monitor internal endpoints that Pingdom can't reach?",
         answer:
           "Yes. Alongside global managed probes, you can deploy OneUptime's lightweight self-hosted probes inside any private VPC, Kubernetes cluster, or regional office to check internal APIs and databases with zero public exposure.",
       },
       {
-        question: "Does OneUptime include Real User Monitoring (RUM) like Pingdom?",
+        question:
+          "Does OneUptime include Real User Monitoring (RUM) like Pingdom?",
         answer:
           "Yes—and OneUptime correlates frontend RUM performance and browser errors directly with backend OpenTelemetry traces and logs so you see the complete user-to-database picture.",
       },
@@ -278,7 +292,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: ProviderLogo.BetterStack,
     group: "uptime-monitoring",
     competitorArchetype: "Hosted Uptime, Logs & Status Tool",
-    heroHeadline: "Beyond Better Stack. Complete OpenTelemetry observability, AI fix PRs, and open-source control.",
+    heroHeadline:
+      "Beyond Better Stack. Complete OpenTelemetry observability, AI fix PRs, and open-source control.",
     tagline:
       "Better Stack combines uptime, logs, and status pages—but lacks deep APM profiling, RUM, hybrid virtualization/network monitoring, AI code fixes, and self-hosting. OneUptime delivers the complete open-source platform.",
     verdictSummary:
@@ -395,7 +410,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Debugging Deep Performance Regressions",
-        scenario: "Checkout slows from 250ms to 2.4s under evening load with no obvious log errors",
+        scenario:
+          "Checkout slows from 250ms to 2.4s under evening load with no obvious log errors",
         competitorExperience:
           "Better Stack alerts on slow HTTP response and shows clean 200 OK logs—forcing engineers into separate APM, database, and profiling tools to locate the CPU or query bottleneck.",
         competitorOutcome: "Uptime + logs miss trace & profiling root cause",
@@ -405,7 +421,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Scaling Into Enterprise Sovereignty",
-        scenario: "Enterprise buyers ask for data residency, in-VPC self-hosting, or air-gapped operation",
+        scenario:
+          "Enterprise buyers ask for data residency, in-VPC self-hosting, or air-gapped operation",
         competitorExperience:
           "Better Stack is closed-source hosted SaaS only—blocking deals or internal workloads that require in-cluster hosting, private probes, or auditable open-source code.",
         competitorOutcome: "Blocked by closed SaaS architecture",
@@ -415,7 +432,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Full Hybrid Infrastructure Monitoring",
-        scenario: "Team runs Kubernetes on AWS plus PostgreSQL, Kafka queues, and on-prem VMware hosts",
+        scenario:
+          "Team runs Kubernetes on AWS plus PostgreSQL, Kafka queues, and on-prem VMware hosts",
         competitorExperience:
           "Better Stack covers external checks and log shipping, leaving Kubernetes topology, queue lag, database query health, and hypervisors scattered across extra tools.",
         competitorOutcome: "Multiple extra tools needed for real infra",
@@ -430,31 +448,36 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Global HTTP, API, SSL & Playwright Synthetics",
-            description: "High-frequency checks, assertions, and multi-step browser flows",
+            description:
+              "High-frequency checks, assertions, and multi-step browser flows",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Self-Hosted Private Network Probes",
-            description: "Monitor internal VPC and firewall-protected endpoints with zero exposure",
+            description:
+              "Monitor internal VPC and firewall-protected endpoints with zero exposure",
             productColumn: "",
             oneuptimeColumn: "Deploy probes anywhere",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited branded custom-domain pages and unlimited subscribers",
+            description:
+              "Unlimited branded custom-domain pages and unlimited subscribers",
             productColumn: "tick",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Schedules, voice/SMS/push paging, Slack/Teams war rooms, live calls",
+            description:
+              "Schedules, voice/SMS/push paging, Slack/Teams war rooms, live calls",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Visual Workflows & Automated Runbooks",
-            description: "5,000+ integrations, custom logic, and executable response playbooks",
+            description:
+              "5,000+ integrations, custom logic, and executable response playbooks",
             productColumn: "Basic webhooks",
             oneuptimeColumn: "Visual Workflows + Runbooks",
           },
@@ -471,19 +494,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           },
           {
             title: "Continuous Profiling, RUM & Error Tracking",
-            description: "CPU/memory flamegraphs, browser telemetry, and grouped exceptions",
+            description:
+              "CPU/memory flamegraphs, browser telemetry, and grouped exceptions",
             productColumn: "Errors only",
             oneuptimeColumn: "All built in",
           },
           {
             title: "Kubernetes (eBPF), Cloud, DBs, Queues & Hybrid Infra",
-            description: "AWS/GCP/Azure, databases, queues, VMware, Proxmox, Ceph, OpenStack, SNMP",
+            description:
+              "AWS/GCP/Azure, databases, queues, VMware, Proxmox, Ceph, OpenStack, SNMP",
             productColumn: "Basic host/cluster metrics",
             oneuptimeColumn: "30+ curated infra products",
           },
           {
             title: "Security Events (SIEM), AI & Data Observability",
-            description: "Scheduled Sigma detections, LLM token tracking, and data freshness/lineage",
+            description:
+              "Scheduled Sigma detections, LLM token tracking, and data freshness/lineage",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -494,19 +520,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Correlates full telemetry + commits and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Correlates full telemetry + commits and opens reviewed GitHub/GitLab PRs",
             productColumn: "Incident summaries",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Local / BYO LLM & Built-In MCP Server",
-            description: "Bring your own keys or local models plus native IDE MCP integration",
+            description:
+              "Bring your own keys or local models plus native IDE MCP integration",
             productColumn: "Hosted SaaS AI",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
+            description:
+              "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -533,17 +562,20 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Yes. OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) deploys on Docker Compose or Kubernetes via our signed Helm chart and runs completely air-gapped. Better Stack is closed SaaS only.",
       },
       {
-        question: "Does OneUptime support Playwright browser checks and heartbeats like Better Stack?",
+        question:
+          "Does OneUptime support Playwright browser checks and heartbeats like Better Stack?",
         answer:
           "Yes. OneUptime supports HTTP/HTTPS, API, TCP, UDP, DNS, SSL, ICMP, incoming heartbeat/cron checks, and multi-step Playwright synthetic browser monitoring—from both global managed probes and your own private-network probes.",
       },
       {
-        question: "How does OneUptime AI compare to Better Stack's AI features?",
+        question:
+          "How does OneUptime AI compare to Better Stack's AI features?",
         answer:
           "Because OneUptime owns full traces, logs, metrics, profiling flamegraphs, exceptions, and code repository links, OneUptime AI investigates the entire stack automatically, cites exact telemetry evidence, and opens a reviewed fix pull request on GitHub or GitLab—using hosted, BYO, or local in-cluster LLMs.",
       },
       {
-        question: "Can we migrate our status pages and subscribers from Better Stack?",
+        question:
+          "Can we migrate our status pages and subscribers from Better Stack?",
         answer:
           "Yes. Import your status page resources and subscribers through the UI or REST API, bind your monitors, and switch your custom domain with automatic SSL provisioning.",
       },
@@ -560,7 +592,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: ProviderLogo.UptimeRobot,
     group: "uptime-monitoring",
     competitorArchetype: "Basic Website Ping Tool",
-    heroHeadline: "Beyond Uptime Robot. Graduate from basic pings to full-stack reliability.",
+    heroHeadline:
+      "Beyond Uptime Robot. Graduate from basic pings to full-stack reliability.",
     tagline:
       "Uptime Robot is built for simple URL pings and basic email alerts. OneUptime gives engineering teams real API and Playwright synthetics, full OpenTelemetry observability, on-call rotations, unlimited status pages, and AI fix PRs.",
     verdictSummary:
@@ -677,7 +710,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Catching Silent Failures Pings Miss",
-        scenario: "Homepage returns 200 OK while authenticated user login silently breaks",
+        scenario:
+          "Homepage returns 200 OK while authenticated user login silently breaks",
         competitorExperience:
           "Uptime Robot keeps reporting 100% green uptime because the landing page loads, leaving customers to report the outage through support tickets.",
         competitorOutcome: "False green status during real customer outage",
@@ -687,7 +721,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Scaling From Solo Checks to Team SRE",
-        scenario: "Engineering team grows and needs fair on-call rotations, Slack command, and postmortems",
+        scenario:
+          "Engineering team grows and needs fair on-call rotations, Slack command, and postmortems",
         competitorExperience:
           "Uptime Robot blasts the same alert list to everyone with no rotations, escalation policies, incident timelines, or ChatOps workflows—forcing teams to buy separate alerting tools.",
         competitorOutcome: "Alert fatigue & bolted-on paging tools",
@@ -697,7 +732,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Monitoring Behind Your Firewall",
-        scenario: "Internal APIs, staging environments, and databases must be monitored securely",
+        scenario:
+          "Internal APIs, staging environments, and databases must be monitored securely",
         competitorExperience:
           "Uptime Robot probes run strictly over the public internet and cannot reach private VPC services without opening risky firewall holes.",
         competitorOutcome: "Public URLs only—blind inside VPCs",
@@ -712,19 +748,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Website, Ping, Port, SSL & Keyword Checks",
-            description: "Core endpoint availability and certificate monitoring",
+            description:
+              "Core endpoint availability and certificate monitoring",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Authenticated API & Multi-Step Playwright Synthetics",
-            description: "Complex API assertions and real browser user-journey testing",
+            description:
+              "Complex API assertions and real browser user-journey testing",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted Private Network Probes",
-            description: "Monitor private VPC and internal services with zero public exposure",
+            description:
+              "Monitor private VPC and internal services with zero public exposure",
             productColumn: "",
             oneuptimeColumn: "Deploy probes anywhere",
           },
@@ -741,19 +780,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Multi-layer schedules, voice/SMS/push paging, and inbound hotlines",
+            description:
+              "Multi-layer schedules, voice/SMS/push paging, and inbound hotlines",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Slack/Teams Incident Command & Postmortems",
-            description: "Structured war rooms, executable runbooks, timelines, and retrospectives",
+            description:
+              "Structured war rooms, executable runbooks, timelines, and retrospectives",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages, SSO private pages, custom HTML/CSS/JS",
+            description:
+              "Unlimited custom-domain pages, SSO private pages, custom HTML/CSS/JS",
             productColumn: "Basic public pages",
             oneuptimeColumn: "Unlimited public & private",
           },
@@ -764,19 +806,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry Logs, Metrics, Traces, Profiling & RUM",
-            description: "Full-stack observability correlated to every alert and monitor",
+            description:
+              "Full-stack observability correlated to every alert and monitor",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
+            description:
+              "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -798,12 +843,14 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Uptime Robot handles basic external pings, but lacks multi-step browser synthetics, private-network probes, on-call scheduling, incident management, backend logs/metrics/traces, and AI root-cause diagnosis. OneUptime gives you production-grade monitoring plus the entire observability and incident platform in one open-source solution.",
       },
       {
-        question: "Does OneUptime support multi-step Playwright checks and custom API assertions?",
+        question:
+          "Does OneUptime support multi-step Playwright checks and custom API assertions?",
         answer:
           "Yes. Test full login, checkout, and interactive browser flows with Playwright, validate JSON responses, headers, latency thresholds, SSL certificates, DNS records, and heartbeats—from global or private probes.",
       },
       {
-        question: "Can OneUptime monitor internal services behind our firewall?",
+        question:
+          "Can OneUptime monitor internal services behind our firewall?",
         answer:
           "Yes. Deploy lightweight OneUptime private probes inside your VPC, Kubernetes cluster, or corporate network so internal services stay completely private.",
       },
@@ -830,7 +877,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: undefined,
     group: "uptime-monitoring",
     competitorArchetype: "Developer Synthetic Check Tool",
-    heroHeadline: "Beyond Checkly. Playwright synthetics connected to full observability, on-call, and AI fixes.",
+    heroHeadline:
+      "Beyond Checkly. Playwright synthetics connected to full observability, on-call, and AI fixes.",
     tagline:
       "Checkly runs Playwright and API checks from code—then leaves you switching to separate tools for backend traces, logs, on-call schedules, and incident response. OneUptime unifies Playwright synthetics with the entire reliability platform.",
     verdictSummary:
@@ -908,7 +956,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "Synthetic Check Failure Directly Linked to Backend Traces & Logs",
+        title:
+          "Synthetic Check Failure Directly Linked to Backend Traces & Logs",
         description:
           "When a Playwright checkout test fails in OneUptime, the backend OpenTelemetry trace waterfall, error logs, database spans, and exception stack traces are already inside the same platform.",
         icon: "observability",
@@ -947,7 +996,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Failing Playwright Flow to Merged Fix",
-        scenario: "Synthetic Playwright checkout test breaks after an API schema deploy",
+        scenario:
+          "Synthetic Playwright checkout test breaks after an API schema deploy",
         competitorExperience:
           "Checkly captures the browser error and sends a webhook to PagerDuty. Engineers switch to Datadog for backend traces, Sentry for exceptions, GitHub to inspect recent deploys, and Statuspage for customers.",
         competitorOutcome: "Synthetic alert stranded from backend & code",
@@ -957,7 +1007,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Full Stack Coverage Beyond Synthetics",
-        scenario: "Team wants one developer-loved platform for synthetics, APM, logs, RUM, and Kubernetes",
+        scenario:
+          "Team wants one developer-loved platform for synthetics, APM, logs, RUM, and Kubernetes",
         competitorExperience:
           "Checkly handles synthetic scripts cleanly, but forces teams to buy and correlate separate tools for logs, metrics, profiling, RUM, Kubernetes, and on-call rotations.",
         competitorOutcome: "Point synthetic tool inside a fragmented stack",
@@ -967,7 +1018,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Sovereign Private-Network Synthetics",
-        scenario: "Enterprise runs sensitive internal web apps inside an isolated Kubernetes cluster",
+        scenario:
+          "Enterprise runs sensitive internal web apps inside an isolated Kubernetes cluster",
         competitorExperience:
           "Checkly's control plane remains closed third-party SaaS even when running private location workers.",
         competitorOutcome: "Control plane & check results stay in vendor SaaS",
@@ -982,25 +1034,29 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Multi-Step Playwright Browser Synthetics",
-            description: "Execute real Chromium/browser user flows with screenshots and assertions",
+            description:
+              "Execute real Chromium/browser user flows with screenshots and assertions",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "API, HTTP, SSL, DNS, TCP & Heartbeat Checks",
-            description: "Comprehensive protocol and payload checks across global probes",
+            description:
+              "Comprehensive protocol and payload checks across global probes",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Terraform Provider, REST API & CLI",
-            description: "Define monitors, policies, and status pages cleanly as code",
+            description:
+              "Define monitors, policies, and status pages cleanly as code",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Self-Hosted Private Probes & Air-Gap",
-            description: "Run both probes AND the full control plane inside your own network",
+            description:
+              "Run both probes AND the full control plane inside your own network",
             productColumn: "Private workers to SaaS control plane",
             oneuptimeColumn: "Full self-hosted & air-gapped control plane",
           },
@@ -1011,19 +1067,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry Logs, Metrics & Distributed Traces",
-            description: "First-party OTLP storage correlated directly with synthetic runs",
+            description:
+              "First-party OTLP storage correlated directly with synthetic runs",
             productColumn: "Trace export / basic spans",
             oneuptimeColumn: "Full unified OTel platform",
           },
           {
             title: "Error Tracking, Continuous Profiling & RUM",
-            description: "Grouped exceptions, CPU/memory flamegraphs, and browser telemetry",
+            description:
+              "Grouped exceptions, CPU/memory flamegraphs, and browser telemetry",
             productColumn: "",
             oneuptimeColumn: "All built in",
           },
           {
             title: "Kubernetes (eBPF), Cloud, Databases, Queues & Infra",
-            description: "30+ curated infrastructure and cloud observability products",
+            description:
+              "30+ curated infrastructure and cloud observability products",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1034,25 +1093,29 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Live Call Routing & Incident Command",
-            description: "Schedules, escalations, Slack/Teams war rooms, runbooks, postmortems",
+            description:
+              "Schedules, escalations, Slack/Teams war rooms, runbooks, postmortems",
             productColumn: "Alert webhooks only",
             oneuptimeColumn: "Complete on-call + incidents",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages, SSO private pages, unlimited subscribers",
+            description:
+              "Unlimited custom-domain pages, SSO private pages, unlimited subscribers",
             productColumn: "Basic status pages",
             oneuptimeColumn: "Unlimited public & private",
           },
           {
             title: "AI Root-Cause Analysis, Fix PRs & MCP Server",
-            description: "Full telemetry + deploy RCA, GitHub/GitLab fix PRs, IDE MCP server",
+            description:
+              "Full telemetry + deploy RCA, GitHub/GitLab fix PRs, IDE MCP server",
             productColumn: "Check failure summaries",
             oneuptimeColumn: "Full-stack RCA + Fix PRs + MCP",
           },
           {
             title: "Open Source (Apache 2.0 Core)",
-            description: "Auditable codebase on GitHub with SAML & OIDC SSO in Community Edition",
+            description:
+              "Auditable codebase on GitHub with SAML & OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1084,12 +1147,14 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Yes. OneUptime provides a full REST API, Terraform provider, and CLI so teams can version monitors, on-call policies, workflows, and status pages right alongside application code in Git.",
       },
       {
-        question: "What happens when a Playwright check fails in OneUptime vs Checkly?",
+        question:
+          "What happens when a Playwright check fails in OneUptime vs Checkly?",
         answer:
           "In OneUptime, the failing Playwright check automatically opens an incident, pages the on-call engineer via schedules and escalations, updates your status page, links straight to correlated backend OpenTelemetry traces and logs, and triggers OneUptime AI to pinpoint root cause and open a reviewed fix PR.",
       },
       {
-        question: "Can we self-host OneUptime's entire control plane and probes?",
+        question:
+          "Can we self-host OneUptime's entire control plane and probes?",
         answer:
           "Yes. OneUptime's Apache 2.0 Community Edition (SAML and OIDC SSO included) runs on Docker Compose or Kubernetes Helm—including air-gapped environments where Checkly's SaaS control plane cannot operate.",
       },
@@ -1106,7 +1171,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: undefined,
     group: "uptime-monitoring",
     competitorArchetype: "Legacy All-in-One SaaS Suite",
-    heroHeadline: "Beyond Site24x7. Modern OpenTelemetry architecture, AI fix PRs, and open-source freedom.",
+    heroHeadline:
+      "Beyond Site24x7. Modern OpenTelemetry architecture, AI fix PRs, and open-source freedom.",
     tagline:
       "Site24x7 bundles legacy Zoho-era monitoring tabs with proprietary agents, separate StatusIQ pages, and dated workflows. OneUptime delivers a unified, modern, OpenTelemetry-native platform with on-call, unlimited status pages, and AI fix PRs.",
     verdictSummary:
@@ -1223,7 +1289,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Modernizing Developer & Ops Workflows",
-        scenario: "Engineering teams avoid legacy Site24x7 dashboards and keep adopting shadow tools",
+        scenario:
+          "Engineering teams avoid legacy Site24x7 dashboards and keep adopting shadow tools",
         competitorExperience:
           "Ops maintains Site24x7 for servers and URLs while developers adopt separate APM, log, and Slack incident tools because Site24x7's UX feels rigid and outdated.",
         competitorOutcome: "Shadow tools multiply across engineering",
@@ -1243,7 +1310,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Full Sovereignty & Air-Gapped Control",
-        scenario: "Enterprise security requires self-hosted observability inside private cloud boundaries",
+        scenario:
+          "Enterprise security requires self-hosted observability inside private cloud boundaries",
         competitorExperience:
           "Site24x7 is closed Zoho SaaS only—cannot run self-hosted or behind an air gap.",
         competitorOutcome: "Locked into closed third-party SaaS",
@@ -1258,19 +1326,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Website, API, SSL, DNS & Playwright Synthetics",
-            description: "Global and private-network checks plus modern Playwright browser flows",
+            description:
+              "Global and private-network checks plus modern Playwright browser flows",
             productColumn: "Legacy recorder",
             oneuptimeColumn: "Modern Playwright + private probes",
           },
           {
             title: "Cloud, Kubernetes (eBPF), Virtualization & SNMP",
-            description: "AWS/GCP/Azure, K8s, VMware, Proxmox, Ceph, OpenStack, hosts, switches",
+            description:
+              "AWS/GCP/Azure, K8s, VMware, Proxmox, Ceph, OpenStack, hosts, switches",
             productColumn: "Proprietary agents",
             oneuptimeColumn: "OpenTelemetry + 30+ curated views",
           },
           {
             title: "OpenTelemetry Logs, Traces, Profiling & RUM",
-            description: "Unified OTLP storage with flamegraphs, error tracking, and browser RUM",
+            description:
+              "Unified OTLP storage with flamegraphs, error tracking, and browser RUM",
             productColumn: "Separate APM Insight / AppLogs",
             oneuptimeColumn: "Unified OpenTelemetry platform",
           },
@@ -1281,19 +1352,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Live Call Routing & ChatOps",
-            description: "Complex rotations, escalations, Slack/Teams war rooms, live calls",
+            description:
+              "Complex rotations, escalations, Slack/Teams war rooms, live calls",
             productColumn: "Basic schedules",
             oneuptimeColumn: "Complete SRE on-call + ChatOps",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and unlimited subscribers",
+            description:
+              "Unlimited custom-domain pages and unlimited subscribers",
             productColumn: "Separate StatusIQ product",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
             title: "Visual Workflows & Automated Runbooks",
-            description: "5,000+ integrations, conditional logic, and executable playbooks",
+            description:
+              "5,000+ integrations, conditional logic, and executable playbooks",
             productColumn: "Basic IT automation",
             oneuptimeColumn: "Visual Workflows + Runbooks",
           },
@@ -1304,13 +1378,15 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis, Fix PRs & MCP Server",
-            description: "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
             productColumn: "Basic anomaly detection",
             oneuptimeColumn: "Telemetry RCA + Fix PRs + MCP",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
+            description:
+              "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1332,22 +1408,26 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Site24x7 is a closed Zoho SaaS suite spread across legacy monitoring modules and separate StatusIQ pages. OneUptime delivers equally broad coverage—websites, Playwright synthetics, RUM, APM, logs, Kubernetes eBPF, cloud, VMware, Proxmox, Ceph, databases, queues, hosts, and SNMP networks—inside one modern, OpenTelemetry-native, Apache 2.0 platform with full on-call, unlimited status pages, and AI fix PRs.",
       },
       {
-        question: "Does OneUptime cover network devices and on-prem virtualization like Site24x7?",
+        question:
+          "Does OneUptime cover network devices and on-prem virtualization like Site24x7?",
         answer:
           "Yes. OneUptime natively monitors SNMP v1/v2c/v3 network switches, routers, and firewalls (including traps), VMware vCenter/ESXi, Proxmox, OpenStack, Ceph, Linux/macOS/Windows hosts, databases, and queues alongside AWS, GCP, Azure, and Kubernetes.",
       },
       {
-        question: "Are status pages built into OneUptime instead of a separate product like StatusIQ?",
+        question:
+          "Are status pages built into OneUptime instead of a separate product like StatusIQ?",
         answer:
           "Yes. Unlimited public and SAML/OIDC-protected private status pages with unlimited subscribers are native to OneUptime and update automatically from your live monitors and incidents.",
       },
       {
-        question: "Can we self-host OneUptime on our own servers or Kubernetes?",
+        question:
+          "Can we self-host OneUptime on our own servers or Kubernetes?",
         answer:
           "Yes. Unlike Site24x7's closed SaaS model, OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) deploys via Docker Compose or our signed Kubernetes Helm chart and supports completely air-gapped operation.",
       },
       {
-        question: "Why is OpenTelemetry better than Site24x7's proprietary APM agents?",
+        question:
+          "Why is OpenTelemetry better than Site24x7's proprietary APM agents?",
         answer:
           "OpenTelemetry is the vendor-neutral industry standard. Instrumenting with OpenTelemetry gives you full logs, metrics, traces, profiling, and RUM inside OneUptime while keeping your instrumentation 100% portable.",
       },
@@ -1364,7 +1444,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: undefined,
     group: "uptime-monitoring",
     competitorArchetype: "Cron & Heartbeat Monitor",
-    heroHeadline: "Beyond Cronitor. Monitor every cron job alongside the entire stack it depends on.",
+    heroHeadline:
+      "Beyond Cronitor. Monitor every cron job alongside the entire stack it depends on.",
     tagline:
       "Cronitor watches whether a cron job checked in—then stops there. OneUptime monitors cron heartbeats alongside the Kubernetes pods, queues, databases, logs, traces, on-call rotations, and status pages behind them.",
     verdictSummary:
@@ -1481,7 +1562,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Nightly ETL / Billing Job Failure",
-        scenario: "Critical nightly invoice batch job misses its expected completion heartbeat",
+        scenario:
+          "Critical nightly invoice batch job misses its expected completion heartbeat",
         competitorExperience:
           "Cronitor pings Slack with a timeout notice. The engineer wakes up, opens Kubernetes to check pod events, jumps to a log aggregator for stack traces, and manually patches the bug.",
         competitorOutcome: "Timeout alert with zero diagnostic context",
@@ -1491,7 +1573,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Consolidating Cron + Uptime + Observability",
-        scenario: "Platform team maintains Cronitor for jobs, Pingdom for URLs, PagerDuty for on-call, and Datadog for logs",
+        scenario:
+          "Platform team maintains Cronitor for jobs, Pingdom for URLs, PagerDuty for on-call, and Datadog for logs",
         competitorExperience:
           "Four separate tools handle overlapping pieces of the same background-worker and API reliability pipeline.",
         competitorOutcome: "Unnecessary point-tool fragmentation",
@@ -1501,7 +1584,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Internal & Air-Gapped Scheduled Tasks",
-        scenario: "Regulated backup and reconciliation jobs run inside an isolated network with no outbound internet",
+        scenario:
+          "Regulated backup and reconciliation jobs run inside an isolated network with no outbound internet",
         competitorExperience:
           "Cronitor requires jobs to curl external SaaS endpoints over the public internet—impossible behind strict firewalls or air gaps.",
         competitorOutcome: "Cannot monitor air-gapped cron jobs",
@@ -1516,19 +1600,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Incoming Heartbeat / Dead-Man's-Switch Monitors",
-            description: "Alert immediately when cron jobs, backups, or batch pipelines miss check-ins",
+            description:
+              "Alert immediately when cron jobs, backups, or batch pipelines miss check-ins",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Website, API, SSL, DNS & Playwright Synthetics",
-            description: "Global and private endpoint checks plus multi-step browser flows",
+            description:
+              "Global and private endpoint checks plus multi-step browser flows",
             productColumn: "Basic HTTP checks",
             oneuptimeColumn: "Full API & Playwright synthetics",
           },
           {
             title: "Queues, Databases & Data Observability",
-            description: "Track queue lag, dead letters, query health, and dataset freshness/lineage",
+            description:
+              "Track queue lag, dead letters, query health, and dataset freshness/lineage",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1539,19 +1626,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry Logs, Metrics, Traces & Profiling",
-            description: "Correlate job failures directly to pod logs, stack traces, and flamegraphs",
+            description:
+              "Correlate job failures directly to pod logs, stack traces, and flamegraphs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Schedules, voice/SMS/push paging, Slack/Teams war rooms, live calls",
+            description:
+              "Schedules, voice/SMS/push paging, Slack/Teams war rooms, live calls",
             productColumn: "Alert notifications only",
             oneuptimeColumn: "Complete on-call + incidents",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and unlimited subscribers",
+            description:
+              "Unlimited custom-domain pages and unlimited subscribers",
             productColumn: "Basic status pages",
             oneuptimeColumn: "Unlimited public & private",
           },
@@ -1562,13 +1652,15 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Diagnoses live telemetry + deploys and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens reviewed GitHub/GitLab PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
+            description:
+              "Apache 2.0 Community Edition on Cloud, Kubernetes Helm, Docker, or air-gap",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1595,17 +1687,20 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Create an Incoming Request monitor in OneUptime and curl its unique endpoint from your cron job, Kubernetes CronJob, or pipeline. If the job fails to check in within your configured interval or sends an error payload, OneUptime triggers alerts and incidents automatically.",
       },
       {
-        question: "Can we see the actual logs and container metrics when a cron job fails?",
+        question:
+          "Can we see the actual logs and container metrics when a cron job fails?",
         answer:
           "Yes. Because OneUptime unifies OpenTelemetry logs, metrics, traces, Kubernetes, queues, and databases in one platform, responders immediately see why the job crashed—instead of staring at an empty timeout message.",
       },
       {
-        question: "Can OneUptime monitor cron jobs inside private or air-gapped networks?",
+        question:
+          "Can OneUptime monitor cron jobs inside private or air-gapped networks?",
         answer:
           "Yes. Unlike Cronitor's SaaS-only model, OneUptime's Apache 2.0 Community Edition runs on Docker Compose or Kubernetes Helm inside your private VPC or air-gapped enclave with zero outbound internet required.",
       },
       {
-        question: "Does OneUptime include real on-call rotations and status pages?",
+        question:
+          "Does OneUptime include real on-call rotations and status pages?",
         answer:
           "Yes. OneUptime includes multi-layer on-call schedules, follow-the-sun escalations, voice/SMS/push alerts, live call routing, Slack/Teams war rooms, and unlimited public and private status pages.",
       },
@@ -1622,7 +1717,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: undefined,
     group: "uptime-monitoring",
     competitorArchetype: "Open-Source Dead-Man's-Switch Tool",
-    heroHeadline: "Beyond Healthchecks.io. From simple cron pings to complete open-source observability.",
+    heroHeadline:
+      "Beyond Healthchecks.io. From simple cron pings to complete open-source observability.",
     tagline:
       "Healthchecks.io is a tidy single-purpose dead-man's-switch for cron jobs. OneUptime keeps that open-source spirit while unifying heartbeats, global synthetics, OpenTelemetry logs/metrics/traces, on-call, status pages, and AI fix PRs.",
     verdictSummary:
@@ -1739,7 +1835,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Passive Cron + Active API Coverage Together",
-        scenario: "Engineering team needs backup cron monitoring PLUS website, API, and SSL checks",
+        scenario:
+          "Engineering team needs backup cron monitoring PLUS website, API, and SSL checks",
         competitorExperience:
           "Healthchecks.io handles cron pings only—forcing the team to deploy a second tool for active HTTP checks, a third for logs/APM, a fourth for on-call, and a fifth for status pages.",
         competitorOutcome: "5 separate tools to maintain and secure",
@@ -1759,7 +1856,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Enterprise Identity & Governance",
-        scenario: "Growing team needs SAML/OIDC SSO, RBAC, and team-level isolation over monitoring",
+        scenario:
+          "Growing team needs SAML/OIDC SSO, RBAC, and team-level isolation over monitoring",
         competitorExperience:
           "Healthchecks.io is lightweight by design and lacks enterprise multi-team RBAC, automated runbooks, private SSO status pages, and governance controls.",
         competitorOutcome: "Outgrown as team & security needs mature",
@@ -1774,19 +1872,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Passive Cron & Heartbeat Monitors",
-            description: "Dead-man's-switch endpoints for scheduled tasks, backups, and pipelines",
+            description:
+              "Dead-man's-switch endpoints for scheduled tasks, backups, and pipelines",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Active Website, API, SSL, DNS & Playwright Synthetics",
-            description: "Global managed probes plus self-hosted private-network probes",
+            description:
+              "Global managed probes plus self-hosted private-network probes",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud, Hosts, Databases & Queues",
-            description: "Full infrastructure visibility alongside scheduled job health",
+            description:
+              "Full infrastructure visibility alongside scheduled job health",
             productColumn: "",
             oneuptimeColumn: "30+ infra products built in",
           },
@@ -1797,19 +1898,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "OpenTelemetry Logs, Metrics, Traces, Profiling & RUM",
-            description: "Full-stack observability correlated directly to failed checks",
+            description:
+              "Full-stack observability correlated directly to failed checks",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "On-Call Rotations, Live Call Routing & Incident Command",
-            description: "Schedules, escalations, Slack/Teams war rooms, runbooks, postmortems",
+            description:
+              "Schedules, escalations, Slack/Teams war rooms, runbooks, postmortems",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited branded custom-domain pages and unlimited subscribers",
+            description:
+              "Unlimited branded custom-domain pages and unlimited subscribers",
             productColumn: "Simple SVG badge",
             oneuptimeColumn: "Unlimited public & private pages",
           },
@@ -1820,13 +1924,15 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Correlates live telemetry + deploys and opens GitHub/GitLab fix PRs",
+            description:
+              "Correlates live telemetry + deploys and opens GitHub/GitLab fix PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Open Source, Self-Hosted & Air-Gapped",
-            description: "Apache 2.0 Community Edition (with SAML/OIDC SSO) on Docker or Helm",
+            description:
+              "Apache 2.0 Community Edition (with SAML/OIDC SSO) on Docker or Helm",
             productColumn: "BSD (cron pings only)",
             oneuptimeColumn: "Apache 2.0 complete platform",
           },
@@ -1848,12 +1954,14 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Healthchecks.io is a single-purpose open-source cron ping receiver. OneUptime includes cron heartbeat monitoring inside a complete Apache 2.0 observability and reliability platform—adding active global and private synthetic monitoring, OpenTelemetry logs, metrics, traces, profiling, RUM, 30+ infrastructure products, on-call rotations, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
-        question: "Is OneUptime open source and self-hostable like Healthchecks.io?",
+        question:
+          "Is OneUptime open source and self-hostable like Healthchecks.io?",
         answer:
           "Yes. OneUptime's Community Edition is licensed under Apache 2.0 (including SAML and OIDC SSO) and can be self-hosted via Docker Compose or Kubernetes Helm—including air-gapped environments—or used as managed OneUptime Cloud.",
       },
       {
-        question: "Does OneUptime work with simple `curl` pings from cron jobs?",
+        question:
+          "Does OneUptime work with simple `curl` pings from cron jobs?",
         answer:
           "Yes. Every incoming request / heartbeat monitor in OneUptime generates a unique HTTP endpoint you can ping with `curl` from cron, systemd timers, Kubernetes CronJobs, or backup scripts.",
       },
@@ -1863,7 +1971,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Websites, REST/GraphQL APIs, SSL certificates, DNS, TCP/UDP/ICMP, multi-step Playwright browser journeys, Kubernetes clusters, AWS/GCP/Azure, databases, queues, hosts, VMware, Proxmox, Ceph, OpenStack, IoT, and SNMP network devices.",
       },
       {
-        question: "Does OneUptime include real status pages instead of just badges?",
+        question:
+          "Does OneUptime include real status pages instead of just badges?",
         answer:
           "Yes. You get unlimited public and SSO-protected private status pages on custom domains with unlimited subscribers, scheduled maintenance, and full custom HTML/CSS/JS—plus embeddable badges.",
       },
@@ -1880,7 +1989,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     logo: undefined,
     group: "uptime-monitoring",
     competitorArchetype: "Discontinued Website Monitor",
-    heroHeadline: "Move past Freshping to an open-source platform that won't disappear on you.",
+    heroHeadline:
+      "Move past Freshping to an open-source platform that won't disappear on you.",
     tagline:
       "Freshworks retired Freshping and left teams scrambling for a replacement. Upgrade to one Apache 2.0 open-source platform uniting global & Playwright monitoring, unlimited status pages, on-call, OpenTelemetry observability, and AI fix PRs.",
     verdictSummary:
@@ -1997,7 +2107,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Seamless Post-Freshping Upgrade",
-        scenario: "Team needs a fast, dependable replacement for retired Freshping checks and status pages",
+        scenario:
+          "Team needs a fast, dependable replacement for retired Freshping checks and status pages",
         competitorExperience:
           "Freshping's retirement forces teams to scramble for another hosted pinger that still lacks synthetic browser flows, on-call rotations, and backend telemetry.",
         competitorOutcome: "Discontinued tool & repeated migration risk",
@@ -2017,7 +2128,8 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Full Sovereignty When You Need It",
-        scenario: "Company later requires in-VPC self-hosting or air-gapped compliance",
+        scenario:
+          "Company later requires in-VPC self-hosting or air-gapped compliance",
         competitorExperience:
           "Closed SaaS pingers cannot move into your own cloud account or air-gapped cluster.",
         competitorOutcome: "Locked into third-party SaaS",
@@ -2038,13 +2150,15 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           },
           {
             title: "Multi-Step Playwright Browser Synthetics",
-            description: "Test real login, checkout, and interactive browser workflows",
+            description:
+              "Test real login, checkout, and interactive browser workflows",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages, SSO private pages, unlimited subscribers",
+            description:
+              "Unlimited custom-domain pages, SSO private pages, unlimited subscribers",
             productColumn: "Discontinued",
             oneuptimeColumn: "Unlimited built-in",
           },
@@ -2055,19 +2169,22 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
-            description: "Schedules, voice/SMS/push paging, Slack/Teams war rooms, postmortems",
+            description:
+              "Schedules, voice/SMS/push paging, Slack/Teams war rooms, postmortems",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "OpenTelemetry Logs, Metrics, Traces, Profiling & RUM",
-            description: "Full-stack observability plus 30+ infrastructure products",
+            description:
+              "Full-stack observability plus 30+ infrastructure products",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
-            description: "Correlates telemetry + deploys and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Correlates telemetry + deploys and opens reviewed GitHub/GitLab PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -2078,13 +2195,15 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
         data: [
           {
             title: "Open Source (Apache 2.0 Core)",
-            description: "Public GitHub codebase with SAML & OIDC SSO in Community Edition",
+            description:
+              "Public GitHub codebase with SAML & OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted & Air-Gapped",
-            description: "Run on OneUptime Cloud, Docker Compose, or signed Kubernetes Helm",
+            description:
+              "Run on OneUptime Cloud, Docker Compose, or signed Kubernetes Helm",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -2106,22 +2225,26 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
           "Freshping was discontinued by Freshworks, highlighting the risk of closed-source point tools. OneUptime is an actively developed, Apache 2.0 open-source platform that replaces Freshping's website checks and status pages—while upgrading you to Playwright synthetics, private probes, on-call rotations, incident command, full-stack OpenTelemetry observability, and AI fix PRs.",
       },
       {
-        question: "Can we self-host OneUptime so we never face another product shutdown?",
+        question:
+          "Can we self-host OneUptime so we never face another product shutdown?",
         answer:
           "Yes. OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) is free to self-host at any scale via Docker Compose or our signed Kubernetes Helm chart, and shares the exact same schema as OneUptime Cloud.",
       },
       {
-        question: "How quickly can we move our endpoints and status page to OneUptime?",
+        question:
+          "How quickly can we move our endpoints and status page to OneUptime?",
         answer:
           "Most teams recreate their URL monitors, bind components to a custom-domain status page, and connect Slack or email notifications in under 30 minutes—or automate it cleanly with Terraform.",
       },
       {
-        question: "Does OneUptime support multi-step browser checks and private networks?",
+        question:
+          "Does OneUptime support multi-step browser checks and private networks?",
         answer:
           "Yes. Test real multi-step user journeys with Playwright and deploy self-hosted probes inside private VPCs or corporate networks to check internal services securely.",
       },
       {
-        question: "Does OneUptime include on-call scheduling and incident management?",
+        question:
+          "Does OneUptime include on-call scheduling and incident management?",
         answer:
           "Yes. Multi-layer on-call schedules, escalation policies, voice/SMS/push alerts, live incoming call routing, Slack/Teams war rooms, runbooks, and postmortems are all built in.",
       },

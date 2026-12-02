@@ -8,7 +8,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     logo: ProviderLogo.PagerDuty,
     group: "incident-response",
     competitorArchetype: "Alerting & On-Call Hub",
-    heroHeadline: "Beyond PagerDuty. Detect, diagnose, and fix in one platform.",
+    heroHeadline:
+      "Beyond PagerDuty. Detect, diagnose, and fix in one platform.",
     tagline:
       "PagerDuty wakes engineers up. OneUptime detects the outage, correlates the traces and logs, drafts the root-cause PR, updates your status page, and closes the loop in one open-source platform.",
     verdictSummary:
@@ -135,7 +136,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Incident Command & Customer Trust",
-        scenario: "Major regional degradation requiring coordinated response and executive updates",
+        scenario:
+          "Major regional degradation requiring coordinated response and executive updates",
         competitorExperience:
           "Engineers coordinate in Slack while updating PagerDuty notes, separately edit Atlassian Statuspage for customers, and copy timelines into a wiki for postmortems—leaving gaps between internal reality and external communication.",
         competitorOutcome: "Manual sync overhead & stale updates",
@@ -145,7 +147,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Regulated & Sovereign Infrastructure",
-        scenario: "Defense, banking, or healthcare team needing full telemetry sovereignty",
+        scenario:
+          "Defense, banking, or healthcare team needing full telemetry sovereignty",
         competitorExperience:
           "PagerDuty is closed-source SaaS only. Sensitive incident payloads, service metadata, and responder schedules must leave your network and depend on external cloud availability.",
         competitorOutcome: "SaaS-only vendor lock-in",
@@ -160,37 +163,43 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Multi-Channel Paging",
-            description: "Voice calls, SMS, push notifications, email, Slack, and Microsoft Teams",
+            description:
+              "Voice calls, SMS, push notifications, email, Slack, and Microsoft Teams",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Complex On-Call Schedules",
-            description: "Multi-layer rotations, follow-the-sun handoffs, and temporary overrides",
+            description:
+              "Multi-layer rotations, follow-the-sun handoffs, and temporary overrides",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Multi-Level Escalation Policies",
-            description: "Automated escalation ladders across users, schedules, and teams",
+            description:
+              "Automated escalation ladders across users, schedules, and teams",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Live Incoming Call Routing",
-            description: "Route inbound phone calls straight to active on-call responders with escalation",
+            description:
+              "Route inbound phone calls straight to active on-call responders with escalation",
             productColumn: "Separate module / Enterprise",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Alert Deduplication & Grouping",
-            description: "Suppress alert storms and group correlated signals automatically",
+            description:
+              "Suppress alert storms and group correlated signals automatically",
             productColumn: "Separate AIOps module",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Incident-Aware Quiet Context",
-            description: "Attach live traces, logs, and failing probe screenshots straight onto the alert",
+            description:
+              "Attach live traces, logs, and failing probe screenshots straight onto the alert",
             productColumn: "Webhook text only",
             oneuptimeColumn: "Native correlated telemetry",
           },
@@ -201,37 +210,43 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Website, API & Multi-Step Synthetic Monitoring",
-            description: "HTTP/HTTPS, TCP, UDP, DNS, SSL, ICMP, and Playwright browser checks",
+            description:
+              "HTTP/HTTPS, TCP, UDP, DNS, SSL, ICMP, and Playwright browser checks",
             productColumn: "Requires external monitor",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Global & Private Network Probes",
-            description: "Check public endpoints globally and internal services inside your VPC",
+            description:
+              "Check public endpoints globally and internal services inside your VPC",
             productColumn: "",
             oneuptimeColumn: "Managed + self-hosted probes",
           },
           {
             title: "OpenTelemetry Logs, Metrics & Traces",
-            description: "Native OTLP ingestion with correlated trace waterfalls and log tailing",
+            description:
+              "Native OTLP ingestion with correlated trace waterfalls and log tailing",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Error Tracking, Profiling & RUM",
-            description: "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
+            description:
+              "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Infrastructure, Kubernetes & Cloud Observability",
-            description: "Kubernetes eBPF, AWS/GCP/Azure, hosts, databases, queues, VMware, Proxmox, Ceph, and network devices",
+            description:
+              "Kubernetes eBPF, AWS/GCP/Azure, hosts, databases, queues, VMware, Proxmox, Ceph, and network devices",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Service Topology & Security Events",
-            description: "Live dependency maps plus SIEM signals and scheduled Sigma detections",
+            description:
+              "Live dependency maps plus SIEM signals and scheduled Sigma detections",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -242,31 +257,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Telemetry-Backed Root-Cause Analysis",
-            description: "Automatically inspects correlated traces, logs, metrics, and recent deploys",
+            description:
+              "Automatically inspects correlated traces, logs, metrics, and recent deploys",
             productColumn: "Alert metadata summary",
             oneuptimeColumn: "Full telemetry + code RCA",
           },
           {
             title: "Automated Fix Pull Requests",
-            description: "Opens reviewed fix PRs on GitHub and GitLab with cited evidence",
+            description:
+              "Opens reviewed fix PRs on GitHub and GitLab with cited evidence",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Bring Your Own or Local LLM",
-            description: "Use hosted models or in-cluster Ollama/vLLM with automatic secret redaction",
+            description:
+              "Use hosted models or in-cluster Ollama/vLLM with automatic secret redaction",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Built-In MCP Server",
-            description: "Let Claude, Cursor, and coding agents query incidents and telemetry directly",
+            description:
+              "Let Claude, Cursor, and coding agents query incidents and telemetry directly",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Visual Workflows & Automated Runbooks",
-            description: "Trigger diagnostics, ticketing, and remediation across 5,000+ integrations",
+            description:
+              "Trigger diagnostics, ticketing, and remediation across 5,000+ integrations",
             productColumn: "Separate automation module",
             oneuptimeColumn: "Built-in",
           },
@@ -277,25 +297,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Public & Private Status Pages",
-            description: "Customer-facing and SSO-protected internal status portals on custom domains",
+            description:
+              "Customer-facing and SSO-protected internal status portals on custom domains",
             productColumn: "Separate module",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
             title: "Status Page Subscribers",
-            description: "Notify customers via email, SMS, Slack, Microsoft Teams, webhooks, and RSS",
+            description:
+              "Notify customers via email, SMS, Slack, Microsoft Teams, webhooks, and RSS",
             productColumn: "Capped by tier",
             oneuptimeColumn: "Unlimited",
           },
           {
             title: "Automatic Monitor-Driven Status Updates",
-            description: "Reflect live probe health and open incidents without manual editing",
+            description:
+              "Reflect live probe health and open incidents without manual editing",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Postmortems, Action Items & MTTR Analytics",
-            description: "Structured incident reviews, custom severities, roles, and SLA tracking",
+            description:
+              "Structured incident reviews, custom severities, roles, and SLA tracking",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -306,31 +330,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Open-Source Core (Apache 2.0)",
-            description: "Transparent source code on GitHub with zero proprietary lock-in",
+            description:
+              "Transparent source code on GitHub with zero proprietary lock-in",
             productColumn: "",
             oneuptimeColumn: "Apache 2.0 Community Edition",
           },
           {
             title: "Self-Hosted Kubernetes & Docker Deployment",
-            description: "Run on your own infrastructure with Helm chart or Docker Compose",
+            description:
+              "Run on your own infrastructure with Helm chart or Docker Compose",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Air-Gapped Operation",
-            description: "Zero outbound connectivity, signed Helm chart, private image registry",
+            description:
+              "Zero outbound connectivity, signed Helm chart, private image registry",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "SAML & OIDC Single Sign-On",
-            description: "Enterprise identity integration for projects and private status pages",
+            description:
+              "Enterprise identity integration for projects and private status pages",
             productColumn: "tick",
             oneuptimeColumn: "Community Edition & Cloud Scale+",
           },
           {
             title: "RBAC, SCIM & Audit Logs",
-            description: "Granular permissions, directory sync, and tamper-evident activity logs",
+            description:
+              "Granular permissions, directory sync, and tamper-evident activity logs",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -352,12 +381,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "PagerDuty is an alerting router that waits for external monitoring tools to send webhooks. OneUptime is a complete AI-native observability and reliability platform: it runs your uptime and synthetic checks, ingests OpenTelemetry logs, metrics, traces, profiles, and RUM, pages on-call engineers (including live incoming call routing), runs an AI root-cause investigation that opens a fix pull request, and updates your public and private status pages automatically—all on one timeline.",
       },
       {
-        question: "Does OneUptime match PagerDuty's on-call scheduling and escalation depth?",
+        question:
+          "Does OneUptime match PagerDuty's on-call scheduling and escalation depth?",
         answer:
           "Yes. OneUptime includes multi-layer rotation schedules, follow-the-sun handoffs, temporary overrides, multi-level escalation policies, live incoming call routing, alert deduplication, and multi-channel notifications via voice call, SMS, push notifications, email, Slack, and Microsoft Teams. The difference is that every page arrives with the failing check, correlated traces, logs, and AI diagnosis already attached.",
       },
       {
-        question: "What about PagerDuty's ecosystem of monitoring integrations?",
+        question:
+          "What about PagerDuty's ecosystem of monitoring integrations?",
         answer:
           "Most of PagerDuty's integrations exist because PagerDuty has no built-in monitoring or observability. OneUptime includes native website, API, synthetic, Kubernetes, cloud, host, database, queue, and network monitoring plus native OpenTelemetry ingestion—eliminating dozens of brittle webhook bridges. For everything else, OneUptime integrates natively with Slack, Microsoft Teams, GitHub, GitLab, Jira, Linear, incoming webhooks, REST API, Terraform, MCP, and 5,000+ workflow connections.",
       },
@@ -389,7 +420,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     logo: ProviderLogo.IncidentIo,
     group: "incident-response",
     competitorArchetype: "Slack-First Incident Coordinator",
-    heroHeadline: "Beyond Incident.io. Coordinate incidents where your telemetry lives.",
+    heroHeadline:
+      "Beyond Incident.io. Coordinate incidents where your telemetry lives.",
     tagline:
       "Incident.io manages the Slack channel after someone notices a problem. OneUptime detects the failure, investigates the traces and logs with AI, opens the fix PR, and runs Slack and Teams response natively.",
     verdictSummary:
@@ -506,7 +538,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Automated Detection to Resolution",
-        scenario: "Database connection leak degrades API responses across production",
+        scenario:
+          "Database connection leak degrades API responses across production",
         competitorExperience:
           "An external monitor alerts Incident.io, which spins up a Slack channel. Engineers manually hunt through Datadog, Sentry, and CloudWatch, paste snippets back into Slack, and rely on AI to summarize what humans already typed.",
         competitorOutcome: "Human-driven context copying across tools",
@@ -516,7 +549,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Multi-Team Enterprise Collaboration",
-        scenario: "Engineering uses Slack while IT operations and leadership use Microsoft Teams",
+        scenario:
+          "Engineering uses Slack while IT operations and leadership use Microsoft Teams",
         competitorExperience:
           "Incident.io's core experience revolves around Slack, creating friction for cross-functional teams running Microsoft Teams or requiring private internal status portals for stakeholders.",
         competitorOutcome: "Fragmented cross-team communication",
@@ -526,7 +560,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Full Post-Incident Prevention",
-        scenario: "Turning a painful outage into permanent reliability improvements",
+        scenario:
+          "Turning a painful outage into permanent reliability improvements",
         competitorExperience:
           "Postmortems capture chat timestamps and follow-up tickets, but the underlying trace waterfalls, logs, and monitor alerts live in separate tools that age out or lose linkage.",
         competitorOutcome: "Disconnected postmortem records",
@@ -541,31 +576,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Slack Incident Command",
-            description: "Declare, triage, escalate, and resolve directly from Slack channels",
+            description:
+              "Declare, triage, escalate, and resolve directly from Slack channels",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Microsoft Teams Native Workflows",
-            description: "Full incident lifecycle management inside Microsoft Teams",
+            description:
+              "Full incident lifecycle management inside Microsoft Teams",
             productColumn: "Limited",
             oneuptimeColumn: "Full native support",
           },
           {
             title: "Custom Severities, Roles & Workflows",
-            description: "Automated role assignment, severity routing, and custom incident fields",
+            description:
+              "Automated role assignment, severity routing, and custom incident fields",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Postmortems & Action Tracking",
-            description: "Auto-assembled timelines, templates, and follow-up tracking",
+            description:
+              "Auto-assembled timelines, templates, and follow-up tracking",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Automated Runbooks",
-            description: "Executable response playbooks triggered automatically by incident state",
+            description:
+              "Executable response playbooks triggered automatically by incident state",
             productColumn: "Manual / webhook steps",
             oneuptimeColumn: "Built-in",
           },
@@ -576,19 +616,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Rotations & Overrides",
-            description: "Multi-layer schedules, timezone handoffs, and temporary overrides",
+            description:
+              "Multi-layer schedules, timezone handoffs, and temporary overrides",
             productColumn: "Separate module",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Voice, SMS, Push & Escalations",
-            description: "Redundant multi-channel alerting with automatic escalation ladders",
+            description:
+              "Redundant multi-channel alerting with automatic escalation ladders",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Live Incoming Call Routing",
-            description: "Direct inbound phone hotline routed to active on-call responders",
+            description:
+              "Direct inbound phone hotline routed to active on-call responders",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -599,31 +642,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Uptime, API & Synthetic Monitoring",
-            description: "Global and private checks for endpoints, certs, and browser flows",
+            description:
+              "Global and private checks for endpoints, certs, and browser flows",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Logs, Metrics, Traces, Profiling & RUM",
-            description: "OpenTelemetry-native full-stack observability correlated to incidents",
+            description:
+              "OpenTelemetry-native full-stack observability correlated to incidents",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud & Infra Monitoring",
-            description: "eBPF cluster visibility, AWS/GCP/Azure, databases, queues, hosts, network",
+            description:
+              "eBPF cluster visibility, AWS/GCP/Azure, databases, queues, hosts, network",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Investigation & Fix PRs",
-            description: "Reads live telemetry + deploys, cites evidence, and opens GitHub/GitLab PRs",
+            description:
+              "Reads live telemetry + deploys, cites evidence, and opens GitHub/GitLab PRs",
             productColumn: "Chat summarization",
             oneuptimeColumn: "Telemetry RCA + Fix PRs",
           },
           {
             title: "Built-In MCP Server",
-            description: "Connect AI coding assistants directly to live incidents and telemetry",
+            description:
+              "Connect AI coding assistants directly to live incidents and telemetry",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -634,19 +682,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Monitor-Driven Status Pages",
-            description: "Unlimited public & private pages with unlimited subscribers",
+            description:
+              "Unlimited public & private pages with unlimited subscribers",
             productColumn: "Manual / basic",
             oneuptimeColumn: "Automatic + Unlimited",
           },
           {
             title: "Open Source (Apache 2.0)",
-            description: "Auditable Community Edition on GitHub with SAML & OIDC SSO",
+            description:
+              "Auditable Community Edition on GitHub with SAML & OIDC SSO",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted & Air-Gapped",
-            description: "Deploy via Docker Compose or Kubernetes Helm with zero outbound calls",
+            description:
+              "Deploy via Docker Compose or Kubernetes Helm with zero outbound calls",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -668,22 +719,26 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "Incident.io organizes your Slack response, but it cannot monitor your services, store your logs, metrics, and traces, or debug production telemetry. OneUptime gives you fast Slack and Microsoft Teams incident workflows inside a unified observability platform—so the alert, the trace waterfall, the AI root-cause fix PR, and the customer status page all operate together.",
       },
       {
-        question: "Does OneUptime support Slack-driven incident response like Incident.io?",
+        question:
+          "Does OneUptime support Slack-driven incident response like Incident.io?",
         answer:
           "Yes. Teams can declare incidents, assign responders, update severities, post public status updates, run workflows, and resolve incidents straight from Slack—and OneUptime offers the same first-class experience for Microsoft Teams as well.",
       },
       {
-        question: "How is OneUptime AI different from Incident.io's AI features?",
+        question:
+          "How is OneUptime AI different from Incident.io's AI features?",
         answer:
           "Because Incident.io only sees chat messages and webhook text, its AI mostly summarizes conversations. OneUptime AI queries your live OpenTelemetry traces, logs, metrics, exceptions, and recent commits, writes a cited root-cause analysis, and opens a fix pull request on GitHub or GitLab for your team to review.",
       },
       {
-        question: "Can OneUptime replace our separate monitoring and status page tools too?",
+        question:
+          "Can OneUptime replace our separate monitoring and status page tools too?",
         answer:
           "Yes. OneUptime includes website, API, and synthetic monitoring, unlimited public and private status pages with unlimited subscribers, on-call rotations and live call routing, plus full-stack OpenTelemetry observability and infrastructure monitoring.",
       },
       {
-        question: "Can we self-host OneUptime if our compliance team requires it?",
+        question:
+          "Can we self-host OneUptime if our compliance team requires it?",
         answer:
           "Yes. OneUptime's Apache 2.0 Community Edition (including SAML and OIDC single sign-on) can be self-hosted via Docker Compose or Kubernetes Helm, and even operated fully air-gapped. Enterprise Edition adds SCIM, audit logs, custom roles, IP allowlists, and instance health dashboards under a commercial license.",
       },
@@ -700,7 +755,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     logo: ProviderLogo.Opsgenie,
     group: "incident-response",
     competitorArchetype: "Retiring Atlassian Alerting Tool",
-    heroHeadline: "Move past Opsgenie without getting locked into Jira Service Management.",
+    heroHeadline:
+      "Move past Opsgenie without getting locked into Jira Service Management.",
     tagline:
       "With Opsgenie being sunset into Jira Service Management, teams face a forced migration. Upgrade to one open-source, AI-native platform for on-call, monitoring, status pages, and full-stack observability.",
     verdictSummary:
@@ -817,7 +873,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Escaping the Opsgenie Sunset",
-        scenario: "Engineering org must migrate off Opsgenie before end-of-life without slowing down",
+        scenario:
+          "Engineering org must migrate off Opsgenie before end-of-life without slowing down",
         competitorExperience:
           "Migrating into Jira Service Management forces engineers through IT service desk queues, complex permission schemes, and fragmented add-ons for status pages and monitoring.",
         competitorOutcome: "Forced into bloated ITSM tooling",
@@ -852,31 +909,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Schedules, Rotations & Overrides",
-            description: "Multi-layer rotations, follow-the-sun schedules, and vacation overrides",
+            description:
+              "Multi-layer rotations, follow-the-sun schedules, and vacation overrides",
             productColumn: "Retiring into JSM",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Multi-Channel Alerting & Escalations",
-            description: "Voice calls, SMS, mobile push, email, Slack, and Microsoft Teams",
+            description:
+              "Voice calls, SMS, mobile push, email, Slack, and Microsoft Teams",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Heartbeat / Cron Job Monitoring",
-            description: "Dead-man's-switch alerts when scheduled jobs miss a check-in",
+            description:
+              "Dead-man's-switch alerts when scheduled jobs miss a check-in",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Live Incoming Call Routing",
-            description: "Route direct inbound calls straight to active on-call schedules",
+            description:
+              "Route direct inbound calls straight to active on-call schedules",
             productColumn: "Basic",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Alert Routing & Deduplication",
-            description: "Flexible rules to filter, group, and route alerts to the right team",
+            description:
+              "Flexible rules to filter, group, and route alerts to the right team",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -887,25 +949,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Website, API & Synthetic Monitoring",
-            description: "Global and private probes for HTTP, API, TCP, DNS, SSL, and Playwright flows",
+            description:
+              "Global and private probes for HTTP, API, TCP, DNS, SSL, and Playwright flows",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "OpenTelemetry Logs, Metrics & Traces",
-            description: "Full-stack OTLP observability correlated directly to alerts and incidents",
+            description:
+              "Full-stack OTLP observability correlated directly to alerts and incidents",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud & Infrastructure Monitoring",
-            description: "Clusters, eBPF, AWS/GCP/Azure, databases, queues, hosts, VMware, network",
+            description:
+              "Clusters, eBPF, AWS/GCP/Azure, databases, queues, hosts, VMware, network",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Error Tracking, Profiling & RUM",
-            description: "Exception grouping, flamegraphs, and real user monitoring built in",
+            description:
+              "Exception grouping, flamegraphs, and real user monitoring built in",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -916,25 +982,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "AI Root-Cause Investigation & Fix PRs",
-            description: "Diagnoses live telemetry + deploys and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens reviewed GitHub/GitLab PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Built-In Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers synced to live monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers synced to live monitors",
             productColumn: "Separate Atlassian Statuspage",
             oneuptimeColumn: "Built-in & Unlimited",
           },
           {
             title: "Jira, Slack & Teams Integration",
-            description: "Bi-directional issue creation and chat-driven incident response",
+            description:
+              "Bi-directional issue creation and chat-driven incident response",
             productColumn: "Atlassian-centric",
             oneuptimeColumn: "Open ecosystem + 5,000+ workflows",
           },
           {
             title: "Open Source, Self-Hostable & Air-Gapped",
-            description: "Apache 2.0 Community Edition on GitHub; run on Cloud, Helm, or air-gapped",
+            description:
+              "Apache 2.0 Community Edition on GitHub; run on Cloud, Helm, or air-gapped",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -951,7 +1021,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     ],
     faq: [
       {
-        question: "Why migrate from Opsgenie to OneUptime instead of Jira Service Management?",
+        question:
+          "Why migrate from Opsgenie to OneUptime instead of Jira Service Management?",
         answer:
           "Jira Service Management is built around IT service desk ticketing and change queues, which adds friction for fast-moving engineering and SRE teams. OneUptime gives you dedicated on-call scheduling, heartbeats, escalations, and incident management—plus built-in uptime monitoring, status pages, OpenTelemetry observability, and an AI root-cause agent—while still integrating cleanly with Jira.",
       },
@@ -961,17 +1032,20 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "Yes. OneUptime includes incoming request and heartbeat monitoring for cron jobs, batch workers, and CI/CD pipelines, alerting your on-call team immediately if a scheduled task fails to report in.",
       },
       {
-        question: "Can we keep using Jira for engineering tickets alongside OneUptime?",
+        question:
+          "Can we keep using Jira for engineering tickets alongside OneUptime?",
         answer:
           "Absolutely. OneUptime's visual workflow engine integrates directly with Jira, Linear, GitHub Issues, and GitLab so incidents and postmortem action items sync cleanly to your existing issue tracker without locking your reliability stack inside Atlassian.",
       },
       {
-        question: "How does OneUptime protect us from another forced product sunset?",
+        question:
+          "How does OneUptime protect us from another forced product sunset?",
         answer:
           "OneUptime's core platform is open source under Apache 2.0 and developed in public on GitHub. You can run on OneUptime Cloud or self-host on your own Kubernetes or Docker infrastructure with identical APIs and schemas—ensuring permanent control over your reliability platform.",
       },
       {
-        question: "Can we run OneUptime in parallel with Opsgenie during migration?",
+        question:
+          "Can we run OneUptime in parallel with Opsgenie during migration?",
         answer:
           "Yes. Route alerts from your existing monitoring stack to both Opsgenie and OneUptime via webhooks while validating rotations, escalation policies, and notifications team by team before switching off Opsgenie.",
       },
@@ -987,7 +1061,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     productName: "Squadcast",
     group: "incident-response",
     competitorArchetype: "Alerting & Incident Response Tool",
-    heroHeadline: "Beyond Squadcast. Unify incident response with full observability and AI.",
+    heroHeadline:
+      "Beyond Squadcast. Unify incident response with full observability and AI.",
     tagline:
       "Squadcast tracks alerts and SLOs from other tools. OneUptime monitors your entire stack, ingests OpenTelemetry telemetry, pinpoints root cause with AI, opens fix PRs, and manages incidents in one place.",
     verdictSummary:
@@ -1104,7 +1179,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · SLO Burn & Root-Cause Hunt",
-        scenario: "Error budget burns rapidly on a critical payment microservice",
+        scenario:
+          "Error budget burns rapidly on a critical payment microservice",
         competitorExperience:
           "Squadcast raises an SLO alert from an external metric source. Responders switch to a separate APM for traces, a log store for exceptions, and GitHub for recent deploys to piece together what changed.",
         competitorOutcome: "Fragmented debugging across 3–4 consoles",
@@ -1114,7 +1190,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Noise Reduction With Real Context",
-        scenario: "Upstream cloud networking hiccup triggers cascading service alerts",
+        scenario:
+          "Upstream cloud networking hiccup triggers cascading service alerts",
         competitorExperience:
           "Squadcast deduplicates webhooks based on text rules, but responders still cannot inspect live topology or network probe results inside the platform.",
         competitorOutcome: "Deduplicated alerts, missing root context",
@@ -1124,7 +1201,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Security & Data Ownership",
-        scenario: "Enterprise customer requires telemetry and incident data to stay in-VPC",
+        scenario:
+          "Enterprise customer requires telemetry and incident data to stay in-VPC",
         competitorExperience:
           "Squadcast runs strictly as a proprietary cloud service with no self-hosted or air-gapped deployment model.",
         competitorOutcome: "Cannot satisfy strict in-boundary policies",
@@ -1139,31 +1217,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "On-Call Schedules, Escalations & Overrides",
-            description: "Multi-layer rotations, follow-the-sun schedules, and escalation policies",
+            description:
+              "Multi-layer rotations, follow-the-sun schedules, and escalation policies",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Multi-Channel Notifications",
-            description: "Voice calls, SMS, push, email, Slack, and Microsoft Teams",
+            description:
+              "Voice calls, SMS, push, email, Slack, and Microsoft Teams",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Live Incoming Call Routing",
-            description: "Direct inbound phone hotline routed to active on-call responders",
+            description:
+              "Direct inbound phone hotline routed to active on-call responders",
             productColumn: "Limited",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Alert Deduplication & Grouping",
-            description: "Reduce alert noise with intelligent correlation and grouping",
+            description:
+              "Reduce alert noise with intelligent correlation and grouping",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Postmortems, Runbooks & Workflows",
-            description: "Automated timelines, executable runbooks, and 5,000+ workflow integrations",
+            description:
+              "Automated timelines, executable runbooks, and 5,000+ workflow integrations",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -1174,31 +1257,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Uptime, API & Synthetic Monitoring",
-            description: "Global and private probes for websites, APIs, SSL, DNS, and Playwright flows",
+            description:
+              "Global and private probes for websites, APIs, SSL, DNS, and Playwright flows",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "OpenTelemetry Logs, Metrics & Traces",
-            description: "Native OTLP ingestion correlated directly with incidents and alerts",
+            description:
+              "Native OTLP ingestion correlated directly with incidents and alerts",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Error Tracking, Profiling & RUM",
-            description: "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
+            description:
+              "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud & Infrastructure",
-            description: "eBPF cluster maps, AWS/GCP/Azure, databases, queues, hosts, network devices",
+            description:
+              "eBPF cluster maps, AWS/GCP/Azure, databases, queues, hosts, network devices",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Investigation & Fix PRs",
-            description: "Inspects live telemetry + deploys and opens GitHub/GitLab fix pull requests",
+            description:
+              "Inspects live telemetry + deploys and opens GitHub/GitLab fix pull requests",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1209,19 +1297,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers synced to live monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers synced to live monitors",
             productColumn: "Basic",
             oneuptimeColumn: "Unlimited + Monitor-linked",
           },
           {
             title: "Open Source (Apache 2.0)",
-            description: "Auditable Community Edition on GitHub with SAML & OIDC SSO",
+            description:
+              "Auditable Community Edition on GitHub with SAML & OIDC SSO",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted & Air-Gapped",
-            description: "Deploy on Docker Compose or Kubernetes Helm with zero outbound calls",
+            description:
+              "Deploy on Docker Compose or Kubernetes Helm with zero outbound calls",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1243,12 +1334,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "Squadcast focuses on alert routing, on-call schedules, and incident response fed by external monitoring tools. OneUptime includes all of those incident response capabilities inside a complete, open-source observability platform—adding native uptime and synthetic monitoring, OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
-        question: "Does OneUptime support alert deduplication and noise reduction?",
+        question:
+          "Does OneUptime support alert deduplication and noise reduction?",
         answer:
           "Yes. OneUptime deduplicates and groups correlated alerts natively, and enriches them with live service topology and telemetry context so responders see one actionable incident instead of an alert storm.",
       },
       {
-        question: "Can OneUptime replace both Squadcast and our external monitoring tools?",
+        question:
+          "Can OneUptime replace both Squadcast and our external monitoring tools?",
         answer:
           "Yes. OneUptime natively monitors websites, APIs, multi-step synthetic journeys, Kubernetes clusters, cloud services, databases, queues, hosts, and network devices, automatically routing failures into your on-call policies and status pages.",
       },
@@ -1274,7 +1367,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     productName: "FireHydrant",
     group: "incident-response",
     competitorArchetype: "Incident Management & Runbooks",
-    heroHeadline: "Beyond FireHydrant. Connect runbooks directly to live telemetry and AI fixes.",
+    heroHeadline:
+      "Beyond FireHydrant. Connect runbooks directly to live telemetry and AI fixes.",
     tagline:
       "FireHydrant orchestrates incident checklists and service catalogs after an external tool alerts. OneUptime brings monitoring, OpenTelemetry observability, runbooks, status pages, and AI root-cause PRs into one platform.",
     verdictSummary:
@@ -1391,7 +1485,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Service Dependency Cascading Failure",
-        scenario: "Downstream cache latency slows three customer-facing services simultaneously",
+        scenario:
+          "Downstream cache latency slows three customer-facing services simultaneously",
         competitorExperience:
           "FireHydrant's runbook opens a Slack channel and links static catalog owners, while responders manually jump into external tracing tools to discover which downstream dependency is actually failing.",
         competitorOutcome: "Static catalog lags behind live failures",
@@ -1401,7 +1496,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Standardized Response & Communication",
-        scenario: "High-severity incident requires coordinated runbook steps and customer transparency",
+        scenario:
+          "High-severity incident requires coordinated runbook steps and customer transparency",
         competitorExperience:
           "Runbooks trigger administrative updates in Slack and Jira, while engineers still check external uptime monitors and manually confirm recovery before clearing status pages.",
         competitorOutcome: "Manual verification across external tools",
@@ -1411,7 +1507,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Enterprise Architecture Control",
-        scenario: "Security team mandates full code auditability and in-region self-hosting",
+        scenario:
+          "Security team mandates full code auditability and in-region self-hosting",
         competitorExperience:
           "FireHydrant is a closed SaaS platform with no option to deploy inside your own cluster or air-gapped enclave.",
         competitorOutcome: "Blocked by SaaS-only architecture",
@@ -1426,31 +1523,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Service Catalog & Live Topology Maps",
-            description: "Track services, ownership, dependencies, and real-time request health",
+            description:
+              "Track services, ownership, dependencies, and real-time request health",
             productColumn: "Static service catalog",
             oneuptimeColumn: "Catalog + Live OTel Topology",
           },
           {
             title: "Automated Runbooks & Workflows",
-            description: "Trigger diagnostics, ChatOps actions, and ticketing automatically",
+            description:
+              "Trigger diagnostics, ChatOps actions, and ticketing automatically",
             productColumn: "tick",
             oneuptimeColumn: "Runbooks + 5,000+ workflows",
           },
           {
             title: "Slack & Microsoft Teams Command",
-            description: "Manage incidents, roles, and updates directly from chat",
+            description:
+              "Manage incidents, roles, and updates directly from chat",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Retrospectives & Postmortems",
-            description: "Automatic timelines, structured templates, and action items",
+            description:
+              "Automatic timelines, structured templates, and action items",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "On-Call Scheduling & Live Call Routing",
-            description: "Multi-layer rotations, escalations, voice/SMS/push, and inbound hotlines",
+            description:
+              "Multi-layer rotations, escalations, voice/SMS/push, and inbound hotlines",
             productColumn: "Signals module",
             oneuptimeColumn: "Built-in + Live Call Routing",
           },
@@ -1461,25 +1563,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Uptime, API & Synthetic Monitoring",
-            description: "Global and private checks for websites, APIs, certs, and user journeys",
+            description:
+              "Global and private checks for websites, APIs, certs, and user journeys",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Logs, Metrics, Traces, Profiling & RUM",
-            description: "OpenTelemetry-native full-stack observability linked to every service",
+            description:
+              "OpenTelemetry-native full-stack observability linked to every service",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud & Infrastructure",
-            description: "eBPF cluster insights, AWS/GCP/Azure, databases, queues, hosts, network",
+            description:
+              "eBPF cluster insights, AWS/GCP/Azure, databases, queues, hosts, network",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Analysis & Fix PRs",
-            description: "Correlates live telemetry + commits and opens reviewed GitHub/GitLab PRs",
+            description:
+              "Correlates live telemetry + commits and opens reviewed GitHub/GitLab PRs",
             productColumn: "Retrospective summaries",
             oneuptimeColumn: "Live Telemetry RCA + Fix PRs",
           },
@@ -1490,19 +1596,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited pages and subscribers automatically driven by monitors",
+            description:
+              "Unlimited pages and subscribers automatically driven by monitors",
             productColumn: "Manual updates",
             oneuptimeColumn: "Monitor-linked & Unlimited",
           },
           {
             title: "Open Source (Apache 2.0)",
-            description: "Public codebase on GitHub with SAML & OIDC SSO in Community Edition",
+            description:
+              "Public codebase on GitHub with SAML & OIDC SSO in Community Edition",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted & Air-Gapped",
-            description: "Run on Kubernetes Helm or Docker Compose with zero outbound calls",
+            description:
+              "Run on Kubernetes Helm or Docker Compose with zero outbound calls",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1524,7 +1633,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "FireHydrant focuses on incident orchestration, service catalogs, and runbooks fed by external tools. OneUptime includes service catalogs, live OpenTelemetry topology maps, automated runbooks, on-call scheduling, and incident workflows—plus native uptime and synthetic monitoring, full-stack logs/metrics/traces/profiling/RUM, unlimited status pages, and an AI agent that diagnoses root cause and opens fix pull requests.",
       },
       {
-        question: "Does OneUptime have automated runbooks and workflows like FireHydrant?",
+        question:
+          "Does OneUptime have automated runbooks and workflows like FireHydrant?",
         answer:
           "Yes. OneUptime ships with both structured Runbooks and a visual Workflow engine supporting 5,000+ integrations, webhooks, Slack/Teams actions, Jira/Linear sync, and custom JavaScript execution—triggered directly by monitors, alerts, incidents, or telemetry.",
       },
@@ -1534,7 +1644,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "In OneUptime, every service in your catalog connects live to its uptime monitors, OpenTelemetry traces, logs, metrics, error tracking, dependencies, on-call owners, and status page components—giving responders real-time health instead of stale documentation.",
       },
       {
-        question: "Does OneUptime support Slack and Microsoft Teams incident response?",
+        question:
+          "Does OneUptime support Slack and Microsoft Teams incident response?",
         answer:
           "Yes. Both Slack and Microsoft Teams are natively supported so engineers can declare incidents, assign roles, run playbooks, and communicate updates without leaving chat.",
       },
@@ -1555,7 +1666,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     productName: "Rootly",
     group: "incident-response",
     competitorArchetype: "Slack Incident & Workflow Platform",
-    heroHeadline: "Beyond Rootly. AI that reads live telemetry and opens the fix PR.",
+    heroHeadline:
+      "Beyond Rootly. AI that reads live telemetry and opens the fix PR.",
     tagline:
       "Rootly automates Slack incident workflows and connects to external monitors via integrations. OneUptime owns the monitoring, OpenTelemetry telemetry, on-call, status pages, and AI code fixes in one open-source platform.",
     verdictSummary:
@@ -1672,7 +1784,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · AI Incident Investigation",
-        scenario: "Production error rate jumps 10x after a microservice deployment",
+        scenario:
+          "Production error rate jumps 10x after a microservice deployment",
         competitorExperience:
           "Rootly coordinates the Slack channel and attempts to pull context across third-party APM and log connectors, while engineers still open external tools to trace spans, inspect flamegraphs, and author the fix.",
         competitorOutcome: "Fragmented AI context across external silos",
@@ -1682,7 +1795,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Consolidating Tool Sprawl",
-        scenario: "Platform team wants one unified source of truth across SRE and development",
+        scenario:
+          "Platform team wants one unified source of truth across SRE and development",
         competitorExperience:
           "Teams still maintain separate vendors for uptime checks, logs, traces, infrastructure monitoring, and customer status pages alongside Rootly.",
         competitorOutcome: "Multiple vendors, dashboards & alert pipelines",
@@ -1692,7 +1806,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Privacy-First AI & Self-Hosting",
-        scenario: "Enterprise security prohibits sending production logs or code context to third-party SaaS AI",
+        scenario:
+          "Enterprise security prohibits sending production logs or code context to third-party SaaS AI",
         competitorExperience:
           "Rootly is closed SaaS with no self-hosted cluster deployment or in-cluster air-gapped LLM execution.",
         competitorOutcome: "Blocked for sensitive or air-gapped workloads",
@@ -1707,25 +1822,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Slack & Microsoft Teams Incident Command",
-            description: "Declare, coordinate, escalate, and resolve incidents inside chat",
+            description:
+              "Declare, coordinate, escalate, and resolve incidents inside chat",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Visual Workflow Automation & Runbooks",
-            description: "Automated triage, ticketing, notifications, and 5,000+ integrations",
+            description:
+              "Automated triage, ticketing, notifications, and 5,000+ integrations",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "On-Call Scheduling & Escalations",
-            description: "Multi-layer rotations, overrides, SMS, voice, push, and live call routing",
+            description:
+              "Multi-layer rotations, overrides, SMS, voice, push, and live call routing",
             productColumn: "Separate on-call module",
             oneuptimeColumn: "Built-in + Live Call Routing",
           },
           {
             title: "Retrospectives, Postmortems & Analytics",
-            description: "Auto-built timelines, templates, action items, and MTTR insights",
+            description:
+              "Auto-built timelines, templates, action items, and MTTR insights",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -1736,31 +1855,36 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Uptime, API & Synthetic Monitoring",
-            description: "Global and private checks for websites, APIs, certs, and user flows",
+            description:
+              "Global and private checks for websites, APIs, certs, and user flows",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "OpenTelemetry Logs, Metrics & Traces",
-            description: "Native OTLP ingestion correlated straight to alerts and incidents",
+            description:
+              "Native OTLP ingestion correlated straight to alerts and incidents",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Error Tracking, Profiling, RUM & Infra",
-            description: "Exceptions, flamegraphs, real user monitoring, Kubernetes, cloud, DBs, queues",
+            description:
+              "Exceptions, flamegraphs, real user monitoring, Kubernetes, cloud, DBs, queues",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Analysis & Fix PRs",
-            description: "First-party telemetry RCA with evidence citations and GitHub/GitLab fix PRs",
+            description:
+              "First-party telemetry RCA with evidence citations and GitHub/GitLab fix PRs",
             productColumn: "External connector AI",
             oneuptimeColumn: "Native Telemetry RCA + Fix PRs",
           },
           {
             title: "Local / BYO LLM & MCP Server",
-            description: "Bring your own keys or local in-cluster models plus IDE MCP server",
+            description:
+              "Bring your own keys or local in-cluster models plus IDE MCP server",
             productColumn: "Hosted SaaS AI",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
@@ -1771,19 +1895,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Monitor-Driven Status Pages",
-            description: "Unlimited public & private pages with unlimited subscribers",
+            description:
+              "Unlimited public & private pages with unlimited subscribers",
             productColumn: "Incident-driven only",
             oneuptimeColumn: "Monitor-linked & Unlimited",
           },
           {
             title: "Open Source (Apache 2.0)",
-            description: "Auditable Community Edition on GitHub with SAML & OIDC SSO",
+            description:
+              "Auditable Community Edition on GitHub with SAML & OIDC SSO",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted & Air-Gapped",
-            description: "Deploy on Docker Compose or Kubernetes Helm with zero outbound calls",
+            description:
+              "Deploy on Docker Compose or Kubernetes Helm with zero outbound calls",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -1815,7 +1942,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "Yes. OneUptime includes automated Runbooks and a visual Workflow builder with 5,000+ integrations, conditional triggers, Slack/Teams automation, Jira/Linear sync, webhooks, and custom code steps.",
       },
       {
-        question: "Does OneUptime support bringing our own LLM or running local AI?",
+        question:
+          "Does OneUptime support bringing our own LLM or running local AI?",
         answer:
           "Yes. OneUptime AI supports your own LLM API keys as well as local, in-cluster models (such as Ollama or vLLM) on self-hosted and air-gapped deployments. All investigations are read-only and redact secrets before anything reaches a model.",
       },
@@ -1836,7 +1964,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     productName: "xMatters",
     group: "incident-response",
     competitorArchetype: "Enterprise Notification & Workflow Engine",
-    heroHeadline: "Beyond xMatters. Modern observability, incident response, and AI in one stack.",
+    heroHeadline:
+      "Beyond xMatters. Modern observability, incident response, and AI in one stack.",
     tagline:
       "xMatters focuses on legacy enterprise alert routing and Flow Designer webhooks. OneUptime gives engineering teams native monitoring, OpenTelemetry observability, modern on-call, status pages, and AI root-cause PRs.",
     verdictSummary:
@@ -1953,7 +2082,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     workflowScenarios: [
       {
         tag: "01 · Modernizing Legacy Alert Pipelines",
-        scenario: "Enterprise IT and SRE teams retire brittle Flow Designer scripts",
+        scenario:
+          "Enterprise IT and SRE teams retire brittle Flow Designer scripts",
         competitorExperience:
           "Every new service requires custom Flow Designer integrations to translate alerts from external monitoring tools into notifications, with no unified telemetry view for responders.",
         competitorOutcome: "High maintenance, disconnected context",
@@ -1963,7 +2093,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "02 · Executive & Customer Communications",
-        scenario: "Multi-region service disruption requires internal executive briefings and public updates",
+        scenario:
+          "Multi-region service disruption requires internal executive briefings and public updates",
         competitorExperience:
           "xMatters blasts stakeholder emails, but there is no live self-serve status portal showing real-time component health or incident history.",
         competitorOutcome: "Email blasts without a live source of truth",
@@ -1973,7 +2104,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         tag: "03 · Strict Security & Air-Gapped Enclaves",
-        scenario: "Regulated enterprise requires zero external SaaS dependency for critical infrastructure",
+        scenario:
+          "Regulated enterprise requires zero external SaaS dependency for critical infrastructure",
         competitorExperience:
           "xMatters operates as a proprietary external cloud service that cannot run inside isolated or air-gapped networks.",
         competitorOutcome: "Locked out of air-gapped environments",
@@ -1988,25 +2120,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Multi-Channel Escalations & Rotations",
-            description: "Voice, SMS, push, email, Slack, and Microsoft Teams with complex rotations",
+            description:
+              "Voice, SMS, push, email, Slack, and Microsoft Teams with complex rotations",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
           {
             title: "Live Incoming Call Routing",
-            description: "Route inbound support and emergency calls straight to on-call teams",
+            description:
+              "Route inbound support and emergency calls straight to on-call teams",
             productColumn: "Basic",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Visual Workflows & Automated Runbooks",
-            description: "No-code orchestration across 5,000+ integrations, webhooks, and custom code",
+            description:
+              "No-code orchestration across 5,000+ integrations, webhooks, and custom code",
             productColumn: "Flow Designer",
             oneuptimeColumn: "Visual Workflows + Runbooks",
           },
           {
             title: "Incident Timelines, Roles & Postmortems",
-            description: "Structured command, ChatOps collaboration, postmortems, and MTTR analytics",
+            description:
+              "Structured command, ChatOps collaboration, postmortems, and MTTR analytics",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -2017,25 +2153,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Uptime, API & Synthetic Monitoring",
-            description: "Global and private probes for endpoints, certificates, and browser journeys",
+            description:
+              "Global and private probes for endpoints, certificates, and browser journeys",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "OpenTelemetry Logs, Metrics & Traces",
-            description: "Native OTLP full-stack observability correlated to every alert and incident",
+            description:
+              "Native OTLP full-stack observability correlated to every alert and incident",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Kubernetes, Cloud, VMware & Network Monitoring",
-            description: "Full infrastructure stack from eBPF clusters to switches, routers, and databases",
+            description:
+              "Full infrastructure stack from eBPF clusters to switches, routers, and databases",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Analysis & Fix PRs",
-            description: "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
+            description:
+              "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
@@ -2046,25 +2186,29 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         data: [
           {
             title: "Public & Private Status Pages",
-            description: "Unlimited custom-domain pages and subscribers synced to live monitors",
+            description:
+              "Unlimited custom-domain pages and subscribers synced to live monitors",
             productColumn: "",
             oneuptimeColumn: "Built-in & Unlimited",
           },
           {
             title: "Open Source (Apache 2.0)",
-            description: "Public Community Edition with SAML & OIDC SSO included",
+            description:
+              "Public Community Edition with SAML & OIDC SSO included",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Self-Hosted & Air-Gapped",
-            description: "Signed Kubernetes Helm chart and Docker Compose with zero outbound calls",
+            description:
+              "Signed Kubernetes Helm chart and Docker Compose with zero outbound calls",
             productColumn: "",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Enterprise Compliance & Governance",
-            description: "ISO 27001, CSA STAR Level 2, SOC 2 Type II, HIPAA BAA, SCIM & audit logs",
+            description:
+              "ISO 27001, CSA STAR Level 2, SOC 2 Type II, HIPAA BAA, SCIM & audit logs",
             productColumn: "tick",
             oneuptimeColumn: "tick",
           },
@@ -2091,12 +2235,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           "Yes. OneUptime's visual Workflow engine and automated Runbooks support conditional branching, webhooks, custom JavaScript, ServiceNow/Jira/Slack/Teams actions, and 5,000+ integrations—directly connected to live monitoring and telemetry events.",
       },
       {
-        question: "Does OneUptime meet enterprise security and compliance requirements?",
+        question:
+          "Does OneUptime meet enterprise security and compliance requirements?",
         answer:
           "Yes. OneUptime Cloud is ISO/IEC 27001, 27017, 27018, 9001 and CSA STAR Level 2 certified, SOC 2 Type II and PCI DSS attested, and supports GDPR DPA and HIPAA BAA. The Apache 2.0 Community Edition includes SAML and OIDC SSO, and the Enterprise Edition adds SCIM, audit logs, custom roles, IP allowlists, and instance health dashboards.",
       },
       {
-        question: "Can OneUptime run in air-gapped or private cloud environments?",
+        question:
+          "Can OneUptime run in air-gapped or private cloud environments?",
         answer:
           "Yes. OneUptime deploys on Kubernetes with our signed Helm chart or Docker Compose on a single host, and operates fully air-gapped with images mirrored to your private registry and local AI models.",
       },
