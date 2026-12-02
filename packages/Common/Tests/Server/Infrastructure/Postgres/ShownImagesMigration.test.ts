@@ -63,6 +63,23 @@ const IMAGE_COLUMNS_ADDED_LATER: Array<{ column: string; migration: string }> =
       column: "Service.customFields",
       migration: "1809188140000-AddServiceCatalogMetadataAndCustomFields.ts",
     },
+    // Collaborative postmortems (#12070), whose tables come after the backfill.
+    {
+      column: "IncidentPostmortemDocument.writtenMarkdown",
+      migration: "1809188420000-AddCollaborativePostmortems.ts",
+    },
+    {
+      column: "IncidentPostmortemDocument.editingStartedMarkdown",
+      migration: "1809188420000-AddCollaborativePostmortems.ts",
+    },
+    {
+      column: "IncidentPostmortemComment.note",
+      migration: "1809188420000-AddCollaborativePostmortems.ts",
+    },
+    {
+      column: "IncidentPostmortemVersion.markdown",
+      migration: "1809188420000-AddCollaborativePostmortems.ts",
+    },
   ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(
