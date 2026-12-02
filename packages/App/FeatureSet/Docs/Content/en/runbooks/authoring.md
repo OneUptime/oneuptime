@@ -33,7 +33,7 @@ Under **Start your runbook**, pick the type of the first step. Once the runbook 
 
 ### Put the steps in order
 
-Steps run **in order**. To change the order, drag a step by the grip at the left of its header; from the keyboard, focus the grip, press Space, move the step with the arrow keys and press Space again.
+Steps run **in order**. To change the order, use the **Move Up** and **Move Down** buttons on a step's header, or drag a step by the grip at the left of its header; from the keyboard, focus the grip, press Space, move the step with the arrow keys and press Space again.
 
 ### Save the steps
 

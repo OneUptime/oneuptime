@@ -33,7 +33,7 @@ Under **Kom i gang med runbooken din** velger du typen for det første trinnet; 
 
 ### Sett trinnene i rekkefølge
 
-Trinn kjører **i rekkefølge**. Du endrer rekkefølgen ved å dra et trinn i håndtaket til venstre i overskriften; med tastaturet setter du fokus på håndtaket, trykker mellomrom, flytter trinnet med piltastene og trykker mellomrom igjen.
+Trinn kjører **i rekkefølge**. Du endrer rekkefølgen med knappene **Flytt opp** og **Flytt ned** i overskriften til et trinn eller ved å dra et trinn i håndtaket til venstre i overskriften; med tastaturet setter du fokus på håndtaket, trykker mellomrom, flytter trinnet med piltastene og trykker mellomrom igjen.
 
 ### Lagre trinnene
 

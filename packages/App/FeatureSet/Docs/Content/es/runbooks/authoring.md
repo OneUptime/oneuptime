@@ -33,7 +33,7 @@ En **Inicia tu runbook**, elige el tipo del primer paso; debajo del último paso
 
 ### Ordenar los pasos
 
-Los pasos se ejecutan **en orden**. Para cambiar el orden, arrastra un paso por el asa situada a la izquierda de su cabecera; con el teclado, pon el foco en el asa, pulsa Espacio, mueve el paso con las flechas y vuelve a pulsar Espacio.
+Los pasos se ejecutan **en orden**. Para cambiar el orden, usa los botones **Subir** y **Bajar** en la cabecera de un paso, o arrastra un paso por el asa situada a la izquierda de su cabecera; con el teclado, pon el foco en el asa, pulsa Espacio, mueve el paso con las flechas y vuelve a pulsar Espacio.
 
 ### Guardar los pasos
 

@@ -33,7 +33,7 @@ Em **Comece seu runbook**, escolha o tipo da primeira etapa; abaixo da última e
 
 ### Ordenar as etapas
 
-As etapas são executadas **em ordem**. Para mudar a ordem, arraste uma etapa pela alça à esquerda do cabeçalho; pelo teclado, coloque o foco na alça, pressione Espaço, mova a etapa com as setas e pressione Espaço de novo.
+As etapas são executadas **em ordem**. Para mudar a ordem, use os botões **Mover para cima** e **Mover para baixo** no cabeçalho de uma etapa, ou arraste uma etapa pela alça à esquerda do cabeçalho; pelo teclado, coloque o foco na alça, pressione Espaço, mova a etapa com as setas e pressione Espaço de novo.
 
 ### Salvar as etapas
 
