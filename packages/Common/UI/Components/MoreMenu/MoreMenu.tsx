@@ -30,6 +30,7 @@ export interface ComponentProps {
    */
   triggerClassName?: string | undefined;
   menuIcon?: IconProp | undefined;
+  showChevron?: boolean | undefined;
   text?: string | undefined;
   /*
    * The trigger's accessible name, separately from `text`. The default trigger
@@ -992,6 +993,14 @@ const MoreMenu: React.ForwardRefExoticComponent<
               className="h-5 w-5 flex-shrink-0"
             />
             {text ? <span>{text}</span> : <></>}
+            {props.showChevron ? (
+              <Icon
+                icon={IconProp.ChevronDown}
+                className="h-3.5 w-3.5 flex-shrink-0"
+              />
+            ) : (
+              <></>
+            )}
           </button>
         )}
 

@@ -315,6 +315,27 @@ const Input: FunctionComponent<ComponentProps> = (
   const [isDatePickerOpen, setIsDatePickerOpen] = useState<boolean>(false);
   const [autoFocusDatePicker, setAutoFocusDatePicker] =
     useState<boolean>(false);
+  /*
+   * Only honour autoFocus on initial mount when focus is still unassigned on
+   * the document body, so an async-mounting form never yanks focus away from
+   * another control the user already activated (e.g. Sign in with a passkey).
+   */
+  const [shouldAutoFocus] = useState<boolean>((): boolean => {
+    if (!props.autoFocus) {
+      return false;
+    }
+
+    if (typeof document === "undefined") {
+      return true;
+    }
+
+    const activeElement: Element | null = document.activeElement;
+    return (
+      !activeElement ||
+      activeElement === document.body ||
+      activeElement === document.documentElement
+    );
+  });
   const datePickerLoad: LazyLibraryLoad<DateTimePickerModule> =
     useLazyLibraryLoad(dateTimePickerModule, hasDatePicker && isDatePickerOpen);
   let className: string = "";
@@ -677,7 +698,7 @@ const Input: FunctionComponent<ComponentProps> = (
         dir={readsLeftToRight ? "ltr" : undefined}
       >
         <input
-          autoFocus={props.autoFocus}
+          autoFocus={shouldAutoFocus}
           ref={ref}
           id={props.id}
           dir={readsLeftToRight ? "ltr" : undefined}

@@ -642,7 +642,11 @@ const FormField: <T extends GenericObject>(
             <TimePicker
               ariaLabelledby={fieldLabelId}
               ariaDescribedby={describedBy}
-              autoFocus={!props.disableAutofocus && index === 1}
+              autoFocus={
+                props.field.autoFocus !== undefined
+                  ? props.field.autoFocus
+                  : !props.disableAutofocus && index === 1
+              }
               tabIndex={0}
               disabled={props.isDisabled || props.field.disabled}
               error={props.touched && props.error ? props.error : undefined}
@@ -1025,7 +1029,11 @@ const FormField: <T extends GenericObject>(
           {props.field.fieldType === FormFieldSchemaType.LongText &&
             withTemplateVariables(
               <TextArea
-                autoFocus={!props.disableAutofocus && index === 1}
+                autoFocus={
+                  props.field.autoFocus !== undefined
+                    ? props.field.autoFocus
+                    : !props.disableAutofocus && index === 1
+                }
                 id={fieldId}
                 ariaDescribedby={describedBy}
                 error={props.touched && props.error ? props.error : undefined}
@@ -1448,7 +1456,11 @@ const FormField: <T extends GenericObject>(
             props.field.fieldType === FormFieldSchemaType.PositiveNumber) &&
             withTemplateVariables(
               <Input
-                autoFocus={!props.disableAutofocus && index === 1}
+                autoFocus={
+                  props.field.autoFocus !== undefined
+                    ? props.field.autoFocus
+                    : !props.disableAutofocus && index === 1
+                }
                 id={fieldId}
                 tabIndex={0}
                 disabled={props.isDisabled || props.field.disabled}
