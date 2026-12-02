@@ -177,8 +177,13 @@ export class BillingService extends BaseService {
   public async changeQuantity(
     subscriptionId: string,
     quantity: number,
+    planPriceId: string,
   ): Promise<void> {
-    await this.getProviderOrThrow().changeQuantity(subscriptionId, quantity);
+    await this.getProviderOrThrow().changeQuantity(
+      subscriptionId,
+      quantity,
+      planPriceId,
+    );
   }
 
   @CaptureSpan()

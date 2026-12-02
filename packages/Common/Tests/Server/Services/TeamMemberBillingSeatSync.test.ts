@@ -201,7 +201,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
       PROJECT_ID,
     );
 
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
     expect(projectWriteSpy).toHaveBeenNthCalledWith(1, {
       projectId: PROJECT_ID,
       subscriptionId: SUBSCRIPTION_ID,
@@ -232,6 +232,44 @@ describe("TeamMemberService billing seat reconciliation", () => {
     expect(releaseSpy).toHaveBeenCalledWith(mutex);
   });
 
+  test("hands the provider the plan price the project is on, so only that item takes the seats", async () => {
+    /*
+     * A project billed yearly: the provider is told the yearly price, and
+     * leaves alone a subscription whose price was replaced by hand (a
+     * negotiated deal) instead of multiplying that price by the people.
+     */
+    project.paymentProviderPlanId = "price_yearly";
+
+    await TeamMemberService.updateSubscriptionSeatsByUniqueTeamMembersInProject(
+      PROJECT_ID,
+    );
+
+    expect(billingSpy).toHaveBeenCalledTimes(1);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, "price_yearly");
+  });
+
+  test("records the count once the provider returns, also when it left a hand-priced subscription alone", async () => {
+    /*
+     * The provider resolves without changing a subscription whose price was
+     * set outside OneUptime. The count is still recorded, so the
+     * fifteen-minute reconciliation does not ask it again until the people
+     * change.
+     */
+    billingSpy.mockResolvedValueOnce(undefined);
+
+    await TeamMemberService.updateSubscriptionSeatsByUniqueTeamMembersInProject(
+      PROJECT_ID,
+    );
+
+    expect(project.paymentProviderSubscriptionSeats).toBe(4);
+
+    await TeamMemberService.updateSubscriptionSeatsByUniqueTeamMembersInProject(
+      PROJECT_ID,
+    );
+
+    expect(billingSpy).toHaveBeenCalledTimes(1);
+  });
+
   test("a provider 429 leaves the count uncertain and remains retryable", async () => {
     const error: Error = rateLimitError();
     billingSpy.mockRejectedValueOnce(error);
@@ -253,7 +291,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
     ).resolves.toBeUndefined();
 
     expect(billingSpy).toHaveBeenCalledTimes(2);
-    expect(billingSpy).toHaveBeenNthCalledWith(2, SUBSCRIPTION_ID, 4);
+    expect(billingSpy).toHaveBeenNthCalledWith(2, SUBSCRIPTION_ID, 4, PLAN_ID);
     expect(projectWriteSpy).toHaveBeenCalledTimes(3);
     expect(project.paymentProviderSubscriptionSeats).toBe(4);
     expect(releaseSpy).toHaveBeenCalledTimes(2);
@@ -305,7 +343,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
       PROJECT_ID,
     );
 
-    expect(billingSpy).toHaveBeenNthCalledWith(2, SUBSCRIPTION_ID, 3);
+    expect(billingSpy).toHaveBeenNthCalledWith(2, SUBSCRIPTION_ID, 3, PLAN_ID);
     expect(providerSeats).toBe(3);
     expect(project.paymentProviderSubscriptionSeats).toBe(3);
   });
@@ -352,7 +390,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
       PROJECT_ID,
     );
 
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
     expect(project.paymentProviderSubscriptionId).toBe("sub_replacement");
     expect(project.paymentProviderSubscriptionSeats).toBe(1);
     expect(releaseSpy).toHaveBeenCalledWith(mutex);
@@ -383,7 +421,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
         PROJECT_ID,
       );
 
-      expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, count);
+      expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, count, PLAN_ID);
       expect(projectWriteSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           seats: count,
@@ -399,7 +437,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
       PROJECT_ID,
     );
 
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
   });
 
   test("self-hosted installations do not acquire a lock or access billing data", async () => {
@@ -538,8 +576,8 @@ describe("TeamMemberService billing seat reconciliation", () => {
     finishFirstProviderCall();
     await Promise.all([firstSync, secondSync]);
 
-    expect(billingSpy).toHaveBeenNthCalledWith(1, SUBSCRIPTION_ID, 4);
-    expect(billingSpy).toHaveBeenNthCalledWith(2, SUBSCRIPTION_ID, 5);
+    expect(billingSpy).toHaveBeenNthCalledWith(1, SUBSCRIPTION_ID, 4, PLAN_ID);
+    expect(billingSpy).toHaveBeenNthCalledWith(2, SUBSCRIPTION_ID, 5, PLAN_ID);
     expect(project.paymentProviderSubscriptionSeats).toBe(5);
     expect(releaseSpy).toHaveBeenCalledTimes(2);
   });
@@ -562,7 +600,7 @@ describe("TeamMemberService billing seat reconciliation", () => {
       PROJECT_ID,
     );
 
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 2);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 2, PLAN_ID);
     expect(TeamMemberService.findBy).toHaveBeenCalledWith(
       expect.objectContaining({
         query: { projectId: PROJECT_ID },
@@ -832,7 +870,7 @@ describe("completed membership writes during a billing outage", () => {
     await TeamMemberService.whenInvitationsSent();
 
     // The seats were synced with the provider, then acknowledged.
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
     expect(project.paymentProviderSubscriptionSeats).toBe(4);
 
     // The invitation it planned started after the seats, with that carry-forward.
@@ -862,7 +900,7 @@ describe("completed membership writes during a billing outage", () => {
     await TeamMemberService.whenInvitationsSent();
 
     // The sync was tried and left the count uncertain, for the scheduled retry.
-    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4);
+    expect(billingSpy).toHaveBeenCalledWith(SUBSCRIPTION_ID, 4, PLAN_ID);
     expect(project.paymentProviderSubscriptionSeats).toBeNull();
 
     // And the create's invitation went on regardless: nothing is given back after.

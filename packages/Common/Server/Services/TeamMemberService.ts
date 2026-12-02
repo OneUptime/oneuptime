@@ -4699,9 +4699,18 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
         return;
       }
 
+      /*
+       * The plan's price tells the provider which item is billed per seat.
+       * A subscription whose price was replaced by hand (a negotiated deal)
+       * has no item on it and keeps its quantity - the provider logs that.
+       * The count is recorded below either way, so the scheduled
+       * reconciliation does not ask again every fifteen minutes; the next
+       * membership change asks again.
+       */
       await BillingService.changeQuantity(
         project.paymentProviderSubscriptionId,
         numberOfMembers,
+        project.paymentProviderPlanId,
       );
 
       await ProjectService.updateSubscriptionSeats({

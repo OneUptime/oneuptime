@@ -120,14 +120,33 @@ type GetStripeSubscriptionFunction = (options?: {
    * items at all, which has no such handle.
    */
   itemId?: string | undefined;
-  items?: Array<{ id: string }> | undefined;
+  items?: Array<StripeSubscriptionItemOptions> | undefined;
 
   /*
    * The seats on each item - what changeQuantity compares the new seat count
-   * with. Omitted means the item reports none.
+   * with. Omitted means the item reports none. An item's own quantity wins.
    */
   quantity?: number | undefined;
+
+  /*
+   * The price on each item - what changeQuantity matches against the
+   * project's plan price to find the item billed per seat. Omitted means the
+   * active monitoring metered price. An item's own priceId wins.
+   */
+  priceId?: string | undefined;
 }) => Stripe.Subscription;
+
+/*
+ * One item of a mock subscription. priceId and quantity override the
+ * subscription-wide options, so a test can build a subscription whose items
+ * carry different prices - a plan price beside an add-on, or a price set by
+ * hand.
+ */
+interface StripeSubscriptionItemOptions {
+  id: string;
+  priceId?: string | undefined;
+  quantity?: number | undefined;
+}
 
 const getStripeSubscription: GetStripeSubscriptionFunction = (options?: {
   id?: string | undefined;
@@ -135,28 +154,33 @@ const getStripeSubscription: GetStripeSubscriptionFunction = (options?: {
   trialEnd?: number | null | undefined;
   customer?: string | undefined;
   itemId?: string | undefined;
-  items?: Array<{ id: string }> | undefined;
+  items?: Array<StripeSubscriptionItemOptions> | undefined;
   quantity?: number | undefined;
+  priceId?: string | undefined;
 }): Stripe.Subscription => {
-  const items: Array<{ id: string }> = options?.items || [
+  const items: Array<StripeSubscriptionItemOptions> = options?.items || [
     { id: options?.itemId || Faker.generateRandomObjectID().toString() },
   ];
 
   return {
     id: options?.id || Faker.generateRandomObjectID().toString(),
     items: {
-      data: items.map((item: { id: string }) => {
+      data: items.map((item: StripeSubscriptionItemOptions) => {
+        const quantity: number | undefined =
+          item.quantity !== undefined ? item.quantity : options?.quantity;
+
         // Simplified mock item: only the fields the service actually reads.
         return {
           id: item.id,
           price: {
-            id: BillingService.getMeteredPlanPriceId(
-              ProductType.ActiveMonitoring,
-            ),
+            id:
+              item.priceId ||
+              options?.priceId ||
+              BillingService.getMeteredPlanPriceId(
+                ProductType.ActiveMonitoring,
+              ),
           },
-          ...(options?.quantity !== undefined
-            ? { quantity: options.quantity }
-            : {}),
+          ...(quantity !== undefined ? { quantity: quantity } : {}),
         } as Stripe.SubscriptionItem;
       }),
     },
