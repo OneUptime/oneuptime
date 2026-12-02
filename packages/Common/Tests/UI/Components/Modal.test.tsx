@@ -1937,6 +1937,30 @@ describe("Modal portal layering and mobile touch target", () => {
     }
   });
 
+  it("wraps the portaled modal root when portalWrapperTestId or portalWrapperClassName is provided", () => {
+    const { getByTestId } = render(
+      <div data-testid="inline-parent">
+        <Modal
+          title="Wrapped Portaled Modal"
+          portalWrapperTestId="custom-portal-wrapper"
+          portalWrapperClassName="text-align-left"
+          onClose={getJestMockFunction()}
+        >
+          <div>Wrapped modal body</div>
+        </Modal>
+      </div>,
+    );
+
+    const wrapper: HTMLElement = getByTestId("custom-portal-wrapper");
+    const modal: HTMLElement = getByTestId("modal");
+
+    expect(wrapper.parentElement).toBe(document.body);
+    expect(wrapper).toHaveClass("text-align-left");
+    expect(wrapper).toContainElement(modal);
+    expect(wrapper).toHaveTextContent("Wrapped modal body");
+    expect(getByTestId("inline-parent")).not.toContainElement(wrapper);
+  });
+
   it("keeps a 44px coarse-pointer touch target on the header close button", () => {
     const { getByTestId } = render(
       <Modal title="Touch Modal" onClose={getJestMockFunction()}>

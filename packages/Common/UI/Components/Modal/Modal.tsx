@@ -242,6 +242,14 @@ export interface ComponentProps {
    * description under the title is read out instead.
    */
   describedById?: string | undefined;
+  /*
+   * Optional wrapper attributes rendered inside the modal's portal around
+   * `modal-portal-root` so callers that identify or align a portaled dialog
+   * container (such as RowActionDialogs) keep that wrapper around the modal
+   * instead of leaving an empty outer portal div in document.body.
+   */
+  portalWrapperTestId?: string | undefined;
+  portalWrapperClassName?: string | undefined;
 }
 
 /*
@@ -1377,7 +1385,25 @@ const Modal: FunctionComponent<ComponentProps> = (
     </ModalDepthContext.Provider>
   );
 
-  return portalTarget ? createPortal(modalElement, portalTarget) : modalElement;
+  const portaledContent: ReactElement =
+    props.portalWrapperTestId || props.portalWrapperClassName ? (
+      <div
+        {...(props.portalWrapperClassName
+          ? { className: props.portalWrapperClassName }
+          : {})}
+        {...(props.portalWrapperTestId
+          ? { "data-testid": props.portalWrapperTestId }
+          : {})}
+      >
+        {modalElement}
+      </div>
+    ) : (
+      modalElement
+    );
+
+  return portalTarget
+    ? createPortal(portaledContent, portalTarget)
+    : portaledContent;
 };
 
 export default Modal;
