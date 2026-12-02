@@ -396,6 +396,15 @@ export const SESSION_REPLAY_TRUSTED_GEO_HEADER: string = (
  */
 
 /*
+ * Cap concurrent HTTP/2 streams per OTLP/gRPC connection so a single
+ * misbehaving collector or burst cannot exhaust memory or CPU on a pod.
+ */
+export const GRPC_MAX_CONCURRENT_STREAMS: number = parseBatchSize(
+  "GRPC_MAX_CONCURRENT_STREAMS",
+  256,
+);
+
+/*
  * MQTT ingestion for IoT devices. On by default (like the gRPC OTLP
  * listener); set MQTT_INGEST_ENABLED=false to skip starting both the
  * TCP listener and the WebSocket endpoint without a code change.
