@@ -7,7 +7,8 @@ export type DashboardRecordKind =
   | "monitor"
   | "incident-episode"
   | "alert-episode"
-  | "security-case";
+  | "security-case"
+  | "scheduled-maintenance";
 
 const RECORD_PATH_SEGMENT: Readonly<Record<DashboardRecordKind, string>> = {
   incident: "incidents",
@@ -16,6 +17,7 @@ const RECORD_PATH_SEGMENT: Readonly<Record<DashboardRecordKind, string>> = {
   "incident-episode": "incidents/episodes",
   "alert-episode": "alerts/episodes",
   "security-case": "security-events/cases",
+  "scheduled-maintenance": "scheduled-maintenance-events",
 };
 
 export function buildDashboardRecordUrl(data: {

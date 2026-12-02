@@ -45,6 +45,7 @@ import {
 import { useAllProjectCounts } from "../hooks/useAllProjectCounts";
 import { useOnCallDuty } from "../hooks/useOnCallDuty";
 import type { SecurityCaseCounts } from "../hooks/useSecurityCases";
+import type { UseScheduledMaintenanceSummaryResult } from "../hooks/useScheduledMaintenance";
 import type {
   HomeUrgentItem,
   UseHomeUrgentItemsResult,
@@ -124,6 +125,31 @@ const mockSecurityCounts: { current: SecurityCaseCounts } = {
   current: securityCountsWith(),
 };
 
+const mockMaintenanceRefetch: jest.Mock = jest.fn(async () => {
+  return undefined;
+});
+
+function maintenanceSummaryWith(
+  overrides: Partial<UseScheduledMaintenanceSummaryResult> = {},
+): UseScheduledMaintenanceSummaryResult {
+  return {
+    ongoingCount: 0,
+    upcomingCount: 0,
+    totalActiveCount: 0,
+    isAvailable: false,
+    isLoading: false,
+    isError: false,
+    refetch: mockMaintenanceRefetch as unknown as () => Promise<void>,
+    ...overrides,
+  };
+}
+
+const mockMaintenanceSummary: {
+  current: UseScheduledMaintenanceSummaryResult;
+} = {
+  current: maintenanceSummaryWith(),
+};
+
 const mockUrgentRefetch: jest.Mock = jest.fn(async () => {
   return undefined;
 });
@@ -179,6 +205,14 @@ jest.mock("../hooks/useSecurityCases", () => {
   return {
     useSecurityCaseCounts: () => {
       return mockSecurityCounts.current;
+    },
+  };
+});
+
+jest.mock("../hooks/useScheduledMaintenance", () => {
+  return {
+    useScheduledMaintenanceSummary: () => {
+      return mockMaintenanceSummary.current;
     },
   };
 });
@@ -1957,5 +1991,44 @@ describe("Command-center upgrades on Home", () => {
     expect(screen.getByTestId("home-freshness")).toHaveTextContent(
       "Updated just now",
     );
+  });
+
+  test("shows Active & upcoming maintenance under Service health when available and opens the maintenance list", async () => {
+    mockMaintenanceSummary.current = maintenanceSummaryWith({
+      isAvailable: true,
+      ongoingCount: 1,
+      upcomingCount: 2,
+      totalActiveCount: 3,
+    });
+    try {
+      await render(<HomeScreen />);
+
+      expect(screen.getByTestId("home-row-scheduled-maintenance")).toBeTruthy();
+      expect(
+        screen.getByTestId("home-row-scheduled-maintenance-count"),
+      ).toHaveTextContent("3");
+      expect(screen.getByText("1 ongoing · 2 upcoming")).toBeTruthy();
+
+      await fireEvent.press(
+        screen.getByTestId("home-row-scheduled-maintenance"),
+      );
+      expect(mockNavigate).toHaveBeenCalledWith("Monitors", {
+        screen: "ScheduledMaintenanceList",
+        initial: false,
+        params: { initialFilter: "all" },
+      });
+    } finally {
+      mockMaintenanceSummary.current = maintenanceSummaryWith();
+    }
+  });
+
+  test("hides Scheduled Maintenance row when unavailable", async () => {
+    mockMaintenanceSummary.current = maintenanceSummaryWith({
+      isAvailable: false,
+    });
+
+    await render(<HomeScreen />);
+
+    expect(screen.queryByTestId("home-row-scheduled-maintenance")).toBeNull();
   });
 });

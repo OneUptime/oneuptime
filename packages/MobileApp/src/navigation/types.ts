@@ -242,4 +242,8 @@ export type MonitorsStackParamList = {
     | { initialFilter?: "all" | "issues" | "operational" | "disabled" }
     | undefined;
   MonitorDetail: { monitorId: string; projectId: string };
+  ScheduledMaintenanceList:
+    | { initialFilter?: "all" | "ongoing" | "scheduled" | "ended" }
+    | undefined;
+  ScheduledMaintenanceDetail: { maintenanceId: string; projectId: string };
 };
