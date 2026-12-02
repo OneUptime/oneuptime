@@ -17,6 +17,7 @@ import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Input from "Common/UI/Components/Input/Input";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -117,7 +118,8 @@ const KubernetesMonitorStepForm: FunctionComponent<ComponentProps> = (
     Array<DropdownOption>
   >([]);
 
-  const [, setIsLoadingClusters] = React.useState<boolean>(true);
+  const [isLoadingClusters, setIsLoadingClusters] =
+    React.useState<boolean>(true);
 
   // Quick Setup state
   const [selectedTemplateId, setSelectedTemplateId] = React.useState<
@@ -307,6 +309,18 @@ const KubernetesMonitorStepForm: FunctionComponent<ComponentProps> = (
     monitorStepKubernetesMonitor.resourceScope === KubernetesResourceScope.Pod;
 
   const renderClusterDropdown: () => ReactElement = (): ReactElement => {
+    const selectedValue: DropdownOption | undefined = clusterOptions.find(
+      (option: DropdownOption) => {
+        return option.value === monitorStepKubernetesMonitor.clusterIdentifier;
+      },
+    );
+
+    const hasStaleIdentifier: boolean =
+      !isLoadingClusters &&
+      clusterOptions.length > 0 &&
+      Boolean(monitorStepKubernetesMonitor.clusterIdentifier) &&
+      !selectedValue;
+
     return (
       <div className="mb-4">
         <FieldLabelElement
@@ -314,20 +328,32 @@ const KubernetesMonitorStepForm: FunctionComponent<ComponentProps> = (
           description={"Select the Kubernetes cluster to monitor."}
           required={true}
         />
+        {!isLoadingClusters && clusterOptions.length === 0 && (
+          <Alert
+            type={AlertType.WARNING}
+            strongTitle="No Kubernetes clusters registered."
+            title="Please add a Kubernetes cluster in Settings before creating this monitor."
+          />
+        )}
+        {hasStaleIdentifier && (
+          <Alert
+            type={AlertType.DANGER}
+            strongTitle="Cluster not found."
+            title={`The previously saved cluster identifier "${monitorStepKubernetesMonitor.clusterIdentifier}" does not match any registered cluster. Please select a valid cluster.`}
+          />
+        )}
         <Dropdown
           options={clusterOptions}
-          value={clusterOptions.find((option: DropdownOption) => {
-            return (
-              option.value === monitorStepKubernetesMonitor.clusterIdentifier
-            );
-          })}
+          value={selectedValue}
           onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
             props.onChange({
               ...monitorStepKubernetesMonitor,
               clusterIdentifier: (value as string) || "",
             });
           }}
-          placeholder="Select a cluster..."
+          placeholder={
+            isLoadingClusters ? "Loading clusters..." : "Select a cluster..."
+          }
         />
       </div>
     );
