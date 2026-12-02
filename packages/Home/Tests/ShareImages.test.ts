@@ -315,12 +315,19 @@ describe("every page's share image", () => {
     }
   });
 
-  test("the workflows page shares the screenshot its hero shows", () => {
+  test("the workflows page shares the screenshot of its builder, which its hero now draws", () => {
+    /*
+     * The hero draws a workflow in HTML
+     * (Partials/home-mocks/mock-workflows.ejs), which a link preview cannot
+     * show, so the page keeps sharing the real screenshot of its builder.
+     */
     const image: string = PageSEOConfig["/product/workflows"]!.ogImage!;
 
+    expect(image).toBe("/img/workflow-builder.png");
+    expect(fs.existsSync(path.join(STATIC_ROOT, image))).toBe(true);
     expect(
       fs.readFileSync(path.join(VIEWS_ROOT, "workflows.ejs"), "utf8"),
-    ).toContain(`src="${image}"`);
+    ).toContain("include('./Partials/home-mocks/mock-workflows')");
   });
 
   test("the on-call page shares the screenshot of its policies, which its hero now draws", () => {
