@@ -636,8 +636,7 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
               isPrivateStatusPage={props.isPrivateStatusPage}
               isPreview={props.isPreview}
               className="status-page-footer-band mt-auto w-full border-t border-gray-200 bg-white"
-              innerClassName="mx-auto w-full max-w-5xl gap-4 px-4 py-6 sm:px-6 md:flex md:items-center md:justify-between"
-              copyrightClassName="mt-5 md:order-1 md:mt-0"
+              innerClassName="mx-auto w-full max-w-5xl px-4 py-7 sm:px-6 sm:py-8"
               copyright={
                 (JSONFunctions.getJSONValueInPath(
                   masterPageData || {},
