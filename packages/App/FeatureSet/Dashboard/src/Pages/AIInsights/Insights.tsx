@@ -3,6 +3,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -20,6 +21,8 @@ import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import AIInsightType from "Common/Types/AI/AIInsightType";
 import IconProp from "Common/Types/Icon/IconProp";
+import { BulkActionRunResult } from "Common/UI/Components/BulkUpdate/BulkActionRunner";
+import { BulkActionFailed } from "Common/UI/Components/BulkUpdate/BulkUpdateForm";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -32,6 +35,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import AIPlanGate from "../../Components/AI/AIPlanGate";
 import InsightFilterBar, {
   InsightFilterOption,
@@ -49,6 +53,22 @@ import {
 } from "../../Components/AIInsights/InsightListOrdering";
 import InsightHighlights from "../../Components/AIInsights/InsightHighlights";
 import InsightListItem from "../../Components/AIInsights/InsightListItem";
+import {
+  applyOptimisticInsightAction,
+  BulkInsightTriageProgress,
+  canDismissInsight,
+  canResolveInsight,
+  canUndoInsightAction,
+  captureInsightSnapshot,
+  cloneInsightWithState,
+  InsightBulkTriageAction,
+  InsightQuickTriageAction,
+  InsightTriageSnapshot,
+  postInsightTriageAction,
+  restoreInsightFromSnapshot,
+  runBulkInsightTriage,
+  runBulkInsightUndo,
+} from "../../Components/AIInsights/InsightTriageActions";
 import useInsightFixTasks, {
   InsightFixTasks,
 } from "../../Components/AIInsights/UseInsightFixTasks";
@@ -220,6 +240,13 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const [isBulkWorking, setIsBulkWorking] = useState<boolean>(false);
+  const [bulkProgress, setBulkProgress] =
+    useState<BulkInsightTriageProgress | null>(null);
+  const selectAllRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   /*
    * Append failures get their own inline error so a transient blip on Load
    * More never unmounts the rows that already loaded.
@@ -439,6 +466,9 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
         }
 
         setTotalCount(result.count);
+        if (!options.append) {
+          setSelectedIds(new Set());
+        }
         setInsights((current: Array<AIInsight>) => {
           if (!options.append) {
             return result.data;
@@ -548,6 +578,356 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     });
   };
 
+  const selectedInsights: Array<AIInsight> = useMemo((): Array<AIInsight> => {
+    if (selectedIds.size === 0) {
+      return [];
+    }
+    return insights.filter((item: AIInsight): boolean => {
+      const id: string = item.id?.toString() || "";
+      return Boolean(id && selectedIds.has(id));
+    });
+  }, [insights, selectedIds]);
+
+  const dismissibleSelected: Array<AIInsight> =
+    useMemo((): Array<AIInsight> => {
+      return selectedInsights.filter(canDismissInsight);
+    }, [selectedInsights]);
+
+  const resolvableSelected: Array<AIInsight> = useMemo((): Array<AIInsight> => {
+    return selectedInsights.filter(canResolveInsight);
+  }, [selectedInsights]);
+
+  const allVisibleSelected: boolean =
+    insights.length > 0 && selectedInsights.length === insights.length;
+  const someVisibleSelected: boolean =
+    selectedInsights.length > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const toggleSelectInsight: (insightId: string) => void = useCallback(
+    (insightId: string): void => {
+      if (!insightId) {
+        return;
+      }
+      setSelectedIds((current: Set<string>): Set<string> => {
+        const next: Set<string> = new Set(current);
+        if (next.has(insightId)) {
+          next.delete(insightId);
+        } else {
+          next.add(insightId);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const toggleSelectAll: () => void = useCallback((): void => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+      return;
+    }
+    const next: Set<string> = new Set();
+    for (const item of insights) {
+      const id: string = item.id?.toString() || "";
+      if (id) {
+        next.add(id);
+      }
+    }
+    setSelectedIds(next);
+  }, [allVisibleSelected, insights]);
+
+  const applySnapshotsLocally: (
+    snapshots: Array<InsightTriageSnapshot>,
+  ) => void = useCallback((snapshots: Array<InsightTriageSnapshot>): void => {
+    const byId: Map<string, InsightTriageSnapshot> = new Map();
+    for (const snapshot of snapshots) {
+      byId.set(snapshot.insightId, snapshot);
+    }
+    setInsights((current: Array<AIInsight>): Array<AIInsight> => {
+      return current.map((item: AIInsight): AIInsight => {
+        const id: string = item.id?.toString() || "";
+        const snapshot: InsightTriageSnapshot | undefined = byId.get(id);
+        if (!snapshot) {
+          return item;
+        }
+        return cloneInsightWithState(item, {
+          status: snapshot.status,
+          humanVerdict: snapshot.humanVerdict,
+        });
+      });
+    });
+  }, []);
+
+  const handleUndoSingle: (snapshot: InsightTriageSnapshot) => Promise<void> =
+    useCallback(
+      async (snapshot: InsightTriageSnapshot): Promise<void> => {
+        applySnapshotsLocally([snapshot]);
+        try {
+          await restoreInsightFromSnapshot(snapshot);
+          fetchStatusCounts().catch(() => {
+            // counts are best-effort
+          });
+        } catch (err) {
+          Toast.error(API.getFriendlyMessage(err));
+          fetchInsights({ skip: 0, append: false }).catch(() => {
+            // handled inside fetchInsights
+          });
+        }
+      },
+      [applySnapshotsLocally, fetchInsights, fetchStatusCounts],
+    );
+
+  const handleUndoBulk: (
+    snapshots: Array<InsightTriageSnapshot>,
+  ) => Promise<void> = useCallback(
+    async (snapshots: Array<InsightTriageSnapshot>): Promise<void> => {
+      applySnapshotsLocally(snapshots);
+      const result: BulkActionRunResult<InsightTriageSnapshot> =
+        await runBulkInsightUndo({ snapshots });
+      fetchStatusCounts().catch(() => {
+        // counts are best-effort
+      });
+      if (result.failed.length > 0) {
+        Toast.error(
+          translator.translatePlural(
+            {
+              one: "Could not undo {{count}} insight",
+              other: "Could not undo {{count}} insights",
+            },
+            result.failed.length,
+          ),
+          {
+            description: result.failed[0]?.failedMessage,
+          },
+        );
+        fetchInsights({ skip: 0, append: false }).catch(() => {
+          // handled inside fetchInsights
+        });
+      }
+    },
+    [applySnapshotsLocally, fetchInsights, fetchStatusCounts, translator],
+  );
+
+  const handleQuickAction: (
+    insight: AIInsight,
+    action: InsightQuickTriageAction,
+  ) => Promise<void> = useCallback(
+    async (
+      insight: AIInsight,
+      action: InsightQuickTriageAction,
+    ): Promise<void> => {
+      const insightId: string = insight.id?.toString() || "";
+      if (!insightId) {
+        return;
+      }
+
+      const snapshot: InsightTriageSnapshot = captureInsightSnapshot(insight);
+
+      setBusyIds((current: Set<string>): Set<string> => {
+        const next: Set<string> = new Set(current);
+        next.add(insightId);
+        return next;
+      });
+
+      setInsights((current: Array<AIInsight>): Array<AIInsight> => {
+        return current.map((item: AIInsight): AIInsight => {
+          if (item.id?.toString() !== insightId) {
+            return item;
+          }
+          return applyOptimisticInsightAction(item, action);
+        });
+      });
+
+      try {
+        await postInsightTriageAction(insightId, action);
+        fetchStatusCounts().catch(() => {
+          // counts are best-effort
+        });
+
+        let toastTitle: string =
+          translator.translateText("Insight resolved") || "Insight resolved";
+        if (action === "confirm") {
+          toastTitle =
+            translator.translateText("Insight confirmed") ||
+            "Insight confirmed";
+        } else if (action === "dismiss") {
+          toastTitle =
+            translator.translateText("Insight dismissed") ||
+            "Insight dismissed";
+        }
+
+        const undoSupported: boolean = canUndoInsightAction(action, snapshot);
+        Toast.success(toastTitle, {
+          dataTestId: "ai-insight-triage-toast",
+          ...(undoSupported
+            ? {
+                action: {
+                  title: translator.translateText("Undo") || "Undo",
+                  onClick: () => {
+                    handleUndoSingle(snapshot).catch(() => {
+                      // handled inside handleUndoSingle
+                    });
+                  },
+                },
+              }
+            : {}),
+        });
+      } catch (err) {
+        applySnapshotsLocally([snapshot]);
+        Toast.error(API.getFriendlyMessage(err));
+      } finally {
+        setBusyIds((current: Set<string>): Set<string> => {
+          const next: Set<string> = new Set(current);
+          next.delete(insightId);
+          return next;
+        });
+      }
+    },
+    [applySnapshotsLocally, fetchStatusCounts, handleUndoSingle, translator],
+  );
+
+  const handleBulkAction: (action: InsightBulkTriageAction) => Promise<void> =
+    useCallback(
+      async (action: InsightBulkTriageAction): Promise<void> => {
+        if (isBulkWorking) {
+          return;
+        }
+        const targets: Array<AIInsight> =
+          action === "dismiss" ? dismissibleSelected : resolvableSelected;
+        if (targets.length === 0) {
+          return;
+        }
+
+        const snapshotsById: Map<string, InsightTriageSnapshot> = new Map();
+        const targetIds: Set<string> = new Set();
+        for (const item of targets) {
+          const snapshot: InsightTriageSnapshot = captureInsightSnapshot(item);
+          if (snapshot.insightId) {
+            snapshotsById.set(snapshot.insightId, snapshot);
+            targetIds.add(snapshot.insightId);
+          }
+        }
+
+        setIsBulkWorking(true);
+        setBulkProgress({ completed: 0, total: targets.length });
+        setSelectedIds(new Set());
+
+        setInsights((current: Array<AIInsight>): Array<AIInsight> => {
+          return current.map((item: AIInsight): AIInsight => {
+            const id: string = item.id?.toString() || "";
+            if (!targetIds.has(id)) {
+              return item;
+            }
+            return applyOptimisticInsightAction(item, action);
+          });
+        });
+
+        try {
+          const result: BulkActionRunResult<AIInsight> =
+            await runBulkInsightTriage({
+              insights: targets,
+              action: action,
+              onProgress: setBulkProgress,
+            });
+
+          if (result.failed.length > 0) {
+            const failedSnapshots: Array<InsightTriageSnapshot> = result.failed
+              .map((entry: BulkActionFailed<AIInsight>) => {
+                return snapshotsById.get(entry.item.id?.toString() || "");
+              })
+              .filter(
+                (
+                  item: InsightTriageSnapshot | undefined,
+                ): item is InsightTriageSnapshot => {
+                  return Boolean(item);
+                },
+              );
+            applySnapshotsLocally(failedSnapshots);
+          }
+
+          fetchStatusCounts().catch(() => {
+            // counts are best-effort
+          });
+
+          if (result.changed.length > 0) {
+            const changedSnapshots: Array<InsightTriageSnapshot> =
+              result.changed
+                .map((item: AIInsight) => {
+                  return snapshotsById.get(item.id?.toString() || "");
+                })
+                .filter(
+                  (
+                    item: InsightTriageSnapshot | undefined,
+                  ): item is InsightTriageSnapshot => {
+                    return Boolean(item);
+                  },
+                );
+
+            const toastTitle: string =
+              action === "dismiss"
+                ? translator.translatePlural(
+                    {
+                      one: "Dismissed {{count}} insight",
+                      other: "Dismissed {{count}} insights",
+                    },
+                    result.changed.length,
+                  )
+                : translator.translatePlural(
+                    {
+                      one: "Resolved {{count}} insight",
+                      other: "Resolved {{count}} insights",
+                    },
+                    result.changed.length,
+                  );
+
+            Toast.success(toastTitle, {
+              dataTestId: "ai-insights-bulk-toast",
+              action: {
+                title: translator.translateText("Undo") || "Undo",
+                onClick: () => {
+                  handleUndoBulk(changedSnapshots).catch(() => {
+                    // handled inside handleUndoBulk
+                  });
+                },
+              },
+            });
+          }
+
+          if (result.failed.length > 0) {
+            Toast.error(
+              translator.translatePlural(
+                {
+                  one: "Could not update {{count}} insight",
+                  other: "Could not update {{count}} insights",
+                },
+                result.failed.length,
+              ),
+              {
+                description: result.failed[0]?.failedMessage,
+              },
+            );
+          }
+        } finally {
+          setIsBulkWorking(false);
+          setBulkProgress(null);
+        }
+      },
+      [
+        applySnapshotsLocally,
+        dismissibleSelected,
+        fetchStatusCounts,
+        handleUndoBulk,
+        isBulkWorking,
+        resolvableSelected,
+        translator,
+      ],
+    );
+
   const statusBuckets: Array<InsightStatusBucket> =
     STATUS_SUMMARY_DEFINITIONS.map((definition: StatusSummaryDefinition) => {
       return {
@@ -568,19 +948,35 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
    * the rows it labels.
    */
   const getListHeader: GetListHeaderFunction = (): ReactElement => {
+    const isSelectable: boolean = !isLoading && insights.length > 0;
     return (
-      <div className="max-xl:hidden items-center gap-4 border-b border-gray-100 bg-gray-50 px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-gray-500 xl:flex">
+      <div className="flex items-center gap-4 border-b border-gray-100 bg-gray-50 px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-gray-500">
+        {isSelectable ? (
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            checked={allVisibleSelected}
+            onChange={toggleSelectAll}
+            data-testid="ai-insights-select-all"
+            aria-label={
+              translator.translateText("Select all visible insights") as string
+            }
+            className="h-4 w-4 flex-shrink-0 cursor-pointer rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+          />
+        ) : (
+          <span className="h-4 w-4 flex-shrink-0" />
+        )}
         <span className="flex-1">{translator.translateText("Insight")}</span>
-        <span className="w-52 flex-shrink-0">
+        <span className="max-xl:hidden w-52 flex-shrink-0 xl:block">
           {translator.translateText("Status")}
         </span>
-        <span className="w-24 flex-shrink-0 text-right">
+        <span className="max-xl:hidden w-24 flex-shrink-0 text-right xl:block">
           {translator.translateText("Detections")}
         </span>
-        <span className="w-36 flex-shrink-0 text-right">
+        <span className="max-xl:hidden w-36 flex-shrink-0 text-right xl:block">
           {translator.translateText("Last seen")}
         </span>
-        <span className="w-5 flex-shrink-0" />
+        <span className="max-xl:hidden w-5 flex-shrink-0 xl:block" />
       </div>
     );
   };
@@ -698,14 +1094,103 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
           <></>
         )}
 
+        {selectedInsights.length > 0 || isBulkWorking ? (
+          <div
+            data-testid="ai-insights-bulk-bar"
+            role="region"
+            aria-label={
+              translator.translateText("Bulk insight actions") as string
+            }
+            className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 shadow-sm"
+          >
+            <div className="flex items-center gap-2 text-sm font-medium text-gray-900">
+              {isBulkWorking && bulkProgress ? (
+                <span>
+                  {translator.translateTemplate(
+                    "Updating {{completed}} of {{total}}…",
+                    {
+                      completed: translator.formatNumber(
+                        bulkProgress.completed,
+                      ),
+                      total: translator.formatNumber(bulkProgress.total),
+                    },
+                  )}
+                </span>
+              ) : (
+                <span>
+                  {translator.translatePlural(
+                    {
+                      one: "{{count}} selected",
+                      other: "{{count}} selected",
+                    },
+                    selectedInsights.length,
+                  )}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="ai-insights-bulk-dismiss"
+                disabled={isBulkWorking || dismissibleSelected.length === 0}
+                onClick={() => {
+                  handleBulkAction("dismiss").catch(() => {
+                    // handled inside handleBulkAction
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                <span>
+                  {translator.translateTemplate("Dismiss {{count}}", {
+                    count: translator.formatNumber(dismissibleSelected.length),
+                  })}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="ai-insights-bulk-resolve"
+                disabled={isBulkWorking || resolvableSelected.length === 0}
+                onClick={() => {
+                  handleBulkAction("resolve").catch(() => {
+                    // handled inside handleBulkAction
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <Icon icon={IconProp.CheckCircle} className="h-3.5 w-3.5" />
+                <span>
+                  {translator.translateTemplate("Resolve {{count}}", {
+                    count: translator.formatNumber(resolvableSelected.length),
+                  })}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="ai-insights-bulk-clear"
+                disabled={isBulkWorking}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                }}
+                className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-white hover:text-gray-900 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                {translator.translateText("Clear selection")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <></>
+        )}
+
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
           {getListHeader()}
 
           <ul className="divide-y divide-gray-100">
             {insights.map((item: AIInsight) => {
+              const itemId: string = item.id?.toString() || "";
               return (
                 <InsightListItem
-                  key={item.id?.toString()}
+                  key={itemId}
                   insight={item}
                   fixTask={
                     item.fixAiRunId
@@ -717,6 +1202,17 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                   viewPage={scope?.viewPage}
                   // One kind of insight here: no row says its kind.
                   isTypeShown={insightTypes.length > 1}
+                  isSelected={Boolean(itemId && selectedIds.has(itemId))}
+                  onToggleSelect={toggleSelectInsight}
+                  onQuickAction={(
+                    target: AIInsight,
+                    action: InsightQuickTriageAction,
+                  ) => {
+                    handleQuickAction(target, action).catch(() => {
+                      // handled inside handleQuickAction
+                    });
+                  }}
+                  isBusy={Boolean(itemId && busyIds.has(itemId))}
                 />
               );
             })}

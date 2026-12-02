@@ -680,10 +680,15 @@ export const GetAIInvestigationTool: ObservabilityTool = {
 export const QueryAIInsightsTool: ObservabilityTool = {
   name: "query_ai_insights",
   description:
-    "List recent AI Insights — preventive findings from OneUptime AI's deterministic telemetry sensors (new/spiking exceptions, error-log spikes, trace-latency regressions, metric drift), each optionally triaged by AI. Use this to answer 'any early warnings for this service?' or to correlate an incident with warnings that pre-dated it. Optional filters: serviceId (a telemetry service id) and status (Detected, ActionRequired, FixOpened, Resolved, Dismissed). Returns each insight's type, severity, status, AI triage classification and summary, affected service and first/last-seen times, most recently seen first (default: seen in the last 7 days).",
+    "List recent AI Insights — preventive findings from OneUptime AI's deterministic telemetry sensors (new/spiking exceptions, error-log spikes, trace-latency regressions, metric drift), each optionally triaged by AI. Use this to answer 'any early warnings for this service?', correlate an incident with warnings that pre-dated it, or fetch one specific insight's full evidence and triage summary by passing insightId. Optional filters: insightId (fetch one insight by UUID, including its full detailMarkdown evidence and ignoring lookbackDays), serviceId (a telemetry service id) and status (Detected, ActionRequired, FixOpened, Resolved, Dismissed). Returns each insight's type, severity, status, AI triage classification and summary, affected service and first/last-seen times, most recently seen first (default: seen in the last 7 days).",
   inputSchema: {
     type: "object",
     properties: {
+      insightId: {
+        type: "string",
+        description:
+          "Fetch one specific AI Insight by its UUID (optional). Includes its full detailMarkdown evidence and ignores lookbackDays.",
+      },
       serviceId: {
         type: "string",
         description:
@@ -716,6 +721,10 @@ export const QueryAIInsightsTool: ObservabilityTool = {
     args: JSONObject,
     ctx: ToolContext,
   ): Promise<ToolExecutionResult> => {
+    const insightId: ObjectID | undefined = ToolArgs.getObjectID(
+      args,
+      "insightId",
+    );
     const statusArg: string | undefined = ToolArgs.getString(args, "status");
     let statusFilter: AIInsightStatus | undefined = undefined;
 
@@ -765,12 +774,18 @@ export const QueryAIInsightsTool: ObservabilityTool = {
     /*
      * lastSeenAt (not createdAt): a finding first detected weeks ago that
      * the scanner is STILL re-detecting today is exactly the live early
-     * warning this tool exists to surface.
+     * warning this tool exists to surface. When fetching a specific insightId,
+     * drop the lookback window so an older finding still loads in full.
      */
-    const query: Query<AIInsight> = {
-      projectId: ctx.projectId,
-      lastSeenAt: QueryHelper.inBetween(startTime, endTime),
-    };
+    const query: Query<AIInsight> = insightId
+      ? {
+          projectId: ctx.projectId,
+          _id: insightId,
+        }
+      : {
+          projectId: ctx.projectId,
+          lastSeenAt: QueryHelper.inBetween(startTime, endTime),
+        };
     if (serviceId) {
       query.telemetryServiceId = serviceId;
     }
@@ -801,13 +816,14 @@ export const QueryAIInsightsTool: ObservabilityTool = {
         firstSeenAt: true,
         lastSeenAt: true,
         triageSummaryMarkdown: true,
+        ...(insightId ? { detailMarkdown: true } : {}),
         humanVerdict: true,
       },
       sort: {
         lastSeenAt: SortOrder.Descending,
       },
-      limit: limit,
-      skip: skip,
+      limit: insightId ? 1 : limit,
+      skip: insightId ? 0 : skip,
       props: ctx.props,
     });
 
@@ -827,6 +843,7 @@ export const QueryAIInsightsTool: ObservabilityTool = {
         lastSeenAt: insight.lastSeenAt,
         humanVerdict: insight.humanVerdict,
         triageSummary: insight.triageSummaryMarkdown,
+        ...(insightId ? { detailMarkdown: insight.detailMarkdown } : {}),
       };
     });
 

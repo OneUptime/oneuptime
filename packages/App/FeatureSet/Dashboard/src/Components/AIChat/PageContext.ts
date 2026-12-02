@@ -34,6 +34,7 @@ import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObje
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import Team from "Common/Models/DatabaseModels/Team";
 import ScheduledMaintenanceStateUtil from "../../Utils/ScheduledMaintenanceState";
+import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -245,6 +246,60 @@ const entityPageRules: Array<EntityPageRule> = [
     noun: translationKey("exception"),
     chipLabel: "This exception",
     icon: IconProp.Bug,
+    isValidId: isUuid,
+  },
+  /*
+   * An AI insight's detail page (both the inbox view and product-scoped AI
+   * insight detail routes): "this AI insight" resolves to the finding on
+   * screen so Ask AI reads its evidence, correlates deployments and drafts
+   * remediation steps.
+   */
+  {
+    pageMapKey: PageMap.AI_INSIGHT_VIEW,
+    type: AIChatPageContextType.AIInsight,
+    noun: translationKey("AI insight"),
+    chipLabel: "This AI insight",
+    icon: IconProp.LightBulb,
+    isValidId: isUuid,
+  },
+  {
+    pageMapKey: PageMap.LOGS_AI_INSIGHT_VIEW,
+    type: AIChatPageContextType.AIInsight,
+    noun: translationKey("AI insight"),
+    chipLabel: "This AI insight",
+    icon: IconProp.LightBulb,
+    isValidId: isUuid,
+  },
+  {
+    pageMapKey: PageMap.METRICS_AI_INSIGHT_VIEW,
+    type: AIChatPageContextType.AIInsight,
+    noun: translationKey("AI insight"),
+    chipLabel: "This AI insight",
+    icon: IconProp.LightBulb,
+    isValidId: isUuid,
+  },
+  {
+    pageMapKey: PageMap.TRACES_AI_INSIGHT_VIEW,
+    type: AIChatPageContextType.AIInsight,
+    noun: translationKey("AI insight"),
+    chipLabel: "This AI insight",
+    icon: IconProp.LightBulb,
+    isValidId: isUuid,
+  },
+  {
+    pageMapKey: PageMap.PROFILES_AI_INSIGHT_VIEW,
+    type: AIChatPageContextType.AIInsight,
+    noun: translationKey("AI insight"),
+    chipLabel: "This AI insight",
+    icon: IconProp.LightBulb,
+    isValidId: isUuid,
+  },
+  {
+    pageMapKey: PageMap.EXCEPTIONS_AI_INSIGHT_VIEW,
+    type: AIChatPageContextType.AIInsight,
+    noun: translationKey("AI insight"),
+    chipLabel: "This AI insight",
+    icon: IconProp.LightBulb,
     isValidId: isUuid,
   },
   /*
@@ -552,6 +607,13 @@ const CLOUD_ACCOUNTS_PAGE_RULE: AreaPageRule = {
 };
 
 const areaPageRules: Array<AreaPageRule> = [
+  {
+    baseRoute: RouteMap[PageMap.AI_INSIGHTS],
+    type: AIChatPageContextType.AIInsightsList,
+    noun: translationKey("AI insights"),
+    chipLabel: "AI Insights",
+    icon: IconProp.LightBulb,
+  },
   {
     baseRoute: RouteMap[PageMap.RUM_APPLICATIONS],
     type: AIChatPageContextType.RumApplications,
@@ -1103,6 +1165,14 @@ export default class PageContextUtil {
               ? `${item.caseNumberWithPrefix} ${item.title}`
               : item.title,
           };
+        }
+        case AIChatPageContextType.AIInsight: {
+          const item: AIInsight | null = await ModelAPI.getItem<AIInsight>({
+            modelType: AIInsight,
+            id: id,
+            select: { title: true },
+          });
+          return PageContextUtil.titleOnly(item?.title);
         }
         case AIChatPageContextType.DataStore: {
           const item: DataStore | null = await ModelAPI.getItem<DataStore>({
@@ -2410,6 +2480,60 @@ export default class PageContextUtil {
             title: "What happens next?",
             question:
               "What happens after I create it, and what should I set up next?",
+          },
+        ];
+      case AIChatPageContextType.AIInsight:
+        return [
+          {
+            icon: IconProp.Search,
+            title: "Root cause & blast radius",
+            question:
+              "Explain the root cause and blast radius of this AI insight from its evidence and related telemetry.",
+          },
+          {
+            icon: IconProp.Clock,
+            title: "Recent deployments",
+            question:
+              "Check recent deployments and changes on this insight's service around when it started.",
+          },
+          {
+            icon: IconProp.CheckCircle,
+            title: "Remediation plan",
+            question:
+              "Draft a step-by-step remediation plan for this AI insight based on the observed evidence.",
+          },
+          {
+            icon: IconProp.Activity,
+            title: "Related telemetry",
+            question:
+              "Show related errors, latency spikes, or metric anomalies on this service in the last 24 hours.",
+          },
+        ];
+      case AIChatPageContextType.AIInsightsList:
+        return [
+          {
+            icon: IconProp.Alert,
+            title: "Priority findings",
+            question:
+              "Which open AI insights need attention first, and what is their impact?",
+          },
+          {
+            icon: IconProp.Clock,
+            title: "Recent changes",
+            question:
+              "Do any open AI insights line up with recent deployments or configuration changes?",
+          },
+          {
+            icon: IconProp.SquareStack,
+            title: "Noisiest services",
+            question:
+              "Which services have the most open AI insights in the last 7 days?",
+          },
+          {
+            icon: IconProp.LightBulb,
+            title: "Action plan",
+            question:
+              "Summarize the open AI insights and recommend which ones to fix or dismiss.",
           },
         ];
       case AIChatPageContextType.DataSecurity:

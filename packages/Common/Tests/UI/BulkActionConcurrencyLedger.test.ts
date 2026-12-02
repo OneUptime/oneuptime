@@ -111,6 +111,17 @@ const LEDGER: Record<string, Array<Choice>> = {
       why: "Delete: a delete's hooks can check a rule over the rows left (a project keeps an owner, a list keeps its last state), so one at a time unless the list says otherwise.",
     },
   ],
+  "packages/App/FeatureSet/Dashboard/src/Components/AIInsights/InsightTriageActions.ts":
+    [
+      {
+        expression: SEVERAL,
+        why: "Bulk Dismiss and Resolve on the AI Insights inbox: each insight's status and human verdict update only that row and check nothing shared across insights.",
+      },
+      {
+        expression: SEVERAL,
+        why: "Undo bulk triage on the AI Insights inbox: restoring each insight's prior status and verdict touches only that insight row.",
+      },
+    ],
   "packages/App/FeatureSet/Dashboard/src/Components/Alert/AlertsTable.tsx": [
     {
       expression: SEVERAL,
