@@ -9,6 +9,30 @@
    }
    var writableCount = columnKeys.length - readOnlyCount;
 
+   /*
+    * The properties in the order a reader needs them: what a create must
+    * send, then what can be set, then what only OneUptime writes - each
+    * group in the model's own order. A model declares its id, its dates and
+    * who created it first, which put two screens of fields nobody sends
+    * above its name.
+    */
+   var columnOf = function (key) { return pageData.columns[key] || {}; };
+   var orderedColumnKeys = []
+      .concat(columnKeys.filter(function (key) { return Boolean(columnOf(key).requiredOnCreate); }))
+      .concat(columnKeys.filter(function (key) { return !columnOf(key).requiredOnCreate && !columnOf(key).readOnly; }))
+      .concat(columnKeys.filter(function (key) { return !columnOf(key).requiredOnCreate && Boolean(columnOf(key).readOnly); }));
+
+   /*
+    * A long list shows its first properties and folds the rest under "Show
+    * all", which the filter, the pills and the browser's find-in-page all
+    * open. A fold of a few rows is not worth its click, so a list only a
+    * little longer than that is shown whole.
+    */
+   var PROPERTIES_SHOWN_FIRST = 10;
+   var isPropertyListFolded = orderedColumnKeys.length > PROPERTIES_SHOWN_FIRST + 4;
+   var shownColumnKeys = isPropertyListFolded ? orderedColumnKeys.slice(0, PROPERTIES_SHOWN_FIRST) : orderedColumnKeys;
+   var foldedColumnKeys = isPropertyListFolded ? orderedColumnKeys.slice(PROPERTIES_SHOWN_FIRST) : [];
+
    var canCreate = Boolean(pageData.tablePermissions && pageData.tablePermissions.create && pageData.tablePermissions.create.length > 0);
    var canUpdate = Boolean(pageData.tablePermissions && pageData.tablePermissions.update && pageData.tablePermissions.update.length > 0);
    var canDelete = Boolean(pageData.tablePermissions && pageData.tablePermissions.delete && pageData.tablePermissions.delete.length > 0);
@@ -38,13 +62,34 @@
          href: '#' + ep.id
       });
    });
+
+   /* The rows every list, get and count endpoint shares. */
+   var queryParam = {
+      name: 'query',
+      type: 'query',
+      description: t('pages.model.queryFilterDescription', { title: pageData.title }),
+      link: { href: '/reference/' + lang + '/data-types#queries', text: t('pages.model.checkQueriesLink') }
+   };
+   var selectParam = {
+      name: 'select',
+      type: 'select',
+      description: t('pages.model.selectFieldsDescription'),
+      link: { href: '/reference/' + lang + '/data-types#select', text: t('pages.model.checkSelectLink') }
+   };
+   var sortParam = {
+      name: 'sort',
+      type: 'sort',
+      description: t('pages.model.sortDescription'),
+      link: { href: '/reference/' + lang + '/data-types#sort', text: t('pages.model.checkSortLink') }
+   };
+   var idParam = { name: 'id', type: 'text', description: t('pages.model.idDescription') };
 %>
 
 <div class="py-8">
-   <article class="prose">
+   <article class="prose ref-console">
       <!-- Hero + Endpoints Overview Card -->
-      <div class="mb-8 grid grid-cols-1 gap-6 2xl:grid-cols-12 2xl:items-start">
-         <div class="min-w-0 2xl:col-span-6">
+      <div class="mb-10 grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start xl:gap-10">
+         <div class="min-w-0 xl:col-span-6">
             <div class="mb-3.5 flex flex-wrap items-center gap-2">
                <span class="ref-eyebrow-pill">
                   <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -68,7 +113,7 @@
          </div>
 
          <!-- Endpoints Overview Card -->
-         <div class="not-prose min-w-0 overflow-hidden rounded-2xl border border-line bg-surface shadow-sm 2xl:col-span-6">
+         <div class="not-prose min-w-0 overflow-hidden rounded-2xl border border-line bg-surface shadow-sm xl:col-span-6">
             <div class="flex items-center justify-between gap-2 border-b border-line bg-surface-soft px-4 py-2.5">
                <span class="text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('pages.model.endpointsOverviewTitle') %></span>
                <span class="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-medium text-ink-subtle"><%= overviewEndpoints.length %></span>
@@ -141,511 +186,296 @@
          </p>
 
          <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft p-0">
-            <% for(var i=0; i<columnKeys.length; i++) {
-               var colKey = columnKeys[i];
-               var col = pageData.columns[colKey];
-            %>
-               <li class="m-0 px-5 py-4 transition-colors hover:bg-surface-soft/60"
-                  data-schema-row
-                  data-schema-name="<%= colKey.toLowerCase() %>"
-                  data-schema-type="<%= String(col.type || '').toLowerCase() %>"
-                  data-schema-desc="<%= String(col.description || '').toLowerCase() %>"
-                  data-schema-required="<%= col.requiredOnCreate ? 'true' : 'false' %>"
-                  data-schema-readonly="<%= col.readOnly ? 'true' : 'false' %>">
-                  <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                     <dt class="sr-only"><%= t('ui.srName') %></dt>
-                     <dd><code class="model-inline-code"><%= colKey -%></code></dd>
-                     <dt class="sr-only"><%= t('ui.srType') %></dt>
-                     <dd class="font-mono text-xs text-ink-subtle">
-                        <% if(col.modelDocumentationPath) { %>
-                           <a href="/reference/<%= lang %>/<%= col.modelDocumentationPath -%>" class="font-medium text-accent hover:text-accent-strong hover:underline"><%= col.modelName -%></a>
-                        <% } else if(col.typeDocumentationPath) { %>
-                           <a href="/reference/<%= lang %>/<%= col.typeDocumentationPath -%>" class="font-medium text-accent hover:text-accent-strong hover:underline"><%= col.type -%></a>
-                        <% } else { %>
-                           <%= col.type -%>
-                        <% } %>
-                        <%# Required: a create must send it. A column with a default is left out of a create, and says its default. -%>
-                        <% if(col.requiredOnCreate){ %>
-                           <span class="ms-1.5 inline-flex items-center rounded-full bg-warn-soft px-2 py-0.5 font-sans text-xs font-medium text-warn ring-1 ring-inset ring-warn/30"><%= t('ui.required') %></span>
-                        <% } %>
-                        <%# Read only: only OneUptime writes it, so no create or update sends it (the spec's readOnly). -%>
-                        <% if(col.readOnly){ %>
-                           <span class="ms-1.5 inline-flex items-center rounded-full bg-surface-soft px-2 py-0.5 font-sans text-xs font-medium text-ink-muted ring-1 ring-inset ring-line"><%= t('ui.readOnly') %></span>
-                        <% } %>
-                        <% if(col.documentedDefault !== null && col.documentedDefault !== undefined){ %>
-                           <%# The badges are words of the page, in its own font; the default value is code. -%>
-                           <span class="ms-1.5 inline-flex items-center gap-1 rounded-full bg-surface-soft px-2 py-0.5 font-sans text-xs font-medium text-ink-muted ring-1 ring-inset ring-line"><%= t('ui.defaultValue') %> <code class="font-mono text-ink"><%= col.documentedDefault %></code></span>
-                        <% } %>
-                     </dd>
-                     <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                     <dd class="w-full flex-none text-sm [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                        <p class="text-ink-muted">
-                           <bdi><%= col.description -%></bdi>
-                           <button type="button"
-                                 class="ms-1 cursor-pointer text-xs font-medium text-accent transition-colors hover:text-accent-strong hover:underline"
-                                 data-permissions-toggle
-                                 aria-expanded="false"
-                                 aria-controls="<%= colKey -%>-permissions"><%= t('pages.model.viewPermissions') %></button>
-                        </p>
-                     </dd>
-                  </dl>
-
-                  <div class="mt-3 w-full rounded-lg border border-line-soft bg-surface-soft p-4"
-                     hidden
-                     id="<%= colKey -%>-permissions">
-                     <div class="space-y-3">
-                        <div class="flex flex-wrap items-center gap-2">
-                           <span class="min-w-[100px] text-xs font-medium text-ink-muted"><%= t('pages.model.createLabel') %></span>
-                           <% for(var j=0; j < col.permissions.create.length; j++) {%>
-                              <span class="inline-flex items-center rounded-md bg-surface px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line">
-                                 <%= col.permissions.create[j] -%>
-                              </span>
-                              <% if(j !== col.permissions.create.length-1){ %>
-                                 <span class="text-xs text-ink-faint"><%= t('ui.or') %></span>
-                              <% } %>
-                           <% } %>
-                           <% if(col.permissions.create.length===0){ %>
-                              <span class="inline-flex items-center rounded-md bg-danger-soft px-2 py-1 text-xs font-medium text-danger ring-1 ring-inset ring-danger/30"><%= t('pages.model.autogenerated') %></span>
-                           <% } %>
-                        </div>
-
-                        <div class="flex flex-wrap items-center gap-2">
-                           <span class="min-w-[100px] text-xs font-medium text-ink-muted"><%= t('pages.model.readLabel') %></span>
-                           <% for(var j=0; j < col.permissions.read.length; j++) {%>
-                              <span class="inline-flex items-center rounded-md bg-surface px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line">
-                                 <%= col.permissions.read[j] -%>
-                              </span>
-                              <% if(j !== col.permissions.read.length-1){ %>
-                                 <span class="text-xs text-ink-faint"><%= t('ui.or') %></span>
-                              <% } %>
-                           <% } %>
-                           <% if(col.permissions.read.length===0){ %>
-                              <span class="inline-flex items-center rounded-md bg-danger-soft px-2 py-1 text-xs font-medium text-danger ring-1 ring-inset ring-danger/30"><%= t('pages.model.cannotRead') %></span>
-                           <% } %>
-                        </div>
-
-                        <div class="flex flex-wrap items-center gap-2">
-                           <span class="min-w-[100px] text-xs font-medium text-ink-muted"><%= t('pages.model.updateLabel') %></span>
-                           <% for(var j=0; j < col.permissions.update.length; j++) {%>
-                              <span class="inline-flex items-center rounded-md bg-surface px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line">
-                                 <%= col.permissions.update[j] -%>
-                              </span>
-                              <% if(j !== col.permissions.update.length-1){ %>
-                                 <span class="text-xs text-ink-faint"><%= t('ui.or') %></span>
-                              <% } %>
-                           <% } %>
-                           <% if(col.permissions.update.length===0){ %>
-                              <span class="inline-flex items-center rounded-md bg-danger-soft px-2 py-1 text-xs font-medium text-danger ring-1 ring-inset ring-danger/30"><%= t('pages.model.cannotUpdate') %></span>
-                           <% } %>
-                        </div>
-                     </div>
-                  </div>
-               </li>
-               <% } %>
+            <% shownColumnKeys.forEach(function (colKey) { %>
+            <%- include('../partials/schema-property', { colKey: colKey, col: pageData.columns[colKey] }) -%>
+            <% }); %>
          </ul>
+
+         <% if (foldedColumnKeys.length > 0) { %>
+         <%#
+            The rest of a long list. A <details>, so it opens without the
+            page's script, and the browser's find-in-page opens it to show a
+            match. The filter and the pills open it while they choose rows.
+         -%>
+         <details class="schema-more not-prose" data-schema-more>
+            <summary class="schema-more__summary">
+               <span class="schema-more__when-closed"><%= t('pages.model.schemaShowAll', { count: String(columnKeys.length) }) %></span>
+               <span class="schema-more__when-open"><%= t('pages.model.schemaShowFewer') %></span>
+               <svg class="schema-more__chevron h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"></path>
+               </svg>
+            </summary>
+            <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft border-t border-line-soft p-0">
+               <% foldedColumnKeys.forEach(function (colKey) { %>
+               <%- include('../partials/schema-property', { colKey: colKey, col: pageData.columns[colKey] }) -%>
+               <% }); %>
+            </ul>
+         </details>
+         <% } %>
       </div>
+
+      <%#
+         Each endpoint: what it does and what it takes, and beside it, from
+         1280px, the request to copy and what comes back. Its heading names
+         its method for the sidebar's list of endpoints (scripts.ejs).
+      -%>
 
       <!-- LIST ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/get-list' }) -%>
-            <h2 id="list-all-<%= currentPage || 'resources' %>" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.listHeading') %></h2>
+      <section class="ref-endpoint" aria-labelledby="list-all-<%= currentPage || 'resources' %>">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="list-all-<%= currentPage || 'resources' %>" data-http-method="POST" class="ref-endpoint__title"><%= t('pages.model.listHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/get-list' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.listIntro', { title: pageData.title }) %></p>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.optionalQueryParams'),
+                  items: [
+                     { name: 'limit', type: 'number', description: t('pages.model.limitDescription') },
+                     { name: 'skip', type: 'number', description: t('pages.model.skipDescription') }
+                  ]
+               }) -%>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.optionalRequestBody'),
+                  items: [queryParam, selectParam, sortParam]
+               }) -%>
+            </div>
 
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.listIntro', { title: pageData.title }) %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.optionalQueryParams') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Limit</dt>
-                              <dd><code class="inline-code">limit</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">number</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.limitDescription') %></dd>
-                           </dl>
-                        </li>
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Skip</dt>
-                              <dd><code class="inline-code">skip</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">number</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.skipDescription') %></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.optionalRequestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Query</dt>
-                              <dd><code class="inline-code">query</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">query</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.queryFilterDescription', { title: pageData.title }) %> <a class="font-medium text-accent hover:text-accent-strong" target="_blank" href="/reference/<%= lang %>/data-types#queries"><%= t('pages.model.checkQueriesLink') %></a></dd>
-                           </dl>
-                        </li>
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Select</dt>
-                              <dd><code class="inline-code">select</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">select</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.selectFieldsDescription') %> <a class="font-medium text-accent hover:text-accent-strong" target="_blank" href="/reference/<%= lang %>/data-types#select"><%= t('pages.model.checkSelectLink') %></a></dd>
-                           </dl>
-                        </li>
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Sort</dt>
-                              <dd><code class="inline-code">sort</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">sort</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.sortDescription') %> <a class="font-medium text-accent hover:text-accent-strong" target="_blank" href="/reference/<%= lang %>/data-types#sort"><%= t('pages.model.checkSortLink') %></a></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-               </div>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.listRequestTitle'),
+                  requestUrl: pageData.apiPath + "/get-list?skip=0&limit=10",
+                  requestType: "POST",
+                  codeExamples: pageData.codeExamples.list
+               }) -%>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.listRequestTitle'),
-                     requestUrl: pageData.apiPath + "/get-list?skip=0&limit=10",
-                     requestType: "POST",
-                     codeExamples: pageData.codeExamples.list
-                  }) -%>
-
-                  <%
-                  const listResponseCode = JSON.stringify({
-                      count: 10,
-                      limit: 10,
-                      skip: 0,
-                      data: pageData.exampleObjects.simpleListResponseExample
-                  }, null, 4);
-                  %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: listResponseCode, idSeed: pageData.apiPath + '-list', includeNotFound: false }) -%>
-               </div>
+               <%
+               const listResponseCode = JSON.stringify({
+                   count: 10,
+                   limit: 10,
+                   skip: 0,
+                   data: pageData.exampleObjects.simpleListResponseExample
+               }, null, 4);
+               %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: listResponseCode, idSeed: pageData.apiPath + '-list', includeNotFound: false }) -%>
             </div>
          </div>
-      </div>
+      </section>
 
       <!-- GET ITEM BY ID ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/:id/get-item' }) -%>
-            <h2 id="get-item-by-id" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.getItemHeading') %></h2>
+      <section class="ref-endpoint" aria-labelledby="get-item-by-id">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="get-item-by-id" data-http-method="POST" class="ref-endpoint__title"><%= t('pages.model.getItemHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/:id/get-item' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.getItemIntro', { title: pageData.title }) %></p>
+               <%- include('../partials/param-list', { heading: t('pages.model.pathParameters'), items: [idParam] }) -%>
+               <%- include('../partials/param-list', { heading: t('pages.model.optionalRequestBody'), items: [selectParam] }) -%>
+            </div>
 
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.getItemIntro', { title: pageData.title }) %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.pathParameters') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">ID</dt>
-                              <dd><code class="inline-code">id</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">text</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.idDescription') %></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.optionalRequestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Select</dt>
-                              <dd><code class="inline-code">select</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">select</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.selectFieldsDescription') %> <a class="font-medium text-accent hover:text-accent-strong" target="_blank" href="/reference/<%= lang %>/data-types#select"><%= t('pages.model.checkSelectLink') %></a></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-               </div>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.getItemRequestTitle'),
+                  requestUrl: pageData.apiPath + "/:id/get-item",
+                  requestType: "POST",
+                  codeExamples: pageData.codeExamples.getItem
+               }) -%>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.getItemRequestTitle'),
-                     requestUrl: pageData.apiPath + "/:id/get-item",
-                     requestType: "POST",
-                     codeExamples: pageData.codeExamples.getItem
-                  }) -%>
-
-                  <% const itemResponseCode = JSON.stringify(pageData.exampleObjects.simpleResponseExample, null, 4); %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: itemResponseCode, idSeed: pageData.apiPath + '-get-item', includeNotFound: true }) -%>
-               </div>
+               <% const itemResponseCode = JSON.stringify(pageData.exampleObjects.simpleResponseExample, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: itemResponseCode, idSeed: pageData.apiPath + '-get-item', includeNotFound: true }) -%>
             </div>
          </div>
-      </div>
+      </section>
 
       <!-- COUNT ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['POST'], path: pageData.apiPath + '/count' }) -%>
-            <h2 id="count" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.countHeading') %></h2>
+      <section class="ref-endpoint" aria-labelledby="count">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="count" data-http-method="POST" class="ref-endpoint__title"><%= t('pages.model.countHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['POST'], path: pageData.apiPath + '/count' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.countIntro', { title: pageData.title }) %></p>
+               <%- include('../partials/param-list', { heading: t('pages.model.optionalRequestBody'), items: [queryParam] }) -%>
+            </div>
 
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.countIntro', { title: pageData.title }) %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.optionalRequestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Query</dt>
-                              <dd><code class="inline-code">query</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">query</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.queryFilterDescription', { title: pageData.title }) %> <a class="font-medium text-accent hover:text-accent-strong" target="_blank" href="/reference/<%= lang %>/data-types#queries"><%= t('pages.model.checkQueriesLink') %></a></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-               </div>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.countRequestTitle'),
+                  requestUrl: pageData.apiPath + "/count",
+                  requestType: "POST",
+                  codeExamples: pageData.codeExamples.count
+               }) -%>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.countRequestTitle'),
-                     requestUrl: pageData.apiPath + "/count",
-                     requestType: "POST",
-                     codeExamples: pageData.codeExamples.count
-                  }) -%>
-
-                  <% const countResponseCode = JSON.stringify({ count: 107 }, null, 4); %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: countResponseCode, idSeed: pageData.apiPath + '-count', includeNotFound: false }) -%>
-               </div>
+               <% const countResponseCode = JSON.stringify({ count: 107 }, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: countResponseCode, idSeed: pageData.apiPath + '-count', includeNotFound: false }) -%>
             </div>
          </div>
-      </div>
+      </section>
 
       <% if(pageData.showAggregate){ %>
       <!-- AGGREGATE ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/aggregate' }) -%>
-            <h2 id="aggregate" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.aggregateHeading') %></h2>
-
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.aggregateIntro', { title: pageData.title }) %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.requestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">aggregateBy</dt>
-                              <dd><code class="inline-code">aggregateBy</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">JSON</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.aggregateByDescription') %></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-                  <h4 class="mt-5 mb-2 text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('pages.model.aggregateFieldsHeading') %></h4>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface-soft/50">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0 text-xs">
-                        <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
-                           <code class="inline-code">startTimestamp</code>
-                           <span class="font-mono text-ink-subtle">ISO Date</span>
-                        </li>
-                        <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
-                           <code class="inline-code">endTimestamp</code>
-                           <span class="font-mono text-ink-subtle">ISO Date</span>
-                        </li>
-                        <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
-                           <code class="inline-code">aggregationType</code>
-                           <span class="font-mono text-ink-subtle">Count | Sum | Avg | Min | Max</span>
-                        </li>
-                        <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
-                           <code class="inline-code">aggregateColumnName</code>
-                           <span class="font-mono text-ink-subtle">string</span>
-                        </li>
-                        <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
-                           <code class="inline-code">groupBy</code>
-                           <span class="font-mono text-ink-subtle">object (optional)</span>
-                        </li>
-                        <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
-                           <code class="inline-code">query</code>
-                           <span class="font-mono text-ink-subtle">query (optional)</span>
-                        </li>
-                     </ul>
-                  </div>
-               </div>
-
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.aggregateRequestTitle'),
-                     requestUrl: pageData.apiPath + "/aggregate",
-                     requestType: "POST",
-                     codeExamples: pageData.codeExamples.aggregate
-                  }) -%>
-
-                  <%
-                  const aggregateResponseCode = JSON.stringify({
-                      data: [
-                          { timestamp: "2024-01-15T00:00:00.000Z", value: 42 },
-                          { timestamp: "2024-01-15T01:00:00.000Z", value: 57 }
-                      ]
-                  }, null, 4);
-                  %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: aggregateResponseCode, idSeed: pageData.apiPath + '-aggregate', includeNotFound: false }) -%>
+      <section class="ref-endpoint" aria-labelledby="aggregate">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="aggregate" data-http-method="POST" class="ref-endpoint__title"><%= t('pages.model.aggregateHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['GET', 'POST'], path: pageData.apiPath + '/aggregate' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.aggregateIntro', { title: pageData.title }) %></p>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.requestBody'),
+                  items: [{ name: 'aggregateBy', type: 'JSON', description: t('pages.model.aggregateByDescription') }]
+               }) -%>
+               <h4 class="mt-5 mb-2 text-xs font-semibold uppercase tracking-wider text-ink-subtle"><%= t('pages.model.aggregateFieldsHeading') %></h4>
+               <div class="overflow-hidden rounded-lg border border-line bg-surface-soft/50">
+                  <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0 text-xs">
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">startTimestamp</code>
+                        <span class="font-mono text-ink-subtle">ISO Date</span>
+                     </li>
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">endTimestamp</code>
+                        <span class="font-mono text-ink-subtle">ISO Date</span>
+                     </li>
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">aggregationType</code>
+                        <span class="font-mono text-ink-subtle">Count | Sum | Avg | Min | Max</span>
+                     </li>
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">aggregateColumnName</code>
+                        <span class="font-mono text-ink-subtle">string</span>
+                     </li>
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">groupBy</code>
+                        <span class="font-mono text-ink-subtle">object (optional)</span>
+                     </li>
+                     <li class="m-0 flex items-center justify-between gap-2 px-3.5 py-2">
+                        <code class="inline-code">query</code>
+                        <span class="font-mono text-ink-subtle">query (optional)</span>
+                     </li>
+                  </ul>
                </div>
             </div>
+
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.aggregateRequestTitle'),
+                  requestUrl: pageData.apiPath + "/aggregate",
+                  requestType: "POST",
+                  codeExamples: pageData.codeExamples.aggregate
+               }) -%>
+
+               <%
+               const aggregateResponseCode = JSON.stringify({
+                   data: [
+                       { timestamp: "2024-01-15T00:00:00.000Z", value: 42 },
+                       { timestamp: "2024-01-15T01:00:00.000Z", value: 57 }
+                   ]
+               }, null, 4);
+               %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: aggregateResponseCode, idSeed: pageData.apiPath + '-aggregate', includeNotFound: false }) -%>
+            </div>
          </div>
-      </div>
+      </section>
       <% } %>
 
       <% if(canCreate) { %>
       <!-- CREATE ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['POST'], path: pageData.apiPath }) -%>
-            <h2 id="create" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.createHeading', { title: pageData.title }) %></h2>
+      <section class="ref-endpoint" aria-labelledby="create">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="create" data-http-method="POST" class="ref-endpoint__title"><%= t('pages.model.createHeading', { title: pageData.title }) %></h2>
+               <%- include('../partials/endpoint', { methods: ['POST'], path: pageData.apiPath }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.createIntro') %></p>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.requestBody'),
+                  items: [{ name: 'data', type: 'JSON', description: t('pages.model.createDataDescription') }]
+               }) -%>
+            </div>
 
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.createIntro') %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.requestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Data</dt>
-                              <dd><code class="inline-code">data</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">JSON</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.createDataDescription') %></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-               </div>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.createRequestTitle'),
+                  requestUrl: pageData.apiPath,
+                  requestType: "POST",
+                  codeExamples: pageData.codeExamples.create
+               }) -%>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.createRequestTitle'),
-                     requestUrl: pageData.apiPath,
-                     requestType: "POST",
-                     codeExamples: pageData.codeExamples.create
-                  }) -%>
-
-                  <% const createResponseCode = JSON.stringify(pageData.exampleObjects.simpleResponseExample, null, 4); %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: createResponseCode, idSeed: pageData.apiPath + '-create', includeNotFound: false }) -%>
-               </div>
+               <% const createResponseCode = JSON.stringify(pageData.exampleObjects.simpleResponseExample, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: createResponseCode, idSeed: pageData.apiPath + '-create', includeNotFound: false }) -%>
             </div>
          </div>
-      </div>
+      </section>
       <% } %>
 
       <% if(canUpdate) { %>
       <!-- UPDATE ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['PUT'], path: pageData.apiPath + '/:id' }) -%>
-            <h2 id="update" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.updateHeading') %></h2>
-
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.updateIntro') %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.requestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">Data</dt>
-                              <dd><code class="inline-code">data</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">JSON</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.model.updateDataDescription') %></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-                  <div class="mt-6 rounded-xl border border-line bg-surface-soft p-4 sm:p-5">
-                     <h4 class="mb-2 text-sm font-semibold text-ink"><%= t('pages.model.alternativeMethods') %></h4>
-                     <p class="mb-4 text-sm text-ink-muted"><%= t('pages.model.alternativeMethodsBodyUpdate') %></p>
-                     <div class="space-y-2">
-                        <div class="flex flex-wrap items-center gap-2 sm:gap-x-3">
-                           <%- include('../partials/method-badge', { method: 'POST', tone: 'light' }) -%>
-                           <code class="break-all font-mono text-xs text-ink-muted"><%= pageData.apiPath -%>/:id/update-item</code>
-                        </div>
+      <section class="ref-endpoint" aria-labelledby="update">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="update" data-http-method="PUT" class="ref-endpoint__title"><%= t('pages.model.updateHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['PUT'], path: pageData.apiPath + '/:id' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.updateIntro') %></p>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.requestBody'),
+                  items: [{ name: 'data', type: 'JSON', description: t('pages.model.updateDataDescription') }]
+               }) -%>
+               <div class="ref-endpoint__aside">
+                  <h4 class="mb-2 text-sm font-semibold text-ink"><%= t('pages.model.alternativeMethods') %></h4>
+                  <p class="mb-4 text-sm text-ink-muted"><%= t('pages.model.alternativeMethodsBodyUpdate') %></p>
+                  <div class="space-y-2">
+                     <div class="flex flex-wrap items-center gap-2 sm:gap-x-3">
+                        <%- include('../partials/method-badge', { method: 'POST', tone: 'light' }) -%>
+                        <code class="break-all font-mono text-xs text-ink-muted"><%= pageData.apiPath -%>/:id/update-item</code>
                      </div>
                   </div>
                </div>
+            </div>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.updateRequestTitle'),
-                     requestUrl: pageData.apiPath + "/:id",
-                     requestType: "PUT",
-                     codeExamples: pageData.codeExamples.update
-                  }) -%>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.updateRequestTitle'),
+                  requestUrl: pageData.apiPath + "/:id",
+                  requestType: "PUT",
+                  codeExamples: pageData.codeExamples.update
+               }) -%>
 
-                  <% const updateResponseCode = JSON.stringify({}, null, 4); %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: updateResponseCode, idSeed: pageData.apiPath + '-update', includeNotFound: true }) -%>
-               </div>
+               <% const updateResponseCode = JSON.stringify({}, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: updateResponseCode, idSeed: pageData.apiPath + '-update', includeNotFound: true }) -%>
             </div>
          </div>
-      </div>
+      </section>
       <% } %>
 
       <% if(canDelete) { %>
       <!-- DELETE ENDPOINT -->
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: ['DELETE'], path: pageData.apiPath + '/:id' }) -%>
-            <h2 id="delete" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.model.deleteHeading') %></h2>
-
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.model.deleteIntro') %></p>
-                  <div class="mt-6 rounded-xl border border-line bg-surface-soft p-4 sm:p-5">
-                     <h3 class="mt-0 mb-2 text-sm font-semibold text-ink"><%= t('pages.model.alternativeMethods') %></h3>
-                     <p class="mb-4 text-sm text-ink-muted"><%= t('pages.model.alternativeMethodsBodyDelete') %></p>
-                     <div class="space-y-2">
-                        <div class="flex flex-wrap items-center gap-2 sm:gap-x-3">
-                           <%- include('../partials/method-badge', { method: 'POST', tone: 'light' }) -%>
-                           <code class="break-all font-mono text-xs text-ink-muted"><%= pageData.apiPath -%>/:id/delete-item</code>
-                        </div>
+      <section class="ref-endpoint" aria-labelledby="delete">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="delete" data-http-method="DELETE" class="ref-endpoint__title"><%= t('pages.model.deleteHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['DELETE'], path: pageData.apiPath + '/:id' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.deleteIntro') %></p>
+               <div class="ref-endpoint__aside">
+                  <h3 class="mt-0 mb-2 text-sm font-semibold text-ink"><%= t('pages.model.alternativeMethods') %></h3>
+                  <p class="mb-4 text-sm text-ink-muted"><%= t('pages.model.alternativeMethodsBodyDelete') %></p>
+                  <div class="space-y-2">
+                     <div class="flex flex-wrap items-center gap-2 sm:gap-x-3">
+                        <%- include('../partials/method-badge', { method: 'POST', tone: 'light' }) -%>
+                        <code class="break-all font-mono text-xs text-ink-muted"><%= pageData.apiPath -%>/:id/delete-item</code>
                      </div>
                   </div>
                </div>
+            </div>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.model.deleteRequestTitle'),
-                     requestUrl: pageData.apiPath + "/:id",
-                     requestType: "DELETE",
-                     codeExamples: pageData.codeExamples.delete
-                  }) -%>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.deleteRequestTitle'),
+                  requestUrl: pageData.apiPath + "/:id",
+                  requestType: "DELETE",
+                  codeExamples: pageData.codeExamples.delete
+               }) -%>
 
-                  <% const deleteResponseCode = JSON.stringify({}, null, 4); %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: deleteResponseCode, idSeed: pageData.apiPath + '-delete', includeNotFound: true }) -%>
-               </div>
+               <% const deleteResponseCode = JSON.stringify({}, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: deleteResponseCode, idSeed: pageData.apiPath + '-delete', includeNotFound: true }) -%>
             </div>
          </div>
-      </div>
+      </section>
       <% } %>
 
       <%#
@@ -654,75 +484,50 @@
          saved in one call, an override ended now.
       -%>
       <% (pageData.moreEndpoints || []).forEach(function(endpoint){ %>
-      <div class="mt-12">
-         <div class="border-t border-line pt-10">
-            <%- include('../partials/endpoint', { methods: [endpoint.method], path: endpoint.path }) -%>
-            <h2 id="<%= endpoint.id %>" class="mb-6 scroll-mt-32 text-xl font-semibold text-ink"><%= t('pages.modelEndpoints.' + endpoint.headingKey) %></h2>
-
-            <div class="grid grid-cols-1 gap-8 2xl:grid-cols-12 2xl:items-start">
-               <div class="min-w-0 2xl:col-span-5">
-                  <p class="leading-relaxed text-ink-muted"><%= t('pages.modelEndpoints.' + endpoint.introKey) %></p>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.pathParameters') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only">ID</dt>
-                              <dd><code class="inline-code">id</code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle">text</dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.modelEndpoints.' + endpoint.idDescriptionKey) %></dd>
-                           </dl>
-                        </li>
-                     </ul>
-                  </div>
-                  <% if (endpoint.bodyFields.length > 0) { %>
-                  <h3 class="mt-6 mb-3 text-base font-semibold text-ink"><%= t('pages.model.requestBody') %></h3>
-                  <div class="overflow-hidden rounded-lg border border-line bg-surface">
-                     <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
-                        <% endpoint.bodyFields.forEach(function(field){ %>
-                        <li class="m-0 px-4 py-3">
-                           <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <dt class="sr-only"><%= field.name %></dt>
-                              <dd><code class="inline-code"><%= field.name %></code></dd>
-                              <dt class="sr-only"><%= t('ui.srType') %></dt>
-                              <dd class="font-mono text-xs text-ink-subtle"><%= field.type %></dd>
-                              <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                              <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.modelEndpoints.' + field.descriptionKey) %></dd>
-                           </dl>
-                        </li>
-                        <% }); %>
-                     </ul>
-                  </div>
-                  <% } %>
-                  <% if (endpoint.refusalKeys.length > 0) { %>
-                  <div class="mt-6 rounded-xl border border-line bg-surface-soft p-4 sm:p-5">
-                     <h4 class="mb-2 text-sm font-semibold text-ink"><%= t('pages.modelEndpoints.refusalsHeading') %></h4>
-                     <% endpoint.refusalKeys.forEach(function(refusalKey){ %>
-                     <p class="mb-2 text-sm text-ink-muted last:mb-0"><%= t('pages.modelEndpoints.' + refusalKey) %></p>
-                     <% }); %>
-                  </div>
-                  <% } %>
+      <section class="ref-endpoint" aria-labelledby="<%= endpoint.id %>">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="<%= endpoint.id %>" data-http-method="<%= endpoint.method %>" class="ref-endpoint__title"><%= t('pages.modelEndpoints.' + endpoint.headingKey) %></h2>
+               <%- include('../partials/endpoint', { methods: [endpoint.method], path: endpoint.path }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.modelEndpoints.' + endpoint.introKey) %></p>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.pathParameters'),
+                  items: [{ name: 'id', type: 'text', description: t('pages.modelEndpoints.' + endpoint.idDescriptionKey) }]
+               }) -%>
+               <% if (endpoint.bodyFields.length > 0) { %>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.requestBody'),
+                  items: endpoint.bodyFields.map(function (field) {
+                     return { name: field.name, type: field.type, description: t('pages.modelEndpoints.' + field.descriptionKey) };
+                  })
+               }) -%>
+               <% } %>
+               <% if (endpoint.refusalKeys.length > 0) { %>
+               <div class="ref-endpoint__aside">
+                  <h4 class="mb-2 text-sm font-semibold text-ink"><%= t('pages.modelEndpoints.refusalsHeading') %></h4>
+                  <% endpoint.refusalKeys.forEach(function(refusalKey){ %>
+                  <p class="mb-2 text-sm text-ink-muted last:mb-0"><%= t('pages.modelEndpoints.' + refusalKey) %></p>
+                  <% }); %>
                </div>
+               <% } %>
+            </div>
 
-               <div class="min-w-0 2xl:col-span-7 2xl:sticky 2xl:top-20">
-                  <%- include('../partials/code-tabs', {
-                     title: t('pages.modelEndpoints.' + endpoint.requestTitleKey),
-                     requestUrl: endpoint.path,
-                     requestType: endpoint.method,
-                     codeExamples: endpoint.codeExamples
-                  }) -%>
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.modelEndpoints.' + endpoint.requestTitleKey),
+                  requestUrl: endpoint.path,
+                  requestType: endpoint.method,
+                  codeExamples: endpoint.codeExamples
+               }) -%>
 
-                  <% const moreEndpointResponseCode = JSON.stringify(endpoint.response, null, 4); %>
-                  <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: moreEndpointResponseCode, idSeed: endpoint.path + '-' + endpoint.id, includeNotFound: true }) -%>
-               </div>
+               <% const moreEndpointResponseCode = JSON.stringify(endpoint.response, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: moreEndpointResponseCode, idSeed: endpoint.path + '-' + endpoint.id, includeNotFound: true }) -%>
             </div>
          </div>
-      </div>
+      </section>
       <% }); %>
 
-      <div class="mt-12 border-t border-line pt-10">
+      <div class="mt-14 border-t border-line pt-10">
          <h2 id="permissions" class="mb-4 scroll-mt-24 text-xl font-semibold text-ink"><%= t('pages.model.permissionsHeading') %></h2>
 
          <% if(!pageData.isMasterAdminApiDocs){ %>

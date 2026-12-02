@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Beschreibbar",
       "schemaFilterReadOnly": "Schreibgeschützt",
       "schemaFilterEmpty": "Keine Eigenschaften entsprechen Ihrem Filter.",
+      "schemaShowAll": "Alle Eigenschaften anzeigen ({{count}})",
+      "schemaShowFewer": "Weniger Eigenschaften anzeigen",
       "aggregateFieldsHeading": "aggregateBy-Felder",
       "responseStatusLabel": "Antwortstatus",
       "codeLanguageSelectAria": "Programmiersprache wählen"

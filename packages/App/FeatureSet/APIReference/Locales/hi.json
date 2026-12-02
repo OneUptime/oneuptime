@@ -448,6 +448,8 @@
       "schemaFilterWritable": "लिखने योग्य",
       "schemaFilterReadOnly": "केवल पढ़ने योग्य",
       "schemaFilterEmpty": "आपके फ़िल्टर से कोई गुण मेल नहीं खाता।",
+      "schemaShowAll": "सभी गुण दिखाएँ ({{count}})",
+      "schemaShowFewer": "कम गुण दिखाएँ",
       "aggregateFieldsHeading": "aggregateBy फ़ील्ड",
       "responseStatusLabel": "प्रतिक्रिया स्थिति",
       "codeLanguageSelectAria": "कोड भाषा चुनें"

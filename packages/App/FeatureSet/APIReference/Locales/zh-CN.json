@@ -448,6 +448,8 @@
       "schemaFilterWritable": "可写",
       "schemaFilterReadOnly": "只读",
       "schemaFilterEmpty": "没有符合筛选条件的属性。",
+      "schemaShowAll": "显示全部属性（{{count}}）",
+      "schemaShowFewer": "仅显示部分属性",
       "aggregateFieldsHeading": "aggregateBy 字段",
       "responseStatusLabel": "响应状态",
       "codeLanguageSelectAria": "选择代码语言"

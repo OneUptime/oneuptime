@@ -448,6 +448,8 @@
       "schemaFilterWritable": "쓰기 가능",
       "schemaFilterReadOnly": "읽기 전용",
       "schemaFilterEmpty": "필터와 일치하는 속성이 없습니다.",
+      "schemaShowAll": "모든 속성 표시 ({{count}})",
+      "schemaShowFewer": "일부 속성만 표시",
       "aggregateFieldsHeading": "aggregateBy 필드",
       "responseStatusLabel": "응답 상태",
       "codeLanguageSelectAria": "코드 언어 선택"

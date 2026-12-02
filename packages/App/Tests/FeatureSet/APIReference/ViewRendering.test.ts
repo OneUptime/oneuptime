@@ -251,6 +251,90 @@ describe("breadcrumb and pager", () => {
   });
 });
 
+describe("a resource's properties", () => {
+  type Columns = Record<string, Record<string, unknown>>;
+
+  // The fixture's monitor page, with its columns replaced.
+  const monitorWith: (columns: Columns) => PageFixture = (
+    columns: Columns,
+  ): PageFixture => {
+    const fixture: PageFixture = JSON.parse(
+      JSON.stringify(PAGE_FIXTURES["model"]!),
+    ) as PageFixture;
+
+    (fixture.pageData as { columns: Columns }).columns = columns;
+
+    return fixture;
+  };
+
+  const columnsOf: () => Columns = (): Columns => {
+    return JSON.parse(
+      JSON.stringify(
+        (PAGE_FIXTURES["model"]!.pageData as { columns: Columns }).columns,
+      ),
+    ) as Columns;
+  };
+
+  // The names of the properties, in the order the page lists them.
+  const namesIn: (html: string) => Array<string> = (
+    html: string,
+  ): Array<string> => {
+    return Array.from(
+      html.matchAll(/<code class="model-inline-code">([^<]+)<\/code>/g),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1]!;
+    });
+  };
+
+  /*
+   * A model declares its id, its dates and who created it first: two
+   * screens of fields nobody sends stood above the name a create needs.
+   */
+  it("lists what a create must send first, then what can be set, then what only OneUptime writes", async () => {
+    const columns: Columns = columnsOf();
+
+    columns["_id"]!["readOnly"] = true;
+    columns["createdAt"]!["readOnly"] = true;
+
+    const html: string = await renderPage(monitorWith(columns));
+
+    expect(namesIn(html)).toEqual([
+      "name",
+      "disableActiveMonitoring",
+      "_id",
+      "createdAt",
+    ]);
+  });
+
+  it("shows a short list whole", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(namesIn(html)).toHaveLength(4);
+    expect(html).not.toContain('<details class="schema-more');
+  });
+
+  it("folds a long list after its first ten, in a fold the filter, the pills and find-in-page open", async () => {
+    const columns: Columns = {};
+    const template: Record<string, unknown> = columnsOf()["name"]!;
+
+    for (let index: number = 1; index <= 20; index++) {
+      columns[`field${index}`] = { ...template, requiredOnCreate: false };
+    }
+
+    const html: string = await renderPage(monitorWith(columns));
+    const fold: number = html.indexOf('<details class="schema-more');
+
+    expect(fold).toBeGreaterThan(-1);
+    expect(namesIn(html.slice(0, fold))).toHaveLength(10);
+    expect(namesIn(html.slice(fold))).toHaveLength(10);
+    // Its toggle says which way it is, both ways.
+    expect(html).toContain("Show all properties (20)");
+    expect(html).toContain("Show fewer properties");
+    // Every row is still in the page for the filter to find.
+    expect(countMatches(html, /\sdata-schema-row\s/g)).toBe(20);
+  });
+});
+
 describe("on this page", () => {
   it("ships an empty rail for the script to fill from the real headings", async () => {
     const html: string = await renderPage(PAGE_FIXTURES["model"]!);
@@ -260,6 +344,49 @@ describe("on this page", () => {
     /* Starts hidden; the script reveals it only when there is more than one heading. */
     expect(html).toMatch(/id="reference-toc"[^>]*hidden/);
     expect(html).toContain('id="back-to-top"');
+  });
+
+  /*
+   * A resource's page lists its endpoints under its entry in the sidebar,
+   * so a rail listing them again only took the width its requests and
+   * responses need: they stood under its parameters below 1536px.
+   */
+  it("keeps the rail off a resource's page, which takes the whole width", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+    const guideHtml: string = await renderPage(
+      PAGE_FIXTURES["authentication"]!,
+    );
+
+    expect(modelHtml).toMatch(/id="reference-toc"[^>]*data-toc-rail="off"/);
+    expect(modelHtml).toContain('class="ref-console-layout"');
+    expect(modelHtml).not.toContain("xl:grid-cols-[minmax(0,1fr)_14rem]");
+
+    // Every other page keeps its rail, and the column it sits in.
+    expect(guideHtml).not.toContain('data-toc-rail="off"');
+    expect(guideHtml).toContain("xl:grid-cols-[minmax(0,1fr)_14rem]");
+  });
+
+  it("names each endpoint's method on its heading, for the sidebar's list of them", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toMatch(
+      /<h2 id="list-all-monitor" data-http-method="POST"/,
+    );
+    expect(modelHtml).toMatch(
+      /<h2 id="get-item-by-id" data-http-method="POST"/,
+    );
+    expect(modelHtml).toMatch(/<h2 id="update" data-http-method="PUT"/);
+    expect(modelHtml).toMatch(/<h2 id="delete" data-http-method="DELETE"/);
+
+    // The heading comes first, then the method and path it documents.
+    const heading: number = modelHtml.indexOf('<h2 id="update"');
+    const chip: number = modelHtml.indexOf("data-endpoint-chip", heading);
+    const between: string = modelHtml.slice(heading + "<h2".length, chip);
+
+    expect(heading).toBeGreaterThan(-1);
+    expect(chip).toBeGreaterThan(heading);
+    expect(between).not.toContain("<h2");
+    expect(between).not.toContain("<h3");
   });
 });
 
@@ -731,8 +858,8 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     expect(modelHtml).toContain('data-schema-filter-mode="required"');
     expect(modelHtml).toContain('data-schema-filter-mode="writable"');
     expect(modelHtml).toContain('data-schema-filter-mode="readonly"');
-    expect(modelHtml).toContain("2xl:grid-cols-12");
-    expect(modelHtml).toContain("2xl:sticky");
+    expect(modelHtml).toContain('class="ref-endpoint__grid"');
+    expect(modelHtml).toContain('class="ref-endpoint__examples"');
     expect(modelHtml).toContain("data-code-lang-select");
     expect(modelHtml).toContain("data-response-studio");
     expect(modelHtml).toContain('data-response-status="200"');

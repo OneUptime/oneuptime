@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Graváveis",
       "schemaFilterReadOnly": "Somente leitura",
       "schemaFilterEmpty": "Nenhuma propriedade corresponde ao seu filtro.",
+      "schemaShowAll": "Mostrar todas as propriedades ({{count}})",
+      "schemaShowFewer": "Mostrar menos propriedades",
       "aggregateFieldsHeading": "Campos de aggregateBy",
       "responseStatusLabel": "Status da resposta",
       "codeLanguageSelectAria": "Selecionar linguagem de código"
