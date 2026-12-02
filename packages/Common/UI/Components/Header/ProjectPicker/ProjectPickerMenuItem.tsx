@@ -107,13 +107,20 @@ const ProjectPickerMenuItem: FunctionComponent<ComponentProps> = (
       }}
     >
       <div className="flex items-center gap-2.5">
-        <span
-          aria-hidden="true"
-          data-testid="project-picker-monogram"
-          className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold select-none ${monogramToneClassName}`}
-        >
-          {monogramLetters}
-        </span>
+        {props.icon && props.icon !== IconProp.Folder ? (
+          <Icon
+            icon={props.icon}
+            className="h-5 w-5 flex-shrink-0 text-gray-400"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            data-testid="project-picker-monogram"
+            className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md text-xs font-semibold select-none ${monogramToneClassName}`}
+          >
+            {monogramLetters}
+          </span>
+        )}
         <span
           className={`min-w-0 flex-1 text-sm truncate ${
             props.isOpenProject

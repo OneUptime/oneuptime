@@ -176,13 +176,9 @@ describe("CommandPalette search providers", () => {
     typeQuery("api");
     await advance(PROVIDER_SEARCH_DEBOUNCE_MS);
 
-    expect(
-      screen.getByTestId("command-palette-searching"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
     // No empty pulsing per-provider section placeholder while in flight.
-    expect(
-      screen.queryByTestId("command-palette-section-monitors"),
-    ).toBeNull();
+    expect(screen.queryByTestId("command-palette-section-monitors")).toBeNull();
     expect(
       screen.queryByTestId("command-palette-section-pending-monitors"),
     ).toBeNull();
@@ -283,9 +279,7 @@ describe("CommandPalette search providers", () => {
       screen.queryByTestId("command-palette-option-monitors-stale"),
     ).toBeNull();
     // Still waiting on the current dispatch.
-    expect(
-      screen.getByTestId("command-palette-searching"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
 
     await act(async () => {
       secondDeferred.resolve([makeResult("fresh", "Fresh Monitor")]);

@@ -716,7 +716,11 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
     useRef<boolean>(false);
 
   useEffect(() => {
-    if (!isOpen || !props.onCreateProject || hasCheckedCreateProjectRef.current) {
+    if (
+      !isOpen ||
+      !props.onCreateProject ||
+      hasCheckedCreateProjectRef.current
+    ) {
       return;
     }
 

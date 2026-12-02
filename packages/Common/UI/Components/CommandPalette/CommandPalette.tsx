@@ -847,11 +847,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     backdropPressStartedInsideRef.current = false;
     backdropPressEndedInsideRef.current = false;
 
-    if (
-      pressStartedInside ||
-      pressEndedInside ||
-      !isEventOutsidePanel(event)
-    ) {
+    if (pressStartedInside || pressEndedInside || !isEventOutsidePanel(event)) {
       return;
     }
 

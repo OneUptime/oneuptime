@@ -83,9 +83,7 @@ export const readRecentRecords: (
       return [];
     }
 
-    return parsed
-      .filter(isValidRecentRecord)
-      .slice(0, RECENT_RECORDS_LIMIT);
+    return parsed.filter(isValidRecentRecord).slice(0, RECENT_RECORDS_LIMIT);
   } catch {
     return [];
   }

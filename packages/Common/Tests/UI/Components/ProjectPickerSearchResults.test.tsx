@@ -356,9 +356,9 @@ describe("the part of a name the search matched is marked", () => {
     expect(marksIn(rowOf("Acme Staging"))).toEqual(["Acme"]);
     expect(marksIn(rowOf("Sample: Acme Shop"))).toEqual(["Acme"]);
     // Create New Project is in the footer and is not a name the search matched.
-    expect(
-      marksIn(screen.getByTestId("project-picker-create-button")),
-    ).toEqual([]);
+    expect(marksIn(screen.getByTestId("project-picker-create-button"))).toEqual(
+      [],
+    );
   });
 
   test("the mark is the one Search (Cmd/Ctrl+K) draws", () => {

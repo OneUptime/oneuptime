@@ -485,9 +485,10 @@ describe("the list from the keyboard", () => {
 
     fireEvent.change(searchBox(), { target: { value: "acme" } });
 
-    expect(
-      within(listbox()).getAllByRole("option").map(optionName),
-    ).toEqual(["Acme Production", "Acme Staging"]);
+    expect(within(listbox()).getAllByRole("option").map(optionName)).toEqual([
+      "Acme Production",
+      "Acme Staging",
+    ]);
     expect(activeOptionId()).toBe(optionIds()[0]);
 
     press("ArrowDown");
@@ -533,10 +534,7 @@ describe("the list from the keyboard", () => {
     }
     expect(activeOptionId()).toBe(optionIds()[PROJECTS.length - 1]);
     press("Enter");
-    expect(calls).toEqual([
-      "selected Demo",
-      `navigate /dashboard/${DEMO_ID}`,
-    ]);
+    expect(calls).toEqual(["selected Demo", `navigate /dashboard/${DEMO_ID}`]);
   });
 
   test("a search that finds no project lists no row, not even Create New Project, and Enter opens nothing", () => {

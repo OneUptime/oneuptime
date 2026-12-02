@@ -171,11 +171,13 @@ export function getChordHudGoToShortcuts(
   const listed: Array<DashboardGoToShortcut> =
     getListedDashboardGoToShortcuts(hiddenProducts);
 
-  return CHORD_HUD_KEYS.map((key: string): DashboardGoToShortcut | undefined => {
-    return listed.find((shortcut: DashboardGoToShortcut): boolean => {
-      return shortcut.key === key;
-    });
-  }).filter(
+  return CHORD_HUD_KEYS.map(
+    (key: string): DashboardGoToShortcut | undefined => {
+      return listed.find((shortcut: DashboardGoToShortcut): boolean => {
+        return shortcut.key === key;
+      });
+    },
+  ).filter(
     (
       shortcut: DashboardGoToShortcut | undefined,
     ): shortcut is DashboardGoToShortcut => {

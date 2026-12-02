@@ -2,9 +2,11 @@ import EventName from "../../Utils/EventName";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { switchDashboardLanguage } from "../../Utils/DashboardLanguageSwitch";
-import { SUPPORTED_LANGUAGES } from "../../Utils/i18n";
 import Route from "Common/Types/API/Route";
-import { DashboardLanguage } from "Common/Types/Dashboard/DashboardLanguage";
+import {
+  DashboardLanguage,
+  SUPPORTED_DASHBOARD_LANGUAGES,
+} from "Common/Types/Dashboard/DashboardLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import HeaderIconDropdownButton from "Common/UI/Components/Header/HeaderIconDropdownButton";
@@ -119,13 +121,13 @@ const DashboardUserProfile: FunctionComponent<ComponentProps> = (
   }
 
   const activeLanguageOption: DashboardLanguage | undefined =
-    SUPPORTED_LANGUAGES.find((lang: DashboardLanguage): boolean => {
+    SUPPORTED_DASHBOARD_LANGUAGES.find((lang: DashboardLanguage): boolean => {
       return lang.code === currentLanguage;
     }) ||
-    SUPPORTED_LANGUAGES.find((lang: DashboardLanguage): boolean => {
+    SUPPORTED_DASHBOARD_LANGUAGES.find((lang: DashboardLanguage): boolean => {
       return currentLanguage.startsWith(`${lang.code}-`);
     }) ||
-    SUPPORTED_LANGUAGES[0];
+    SUPPORTED_DASHBOARD_LANGUAGES[0];
 
   const handleSelectLanguage: (languageCode: string) => void = (
     languageCode: string,
@@ -354,7 +356,7 @@ const DashboardUserProfile: FunctionComponent<ComponentProps> = (
                 data-testid="user-profile-language-list"
                 className="mx-3 mt-1 max-h-52 overflow-y-auto overscroll-contain rounded-lg border border-gray-100 bg-gray-50/70 p-1"
               >
-                {SUPPORTED_LANGUAGES.map(
+                {SUPPORTED_DASHBOARD_LANGUAGES.map(
                   (lang: DashboardLanguage): ReactElement => {
                     const isSelected: boolean =
                       lang.code === activeLanguageOption?.code;
