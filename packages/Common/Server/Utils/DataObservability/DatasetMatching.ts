@@ -7,6 +7,7 @@ import {
 import {
   findUsageAsset,
   findUsageStore,
+  SERVER_WIDE_STORE_KINDS,
   UsageAsset,
   UsageStore,
 } from "./TableUsageMatching";
@@ -81,7 +82,9 @@ export function matchDataset(data: {
     ? data.stores.filter((candidate: UsageStore) => {
         return (
           candidate.kind === parsed.kind &&
-          (candidate.databaseName || "").toLowerCase() === database
+          (candidate.databaseName === null
+            ? SERVER_WIDE_STORE_KINDS.includes(parsed.kind!)
+            : candidate.databaseName.toLowerCase() === database)
         );
       })
     : [];

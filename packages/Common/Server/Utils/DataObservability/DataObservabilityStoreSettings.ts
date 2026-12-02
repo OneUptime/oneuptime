@@ -41,6 +41,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
   DatabaseAgentEngine,
+  doesDatabaseAgentEngineSupportServerWide,
   getDatabaseAgentEngineOfSystem,
   isDatabaseAgentDatabaseName,
 } from "../../../Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
@@ -50,6 +51,7 @@ import DataObservabilityAttentionReader from "./DataObservabilityAttentionReader
 import DataObservabilityDatabaseAgents, {
   DatabaseAgentOfServer,
   getDatabaseAgentEngineOfKind,
+  getDatabaseAgentStateForStore,
 } from "./DataObservabilityDatabaseAgents";
 import { DATA_OBSERVABILITY_KINDS } from "./DataObservabilityEngines";
 import { DATA_OBSERVABILITY_CONNECT_PERMISSIONS } from "./DataObservabilityPermissions";
@@ -670,7 +672,11 @@ export default class DataObservabilityStoreSettings {
       databaseName: store.tableHealthDatabaseName || null,
       agentState:
         collector === DataObservabilityCollector.DatabaseAgent
-          ? agent?.state || DataObservabilityAgentState.NoAgent
+          ? getDatabaseAgentStateForStore({
+              agentOfServer: agent,
+              kind: store.kind,
+              databaseName: store.tableHealthDatabaseName,
+            })
           : null,
     };
   }
@@ -783,15 +789,17 @@ export default class DataObservabilityStoreSettings {
   /*
    * A Database Agent chosen for a database (#11148): a database server of
    * the project, of the engine the database is, and the database's name on
-   * it. Whether its agent can read it yet is the database's page's to say:
-   * the choice stands while its owner turns Data Observability on.
+   * it - or empty on MySQL/MariaDB to watch every accessible non-system
+   * database on that server (#11799). Whether its agent can read it yet is
+   * the database's page's to say: the choice stands while its owner turns
+   * Data Observability on.
    */
   public static async readAgentChoice(data: {
     projectId: ObjectID;
     kind: string;
     databaseServerId: unknown;
     databaseName: unknown;
-  }): Promise<{ server: DatabaseServer; databaseName: string }> {
+  }): Promise<{ server: DatabaseServer; databaseName: string | null }> {
     const engine: DatabaseAgentEngine | null = getDatabaseAgentEngineOfKind(
       data.kind,
     );
@@ -831,12 +839,27 @@ export default class DataObservabilityStoreSettings {
       );
     }
 
-    const databaseName: unknown =
+    const rawDatabaseName: unknown =
       typeof data.databaseName === "string"
         ? data.databaseName.trim()
         : data.databaseName;
+    let databaseName: string | null;
 
-    if (!isDatabaseAgentDatabaseName(databaseName)) {
+    if (
+      rawDatabaseName === null ||
+      rawDatabaseName === undefined ||
+      rawDatabaseName === ""
+    ) {
+      if (!doesDatabaseAgentEngineSupportServerWide(engine)) {
+        throw new BadDataException(
+          "Name the database on that server the agent reads, as the server names it: at most 64 characters, with no slash.",
+        );
+      }
+
+      databaseName = null;
+    } else if (isDatabaseAgentDatabaseName(rawDatabaseName)) {
+      databaseName = rawDatabaseName;
+    } else {
       throw new BadDataException(
         "Name the database on that server the agent reads, as the server names it: at most 64 characters, with no slash.",
       );
