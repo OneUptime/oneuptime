@@ -1,0 +1,11 @@
+<%# Data Security Icon - a database cylinder with a shield over it. Drawn in-house. %>
+<% const iconSpriteHref = typeof useIconSprite !== 'undefined' && useIconSprite && typeof productIconSpriteHref !== 'undefined' && productIconSpriteHref ? productIconSpriteHref : null; -%>
+<svg class="<%= typeof iconClass !== 'undefined' ? iconClass : 'h-5 w-5' %> text-purple-600" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+<% if (iconSpriteHref) { -%>
+  <use href="<%= iconSpriteHref %>#data-security"></use>
+<% } else { -%>
+  <ellipse cx="9.5" cy="5.5" rx="6.5" ry="2.5" stroke-linecap="round" stroke-linejoin="round"></ellipse>
+  <path stroke-linecap="round" stroke-linejoin="round" d="M3 5.5v11c0 1.38 2.91 2.5 6.5 2.5M16 5.5v4.5M3 11c0 1.38 2.91 2.5 6.5 2.5"></path>
+  <path stroke-linecap="round" stroke-linejoin="round" d="M17 12l4 1.5v3c0 2.5-1.75 4-4 5-2.25-1-4-2.5-4-5v-3l4-1.5z"></path>
+<% } -%>
+</svg>
