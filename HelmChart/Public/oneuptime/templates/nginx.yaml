@@ -54,6 +54,9 @@ spec:
         - name: run
           emptyDir:
             sizeLimit: "1Gi"
+        {{- with (include "oneuptime.postgres.passwordFile.volume" $) }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- if $nginxExtraVolumes }}
         {{- $nginxExtraVolumes | nindent 8 }}
         {{- end }}
@@ -171,6 +174,9 @@ spec:
               mountPath: /etc/nginx/conf.d
             - name: run
               mountPath: /var/run
+            {{- with (include "oneuptime.postgres.passwordFile.volumeMount" $) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if $nginxExtraVolumeMounts }}
             {{- $nginxExtraVolumeMounts | nindent 12 }}
             {{- end }}
@@ -184,7 +190,7 @@ spec:
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}
             - name: NGINX_LISTEN_OPTIONS

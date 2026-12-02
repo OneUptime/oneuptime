@@ -3,6 +3,8 @@
 {{- $appEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "app" "Configured" $.Values.app.resources) | fromYaml }}
 {{- $appExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.app.extraVolumes) }}
 {{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts) }}
+{{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
+{{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv) }}
 {{- $appHpaActive := and (not $.Values.app.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.app.autoscaling)) "true") }}
 {{- $appKedaActive := and (not $.Values.app.disableAutoscaler) $.Values.keda.enabled $.Values.app.keda.enabled }}
@@ -72,9 +74,14 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.app.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- if $appExtraVolumes }}
+      {{- if or $postgresPasswordVolume $appExtraVolumes }}
       volumes:
-        {{- $appExtraVolumes | nindent 8 }}
+        {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $appExtraVolumes }}
+        {{- . | nindent 8 }}
+        {{- end }}
       {{- end }}
       initContainers:
         # The app connects to PostgreSQL as it starts: wait for it here rather
@@ -128,7 +135,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "app")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.app.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.app.databaseMaxOpenConnections))) | nindent 12 }}
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" true) | nindent 12 }}
             {{- end }}
@@ -225,9 +232,14 @@ spec:
             {{- if $appExtraEnv }}
             {{- $appExtraEnv | nindent 12 }}
             {{- end }}
-          {{- if $appExtraVolumeMounts }}
+          {{- if or $postgresPasswordVolumeMount $appExtraVolumeMounts }}
           volumeMounts:
-            {{- $appExtraVolumeMounts | nindent 12 }}
+            {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $appExtraVolumeMounts }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- end }}
           ports:
             - containerPort: {{ $.Values.app.ports.http }}
