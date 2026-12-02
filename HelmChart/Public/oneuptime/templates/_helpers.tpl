@@ -2406,6 +2406,73 @@ never linger in plain text in Helm release values.
 {{- end }}
 
 {{/*
+The Secret and key DATABASE_PASSWORD comes from (oneuptime.env.runtime), as
+YAML with `name` and `key`, or nothing when it comes from no Secret. Same
+choice as DATABASE_PASSWORD's, which renders externalPostgres.existingSecret
+after externalPostgres.password, so the existing Secret wins when both are set.
+*/}}
+{{- define "oneuptime.postgres.passwordSecret" -}}
+{{- if .Values.postgresOperator.cnpg.enabled -}}
+name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
+key: password
+{{- else if .Values.postgresql.enabled -}}
+{{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . -}}
+{{- if $pgExistingSecret }}
+name: {{ $pgExistingSecret }}
+key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
+{{- else }}
+name: {{ printf "%s-postgresql" .Release.Name }}
+key: postgres-password
+{{- end }}
+{{- else if .Values.externalPostgres.existingSecret.name -}}
+name: {{ .Values.externalPostgres.existingSecret.name }}
+key: {{ .Values.externalPostgres.existingSecret.passwordKey }}
+{{- else if .Values.externalPostgres.password -}}
+name: {{ printf "%s-external-postgres" .Release.Name }}
+key: password
+{{- end -}}
+{{- end }}
+
+{{/*
+DATABASE_PASSWORD's Secret, mounted as a file for the pods that connect to
+PostgreSQL: the app, worker, telemetry-writer, ingest and nginx pods. The kubelet
+keeps a Secret's files current when the Secret changes (unless it is mounted
+with subPath, which this is not), and OneUptime reads the file for every new
+connection (DATABASE_PASSWORD_FILE), so a rotated password reaches running
+pods without a restart. An environment variable keeps the value the
+container started with.
+
+passwordFile.volume goes under the pod's volumes, passwordFile.volumeMount
+under the container's volumeMounts, and the container's oneuptime.env.runtime
+gets "PostgresPasswordFile" true. All three render nothing when the password
+comes from no Secret.
+*/}}
+{{- define "oneuptime.postgres.passwordFile.path" -}}
+/etc/oneuptime/postgres/password
+{{- end }}
+
+{{- define "oneuptime.postgres.passwordFile.volume" -}}
+{{- $secret := include "oneuptime.postgres.passwordSecret" . | fromYaml -}}
+{{- if $secret.name -}}
+- name: oneuptime-postgres-password
+  secret:
+    secretName: {{ $secret.name }}
+    items:
+      - key: {{ $secret.key }}
+        path: {{ base (include "oneuptime.postgres.passwordFile.path" .) }}
+{{- end -}}
+{{- end }}
+
+{{- define "oneuptime.postgres.passwordFile.volumeMount" -}}
+{{- $secret := include "oneuptime.postgres.passwordSecret" . | fromYaml -}}
+{{- if $secret.name -}}
+- name: oneuptime-postgres-password
+  mountPath: {{ dir (include "oneuptime.postgres.passwordFile.path" .) }}
+  readOnly: true
+{{- end -}}
+{{- end }}
+
+{{/*
 letsEncrypt.existingSecret.name, or nothing when letsEncrypt.accountKey is set
 inline (or left empty). Refuses setting both so the account private key stays
 out of plain-text Helm values and GitOps repositories.
@@ -3468,6 +3535,13 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: {{ $.Values.externalPostgres.existingSecret.passwordKey }}
   {{- end }}
   {{- end }}
+{{- if and .PostgresPasswordFile (include "oneuptime.postgres.passwordSecret" $) }}
+# The same Secret, mounted as a file the kubelet keeps current
+# (oneuptime.postgres.passwordFile.volume): read for every new connection, so a
+# rotated password is used without a restart.
+- name: DATABASE_PASSWORD_FILE
+  value: {{ include "oneuptime.postgres.passwordFile.path" $ | quote }}
+{{- end }}
 - name: DATABASE_NAME
   {{- if $cnpg.enabled }}
   value: {{ include "oneuptime.envValue" ($cnpg.database | default "oneuptimedb") }}

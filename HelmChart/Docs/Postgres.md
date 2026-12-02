@@ -75,6 +75,42 @@ FROM pg_database
 ORDER BY pg_database_size(datname) DESC;
 ```
 
+### Rotating the Postgres password
+
+The app, worker, telemetry-writer, ingest and nginx pods get the Postgres
+password from its Secret twice: as the environment variable `DATABASE_PASSWORD`, and as
+a file mounted at `/etc/oneuptime/postgres/password`
+(`DATABASE_PASSWORD_FILE`). An environment variable keeps the value the
+container started with. The kubelet updates the file when the Secret changes,
+usually within a minute or two, and OneUptime reads the file for every new
+connection. So a rotation needs no restart:
+
+1. Change the password on the database.
+2. Update the Secret: `externalPostgres.existingSecret` (by hand, or through
+   External Secrets or Vault), or the chart's own Secret with `helm upgrade`.
+   CloudNativePG updates its superuser Secret itself.
+
+Connections that are already open keep working, because Postgres does not end
+a session when its role's password changes. Each pod replaces them with the
+new password within 10 minutes (see
+[Connection lifetime](#connection-lifetime)). Between the two steps, new
+connections are refused. A rotation that keeps the old password valid until
+the Secret holds the new one (for example AWS Secrets Manager's
+alternating-users strategy) leaves no such gap.
+
+nginx's readiness does not depend on Postgres. The ingress keeps serving the
+TLS certificates it already has on disk while Postgres is down or refuses its
+password. A new nginx pod becomes ready once it has copied the certificates
+from Postgres, or after five minutes if it cannot.
+
+The chart's PgBouncer (`pgbouncer.enabled`) reads the password once, when it
+starts, and keeps checking clients against that one. Restart it after you
+update the Secret:
+
+```bash
+kubectl rollout restart deployment/<release>-pgbouncer
+```
+
 ### Operator-managed Postgres with CloudNativePG (optional)
 
 By default OneUptime runs Postgres as a single-replica `StatefulSet` (no
