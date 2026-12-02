@@ -735,7 +735,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               <button
                 type="button"
                 data-testid="side-menu-filter-clear"
-                aria-label={translateString("Clear filter") || "Clear filter"}
+                aria-label={translateString("Clear filter")}
                 onClick={() => {
                   setFilterQuery("");
                 }}
@@ -944,7 +944,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           className="px-3 py-6 text-center"
         >
           <p className="text-xs font-medium text-gray-600">
-            {translateString("No matching items") || "No matching items"}
+            {translateString("No matching items")}
           </p>
           <button
             type="button"
@@ -953,7 +953,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             }}
             className="mt-2 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
-            {translateString("Clear filter") || "Clear filter"}
+            {translateString("Clear filter")}
           </button>
         </div>,
       );

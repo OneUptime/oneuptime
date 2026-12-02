@@ -128,6 +128,10 @@ const ALLOWED_ANYWHERE: Record<string, { count: number; why: string }> = {
     count: 1,
     why: "the English fallback after a lookup that found no words",
   },
+  "packages/Common/UI/Components/Header/ProjectPicker/ProjectPicker.tsx": {
+    count: 1,
+    why: '"`${base}-label`" is a DOM element id for aria-labelledby, not user-visible text',
+  },
   "packages/Common/UI/Components/Markdown.tsx/LazyMarkdownEditor.tsx": {
     count: 1,
     why: "the English fallback after a lookup that found no words",
