@@ -11,31 +11,31 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     heroHeadline:
       "Beyond Datadog. OpenTelemetry-native observability, incident response, and AI fixes.",
     tagline:
-      "Datadog locks your telemetry inside proprietary agents and still leaves you stitching together separate status pages and on-call workflows. OneUptime unifies full-stack observability, incidents, status pages, and AI fix PRs in one open-source platform.",
+      "Datadog offers on-call, status pages and AI fix PRs, but only inside its closed SaaS platform. OneUptime unifies full-stack observability, on-call, incidents, status pages, and AI fix PRs in one open-source platform that runs on OneUptime Cloud, self-hosted, or air-gapped.",
     verdictSummary:
-      "Get full-stack OpenTelemetry observability, built-in on-call, unlimited status pages, AI fix PRs, and air-gapped self-hosting without proprietary lock-in.",
+      "Get full-stack OpenTelemetry observability, on-call, unlimited status pages, and AI fix PRs in one open-source platform you can self-host or run air-gapped, with AI on your own LLM if you choose.",
     cardHighlights: [
       "OpenTelemetry-Native, Zero Lock-In",
-      "Built-In Status Pages & Full On-Call",
-      "AI Fix PRs & Air-Gapped Sovereignty",
+      "On-Call & Status Pages You Can Self-Host",
+      "AI Fix PRs, Local LLMs & Air-Gap Ready",
     ],
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
         competitorStatus: "core",
-        competitorLabel: "Proprietary agents & checks",
+        competitorLabel: "API, browser, mobile & private locations",
         oneuptimeLabel: "Global, synthetic & private probes",
       },
       {
         pillar: "On-Call & Incident Response",
-        competitorStatus: "partial",
-        competitorLabel: "Basic add-on modules",
+        competitorStatus: "core",
+        competitorLabel: "Native On-Call & Incident Mgmt",
         oneuptimeLabel: "Full on-call, live calls & war rooms",
       },
       {
         pillar: "Public & Private Status Pages",
-        competitorStatus: "missing",
-        competitorLabel: "Not included",
+        competitorStatus: "core",
+        competitorLabel: "Native public, internal & private pages",
         oneuptimeLabel: "Unlimited monitor-linked pages",
       },
       {
@@ -46,41 +46,41 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "partial",
-        competitorLabel: "Chat query assistant",
-        oneuptimeLabel: "Auto telemetry RCA + fix PRs",
+        competitorStatus: "core",
+        competitorLabel: "Bits Investigation RCA + Bits Code PRs",
+        oneuptimeLabel: "Auto RCA + fix PRs, BYO or local LLM",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Closed SaaS only",
+        competitorLabel: "SaaS only (BYOC Logs aside)",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Proprietary agents, query languages, and dashboards create deep vendor lock-in across every service you instrument.",
-      "No built-in public or private customer status pages—teams still bolt on Atlassian Statuspage and PagerDuty to finish the incident loop.",
-      "Closed-source multi-tenant SaaS only: impossible to self-host inside your own Kubernetes cluster or run behind an air gap.",
+      "Datadog-specific tracers, query syntax and dashboards can deepen lock-in, even though OTLP ingest is supported.",
+      "Datadog's status pages, on-call and AI fixes run only inside its closed SaaS platform.",
+      "No self-hosted or air-gapped edition; only BYOC Logs keeps log storage in your own cloud, managed from Datadog's UI.",
       "Sprawling console of 20+ separately gated modules makes day-to-day triage slower instead of keeping one clean reliability timeline.",
     ],
     oneuptimeAdvantages: [
       "100% OpenTelemetry-native from day one—bring standard OTel SDKs and collectors so your instrumentation stays portable forever.",
       "Truly unified reliability + observability: logs, metrics, traces, profiling, RUM, error tracking, topology, SIEM signals, AI/LLM & data observability, plus built-in on-call, live call routing, and unlimited status pages.",
-      "OneUptime AI investigates incidents automatically across telemetry and deploys and opens reviewed fix pull requests on GitHub or GitLab—using hosted or local in-cluster models.",
+      "OneUptime AI investigates incidents automatically across the telemetry and deploys OneUptime stores and opens reviewed fix pull requests on GitHub, GitLab, Forgejo, or Gitea (or pushes a fix branch to any other Git server)—using hosted models or your own, including local Ollama or vLLM.",
       "Run on OneUptime Cloud or self-host via Docker Compose or our signed Kubernetes Helm chart, including completely air-gapped deployments.",
     ],
     productDescription:
-      "Datadog is a broad proprietary observability suite covering infrastructure, APM, logs, RUM, and synthetics through its own agents and SaaS platform. However, it lacks native customer status pages, treats on-call and incident response as secondary add-ons, relies heavily on proprietary instrumentation, and cannot be self-hosted or run air-gapped.",
+      "Datadog is a broad SaaS observability suite covering infrastructure, APM, logs, RUM, and synthetics, with an Incident Response suite of On-Call, Incident Management, and Status Pages, plus Bits Investigation and Bits Code for AI root cause and fix PRs. Datadog's status pages, on-call and AI fixes run only inside its closed SaaS platform: it has no self-hosted or air-gapped edition, and only BYOC Logs keeps log storage in your own cloud, managed from Datadog's UI.",
     competitorFocus:
-      "Closed-source SaaS telemetry platform centered on proprietary agents without native status pages or self-hosting.",
+      "Closed-source SaaS observability and incident response suite with no self-hosted or air-gapped edition.",
     oneUptimeDescription:
       "OneUptime delivers full-stack OpenTelemetry observability—logs, metrics, traces, profiling, RUM, error tracking, topology, security events, AI/LLM observability, data observability, and deep infrastructure coverage—unified natively with uptime monitoring, on-call rotations, live call routing, incident command, unlimited status pages, and AI root-cause fix PRs.",
     oneuptimeFocus:
       "One OpenTelemetry-native, open-source platform unifying observability, incident response, status pages, and AI remediation.",
     description:
-      "Datadog locks teams into proprietary SaaS agents while still leaving status pages and full incident command fragmented across other vendors. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, Kubernetes/cloud infrastructure, uptime monitoring, on-call with live call routing, unlimited status pages, and AI fix PRs—on Cloud, self-hosted, or air-gapped.",
+      "Datadog covers on-call, incident management, and status pages, but only as a closed SaaS platform with no self-hosted or air-gapped edition. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, Kubernetes/cloud infrastructure, uptime monitoring, on-call with live call routing, unlimited status pages, and AI fix PRs—on Cloud, self-hosted, or air-gapped.",
     descriptionLine2:
-      "Keep complete portability with OpenTelemetry, eliminate tool sprawl across observability and incident response, and own your telemetry stack.",
+      "Keep complete portability with OpenTelemetry, run observability and incident response on one data model, and own your telemetry stack on Cloud or your own infrastructure.",
     price: "",
     oneuptimePrice: "",
     annualSavings: "",
@@ -89,25 +89,25 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "OpenTelemetry-Native—Zero Proprietary Lock-In",
         description:
-          "Instrument once with standard OpenTelemetry SDKs and Prometheus/OTLP collectors instead of proprietary agents. Your instrumentation and data stay 100% portable.",
+          "Datadog accepts OTLP, but its dd-trace libraries, query syntax, and dashboards are Datadog-specific. Instrument once with standard OpenTelemetry SDKs and Prometheus/OTLP collectors so your instrumentation and data stay 100% portable.",
         icon: "observability",
       },
       {
-        title: "Observability + On-Call + Status Pages on One Timeline",
+        title: "One Incident Timeline, on Cloud or Self-Hosted",
         description:
-          "Datadog still leaves teams pairing it with PagerDuty and Atlassian Statuspage. OneUptime runs monitoring, telemetry, on-call rotations, live call routing, incidents, and unlimited status pages together natively.",
+          "Datadog's On-Call, Incident Management, and Status Pages run only in its closed SaaS. OneUptime puts monitors, telemetry, on-call with live call routing, incidents, and unlimited status pages on one data model, so the alert, the trace, and the customer update belong to the same incident, on OneUptime Cloud or your own servers, air-gapped included.",
         icon: "unified",
       },
       {
-        title: "OneUptime AI Opens Reviewed Fix Pull Requests",
+        title: "AI Fix PRs With Your Own LLM and Git Server",
         description:
-          "Go beyond asking a chatbot to write queries. When an incident triggers, OneUptime AI correlates traces, logs, metrics, and deploys, cites the evidence, and opens a fix PR on GitHub or GitLab.",
+          "Datadog's Bits Code opens fix PRs only within its hosted SaaS. When an incident triggers, OneUptime AI correlates the traces, logs, metrics, and deploys OneUptime stores, cites the evidence, and opens a fix PR on GitHub, GitLab, Forgejo, or Gitea, or pushes a fix branch to any other Git server, using hosted models or your own, including local Ollama or vLLM.",
         icon: "ai",
       },
       {
-        title: "Deep Infrastructure Coverage—Cloud to Bare Metal",
+        title: "Cloud-to-Bare-Metal Coverage, Stored Where You Choose",
         description:
-          "Monitor Kubernetes with eBPF service maps, AWS/GCP/Azure, ECS/Cloud Run, hosts, databases, queues, Docker, Podman, Proxmox, VMware, Ceph, OpenStack, serverless, IoT, and network devices.",
+          "Monitor Kubernetes with eBPF service maps, AWS/GCP/Azure, ECS/Cloud Run, hosts, databases, queues, Docker, Podman, Proxmox, VMware, Ceph, OpenStack, serverless, IoT, and network devices, and keep that data in your own data center when you self-host.",
         icon: "infrastructure",
       },
       {
@@ -117,9 +117,9 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         icon: "air-gapped",
       },
       {
-        title: "Built-In MCP Server & 5,000+ Visual Workflows",
+        title: "MCP Server in Every Instance & 5,000+ Integrations",
         description:
-          "Let Claude, Cursor, and coding agents query production incidents and telemetry through OneUptime's MCP server, and automate remediation with executable runbooks and visual workflows.",
+          "OneUptime's MCP server is part of every instance, self-hosted ones included, so Claude, Cursor, and coding agents can query production incidents and telemetry, while executable runbooks and visual workflows automate remediation.",
         icon: "automation",
       },
     ],
@@ -129,19 +129,19 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Kubernetes deployment introduces memory pressure and elevated 5xx errors",
         competitorExperience:
-          "Datadog detects the spike and triggers a PagerDuty alert. Responders navigate separate APM, log, and profiler screens inside Datadog, open GitHub to find the deploy, and manually update Atlassian Statuspage.",
-        competitorOutcome: "3 vendors & fragmented triage loop",
+          "Datadog On-Call pages the responder, Bits Investigation proposes a cause, Bits Code drafts a PR, and Status Pages posts the update, all inside Datadog's SaaS.",
+        competitorOutcome: "One vendor, but closed SaaS only",
         oneuptimeExperience:
-          "OneUptime correlates the Kubernetes pod metrics, eBPF service map, failing traces, profiling flamegraph, and error logs inside one incident, pages on-call, updates the status page automatically, and OneUptime AI opens a fix PR.",
-        oneuptimeOutcome: "End-to-end telemetry to PR in one workspace",
+          "OneUptime correlates the Kubernetes pod metrics, eBPF service map, failing traces, profiling flamegraph, and error logs inside one incident, pages on-call, updates the status page automatically, and OneUptime AI opens a fix PR, on OneUptime Cloud or inside your own cluster.",
+        oneuptimeOutcome: "Telemetry to PR, on Cloud or self-hosted",
       },
       {
         tag: "02 · Portable OpenTelemetry Architecture",
         scenario:
           "Platform engineering standardizes instrumentation across 40 microservices",
         competitorExperience:
-          "Adopting Datadog-specific agent integrations, dd-trace libraries, and proprietary dashboard JSON deepens lock-in every quarter.",
-        competitorOutcome: "High switching friction & proprietary agents",
+          "Adopting dd-trace libraries, Datadog-specific query syntax, and Datadog dashboard JSON can deepen lock-in over time, even though Datadog accepts OTLP.",
+        competitorOutcome: "Switching friction from Datadog-specific tooling",
         oneuptimeExperience:
           "Every service emits standard OpenTelemetry OTLP traces, metrics, and logs to OneUptime—clean, portable, open standards with automatic topology discovery.",
         oneuptimeOutcome: "Zero vendor lock-in across every service",
@@ -151,8 +151,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Financial or public-sector workload cannot transmit logs or traces to third-party SaaS",
         competitorExperience:
-          "Datadog is closed multi-tenant SaaS only and cannot be deployed inside customer-owned VPCs or air-gapped clusters.",
-        competitorOutcome: "Ineligible for strict sovereign environments",
+          "Datadog has no self-hosted or air-gapped edition; only BYOC Logs keeps log storage in your own cloud, managed from Datadog's UI, while traces, metrics, and the rest of the platform run in Datadog's SaaS.",
+        competitorOutcome: "No air-gapped option for sovereign workloads",
         oneuptimeExperience:
           "Deploy OneUptime directly on your Kubernetes cluster using our signed Helm chart with ClickHouse storage, SAML/OIDC SSO, private probes, and local AI models—nothing leaves your network.",
         oneuptimeOutcome: "Complete data & AI sovereignty",
@@ -166,7 +166,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "OpenTelemetry-Native Logs, Metrics & Traces",
             description:
               "First-class OTLP ingestion with correlated trace waterfalls and log tailing",
-            productColumn: "Proprietary agent focus + OTLP",
+            productColumn: "Datadog Agent/DDOT + direct OTLP",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
@@ -213,8 +213,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "AWS, GCP, Azure & Hybrid Virtualization",
             description:
               "Cloud accounts, ECS/Cloud Run, VMware, Proxmox, OpenStack, and Ceph",
-            productColumn: "Cloud-focused",
-            oneuptimeColumn: "Cloud + VMware, Proxmox, Ceph, OpenStack",
+            productColumn: "tick",
+            oneuptimeColumn: "tick",
           },
           {
             title: "Databases, Queues, Hosts, Network & IoT",
@@ -239,28 +239,28 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Public & Private Status Pages",
             description:
               "Unlimited branded pages & subscribers driven directly by monitors",
-            productColumn: "",
+            productColumn: "Native public, internal & private pages",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
             title: "On-Call Rotations, Escalations & Live Call Routing",
             description:
               "Full schedules, voice/SMS/push paging, and inbound live call policies",
-            productColumn: "Basic on-call module",
+            productColumn: "Full on-call; live calls via Support",
             oneuptimeColumn: "Complete on-call + live calls",
           },
           {
             title: "AI Root-Cause Analysis & Automated Fix PRs",
             description:
               "Investigates live telemetry + deploys and opens GitHub/GitLab fix PRs",
-            productColumn: "Bits AI query/summary assistant",
+            productColumn: "Bits Investigation RCA + Bits Code PRs",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Local / BYO LLM & Built-In MCP Server",
             description:
               "Run AI with your keys or in-cluster models plus native IDE MCP integration",
-            productColumn: "Hosted SaaS AI only",
+            productColumn: "Hosted AI + MCP server",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
         ],
@@ -279,7 +279,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Self-Hosted Kubernetes & Docker",
             description:
               "Run the entire platform on your own clusters with our signed Helm chart",
-            productColumn: "",
+            productColumn: "Log engine only (BYOC Logs)",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -294,9 +294,9 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     ],
     migrationBenefits: [
       "Point existing OpenTelemetry collectors straight at OneUptime's OTLP endpoint for immediate logs, metrics, and traces.",
-      "Replace proprietary Datadog agents incrementally using standard OpenTelemetry collectors and OneUptime's open infrastructure agent.",
-      "Consolidate PagerDuty, Atlassian Statuspage, and separate uptime checkers into OneUptime during the same rollout.",
-      "Recreate dashboards, monitors, and alert policies cleanly via REST API and Terraform with zero monitoring downtime.",
+      "Keep the Datadog Agent at first: point its metrics, logs, and APM traces at OneUptime's Datadog-compatible endpoint, then move to OpenTelemetry collectors and OneUptime's open infrastructure agent at your own pace.",
+      "Move on-call schedules, status pages, and uptime checks into OneUptime in the same rollout, whether they live in Datadog, PagerDuty, or Atlassian Statuspage.",
+      "Paste Datadog dashboard and monitor JSON exports into OneUptime's importer; the preview shows what each widget and monitor becomes before anything is created.",
       "Connect GitHub or GitLab so OneUptime AI begins diagnosing incidents and opening fix PRs immediately.",
       "Retain total freedom to operate on OneUptime Cloud or migrate to self-hosted Kubernetes on identical schemas.",
     ],
@@ -309,19 +309,19 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         question:
-          "Why is OpenTelemetry-native architecture better than proprietary Datadog agents?",
+          "Why is OpenTelemetry-native architecture better than Datadog-specific instrumentation?",
         answer:
-          "With OpenTelemetry, your applications and infrastructure emit vendor-neutral traces, metrics, and logs. You never rewrite instrumentation to switch backends, your team builds on industry standards, and all signals correlate cleanly across services inside OneUptime.",
+          "Datadog accepts OTLP, but its dd-trace libraries, query syntax, and dashboards are Datadog-specific. With OpenTelemetry end to end, your applications and infrastructure emit vendor-neutral traces, metrics, and logs. You never rewrite instrumentation to switch backends, your team builds on industry standards, and all signals correlate cleanly across services inside OneUptime.",
       },
       {
-        question: "What does OneUptime include that Datadog leaves out?",
+        question: "What does OneUptime offer that Datadog does not?",
         answer:
-          "Datadog has no native public or private customer status pages, treats on-call and live call routing as lightweight add-ons, does not open automated fix pull requests from live incident telemetry, and offers zero self-hosting or air-gapped deployment. OneUptime delivers all of these natively in one open-source platform.",
+          "Datadog has status pages, On-Call with live call routing, and Bits Code, which opens fix PRs, but only within its hosted SaaS; it has no self-hosted or air-gapped edition, and only BYOC Logs keeps log storage in your own cloud. OneUptime runs monitors, on-call, incidents, status pages, and telemetry on one data model in one open-source platform: the Apache 2.0 Community Edition, SAML and OIDC SSO included, self-hosts with Docker Compose or Helm, even air-gapped, and OneUptime AI can use your own LLM, such as local Ollama or vLLM, to open fix PRs on GitHub, GitLab, Forgejo, or Gitea, or push a fix branch to any other Git server.",
       },
       {
         question: "How does OneUptime AI compare to Datadog Bits AI?",
         answer:
-          "OneUptime AI goes beyond answering questions in a sidebar: when an incident triggers, it reads the correlated traces, logs, metrics, exceptions, and recent deploys, writes a cited root-cause explanation, and opens a pull request fix on GitHub or GitLab for your team to review. You can also bring your own LLM keys or run an in-cluster local model with automatic secret redaction.",
+          "Both investigate incidents and open fix pull requests: Datadog's Bits Investigation proposes a root cause and Bits Code opens GitHub or GitLab PRs, but only within Datadog's hosted SaaS. OneUptime AI reads the traces, logs, metrics, exceptions, and recent deploys that OneUptime itself stores, posts a cited root-cause explanation to the incident, and opens a fix pull request on GitHub, GitLab, Forgejo, or Gitea for your team to review, or pushes a fix branch to any other Git server. It runs on OneUptime Cloud or self-hosted, and you can bring your own LLM keys or run a local model such as Ollama or vLLM, with automatic secret redaction.",
       },
       {
         question:
@@ -333,7 +333,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         question:
           "How do teams migrate from Datadog without disrupting production?",
         answer:
-          "Deploy OpenTelemetry collectors that dual-export to both Datadog and OneUptime while you verify dashboards, alerts, on-call rotations, and status pages service by service. Once validated, switch off the Datadog exporter cleanly.",
+          "Deploy OpenTelemetry collectors that dual-export to both Datadog and OneUptime, or point Datadog Agents at OneUptime's Datadog-compatible endpoint host by host. Import your Datadog dashboards and monitors from their JSON exports, verify dashboards, alerts, on-call rotations, and status pages service by service, and once validated, switch off the Datadog exporter cleanly.",
       },
     ],
   },
@@ -342,11 +342,11 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     productName: "New Relic",
     logo: ProviderLogo.NewRelic,
     group: "observability",
-    competitorArchetype: "Legacy Proprietary APM Suite",
+    competitorArchetype: "Managed SaaS APM Suite",
     heroHeadline:
       "Beyond New Relic. OpenTelemetry observability unified with incidents and AI fixes.",
     tagline:
-      "New Relic built a proprietary APM ecosystem that still leaves on-call rotations, incident command, and customer status pages to other vendors. OneUptime delivers the complete open-source stack in one platform.",
+      "New Relic is a managed APM platform that still leaves on-call rotations and customer status pages to other vendors, and hands code fixes to GitHub Copilot. OneUptime delivers observability, on-call, incidents, status pages, and AI fix PRs in one open-source platform.",
     verdictSummary:
       "Unify OpenTelemetry APM, logs, metrics, traces, synthetics, on-call, unlimited status pages, and AI fix PRs—on Cloud or self-hosted.",
     cardHighlights: [
@@ -363,8 +363,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         pillar: "On-Call & Incident Response",
-        competitorStatus: "missing",
-        competitorLabel: "Requires PagerDuty / Opsgenie",
+        competitorStatus: "partial",
+        competitorLabel: "No on-call; uses PagerDuty etc.",
         oneuptimeLabel: "Full on-call, live calls & war rooms",
       },
       {
@@ -376,67 +376,67 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         pillar: "Logs, Metrics, Traces, Profiling & RUM",
         competitorStatus: "core",
-        competitorLabel: "NRQL & proprietary agents",
+        competitorLabel: "NRQL + open-source agents & OTLP",
         oneuptimeLabel: "OpenTelemetry-native unified stack",
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
         competitorStatus: "partial",
-        competitorLabel: "NRQL query assistant",
+        competitorLabel: "Autopilot RCA, no native fix PRs",
         oneuptimeLabel: "Auto telemetry RCA + fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Closed SaaS only",
+        competitorLabel: "Managed SaaS; no documented self-hosting",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
       "No built-in on-call rotations, escalation policies, live call routing, or customer status pages—requires bolting on PagerDuty and Statuspage.",
-      "Deep dependence on NRQL and legacy proprietary APM agents ties dashboards and alerts to a single closed vendor.",
-      "Closed-source SaaS only—impossible to self-host inside your own Kubernetes cluster or air-gapped network.",
-      "Alerting stops at firing webhooks; there is no integrated war room, automated runbook loop, or AI agent opening code fix PRs.",
+      "Dashboards and alerts are written in NRQL, New Relic's own query language, so they stay tied to New Relic even though its agents are open source and OTLP ingest is native.",
+      "Offered only as a managed SaaS platform; New Relic documents no self-hosted or air-gapped edition.",
+      "Its Autopilot agent recommends actions but does not take them: code fixes are handed off to GitHub Copilot rather than opened by New Relic.",
     ],
     oneuptimeAdvantages: [
       "Full OpenTelemetry APM, distributed tracing, structured logs, PromQL/OTel metrics, continuous profiling, error tracking, and RUM in one clean interface.",
       "Built-in on-call rotations, multi-channel escalations, live call routing, Slack/Teams incident command, automated runbooks, and unlimited status pages.",
-      "OneUptime AI investigates live incidents across traces, logs, metrics, and commits automatically and opens reviewed pull requests on GitHub or GitLab.",
+      "OneUptime AI investigates live incidents across traces, logs, metrics, and commits automatically and opens reviewed pull requests itself on GitHub, GitLab, Forgejo, or Gitea.",
       "Apache 2.0 Community Edition deployable on Cloud, self-hosted Kubernetes/Docker, or air-gapped networks with full data control.",
     ],
     productDescription:
-      "New Relic is a long-standing APM and telemetry platform centered on proprietary agents and NRQL analytics. While strong at application traces and browser metrics, it leaves on-call scheduling, live incident coordination, and customer status pages to third-party vendors and offers no self-hosted or air-gapped option.",
+      "New Relic is a long-standing, fully managed APM and telemetry platform built on open-source agents, native OTLP ingest, and NRQL analytics. It is strong at application traces and browser metrics and adds Issues and Workflow Automation for alert response, but it leaves on-call scheduling and customer status pages to third-party vendors and documents no self-hosted or air-gapped edition.",
     competitorFocus:
-      "Closed SaaS APM and telemetry platform requiring external on-call, incident management, and status page vendors.",
+      "Fully managed APM and telemetry platform that relies on external on-call and status page vendors.",
     oneUptimeDescription:
       "OneUptime brings OpenTelemetry-native APM, logs, metrics, traces, profiling, RUM, error tracking, and deep infrastructure visibility together with native uptime monitoring, on-call scheduling, incident management, unlimited status pages, and an AI agent that fixes root causes in code.",
     oneuptimeFocus:
       "Complete OpenTelemetry observability plus full incident response, status pages, and AI code fixes in one open-source platform.",
     description:
-      "New Relic focuses on proprietary SaaS APM while leaving on-call alerting, incident workflows, and customer status pages to other tools. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, uptime checks, on-call rotations, unlimited status pages, and AI fix pull requests in one open-source platform.",
+      "New Relic focuses on managed SaaS APM while leaving on-call paging and customer status pages to other tools. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, uptime checks, on-call rotations, unlimited status pages, and AI fix pull requests in one open-source platform.",
     descriptionLine2:
-      "Replace New Relic plus separate alerting and status tools with one OpenTelemetry-native platform you can run on Cloud or self-host.",
+      "Replace New Relic plus separate on-call and status tools with one OpenTelemetry-native platform you can run on Cloud or self-host.",
     price: "",
     oneuptimePrice: "",
     annualSavings: "",
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "Full Incident Lifecycle—Not Just APM Dashboards",
+        title: "On-Call, Incidents & Status Pages Beside Your Traces",
         description:
-          "New Relic stops at charts and outbound webhooks. OneUptime runs on-call rotations, live call routing, Slack/Teams incident command, automated runbooks, postmortems, and unlimited status pages right beside your traces.",
+          "New Relic has no native on-call or status pages, so paging and customer updates still run in PagerDuty and a separate status tool. OneUptime runs on-call rotations, live call routing, Slack/Teams incident command, automated runbooks, postmortems, and unlimited status pages right beside your traces.",
         icon: "unified",
       },
       {
         title: "Open Standards Over Proprietary NRQL Lock-In",
         description:
-          "Standardize on OpenTelemetry OTLP and PromQL instead of vendor-specific agents and query languages so your services remain portable forever.",
+          "New Relic accepts OTLP natively, but its dashboards and alerts are written in NRQL. Standardize on OpenTelemetry OTLP and PromQL instead of a vendor-specific query language so your services remain portable.",
         icon: "observability",
       },
       {
         title: "AI That Diagnoses Outages and Opens Fix PRs",
         description:
-          "Instead of just translating prompts into NRQL queries, OneUptime AI investigates live telemetry and deploys automatically and opens reviewed GitHub or GitLab fix pull requests.",
+          "New Relic's Autopilot suggests causes and recommends actions, but leaves code fixes to GitHub Copilot. OneUptime AI investigates live telemetry and deploys automatically and opens reviewed fix pull requests itself on GitHub, GitLab, Forgejo, or Gitea.",
         icon: "ai",
       },
       {
@@ -464,8 +464,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Database N+1 query regression degrades API p95 latency after a release",
         competitorExperience:
-          "New Relic fires a webhook to PagerDuty. An engineer logs into New Relic, digs through NRQL and transaction traces, manually finds the offending commit in GitHub, and updates a separate status page.",
-        competitorOutcome: "Multi-tool debugging & manual handoffs",
+          "New Relic alerts PagerDuty and its Autopilot agent (formerly SRE Agent) suggests likely causes and deploys, but paging, fixes and status updates still happen in other tools.",
+        competitorOutcome: "Handoffs to other tools for paging & fixes",
         oneuptimeExperience:
           "OneUptime detects the latency regression, pages the primary on-call engineer with the slow trace waterfall and database metrics attached, and OneUptime AI pinpoints the commit and opens a fix PR.",
         oneuptimeOutcome: "Unified trace-to-PR resolution loop",
@@ -486,8 +486,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Compliance requires telemetry and APM payloads never to leave customer infrastructure",
         competitorExperience:
-          "New Relic operates strictly as closed multi-tenant SaaS with no self-hosted cluster or air-gapped architecture.",
-        competitorOutcome: "Cannot meet on-prem or air-gapped mandates",
+          "New Relic is offered only as a managed SaaS platform and documents no self-hosted or air-gapped edition.",
+        competitorOutcome: "No documented on-prem or air-gapped path",
         oneuptimeExperience:
           "Self-host OneUptime via our signed Kubernetes Helm chart with ClickHouse, SAML/OIDC SSO, private network probes, and local in-cluster LLM support.",
         oneuptimeOutcome: "Full observability inside your own boundary",
@@ -500,8 +500,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
           {
             title: "OpenTelemetry-Native Traces, Metrics & Logs",
             description:
-              "Native OTLP ingestion with zero proprietary agent lock-in",
-            productColumn: "Proprietary agents + OTLP",
+              "Native OTLP ingestion with vendor-neutral instrumentation",
+            productColumn: "NRQL + open-source agents & OTLP",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
@@ -522,7 +522,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Kubernetes, Cloud, VMware, Proxmox & Network",
             description:
               "Deep eBPF clusters, AWS/GCP/Azure, virtualization, databases, queues, SNMP",
-            productColumn: "Cloud & hosts focus",
+            productColumn: "Cloud, K8s eBPF, vSphere & SNMP",
             oneuptimeColumn: "Full hybrid + bare-metal stack",
           },
         ],
@@ -541,7 +541,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Incident Command, Runbooks & Postmortems",
             description:
               "Slack/Teams war rooms, executable runbooks, and structured retrospectives",
-            productColumn: "Basic issue alerts",
+            productColumn: "Issues + Workflow Automation",
             oneuptimeColumn: "Complete incident platform",
           },
           {
@@ -560,14 +560,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
             description:
               "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
-            productColumn: "Query & summary assistant",
+            productColumn: "Autopilot RCA, no native fix PRs",
             oneuptimeColumn: "Telemetry RCA + Fix PRs",
           },
           {
             title: "Built-In MCP Server & Local LLM Support",
             description:
               "Connect coding agents via MCP and run local models in-cluster",
-            productColumn: "Hosted SaaS AI only",
+            productColumn: "Hosted AI + GA MCP server",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
           {
@@ -581,7 +581,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Replace proprietary New Relic agents cleanly with standard OpenTelemetry SDKs and collectors pointing to OneUptime.",
+      "Point OpenTelemetry SDKs and collectors at OneUptime, and replace New Relic agents with standard OpenTelemetry instrumentation service by service.",
       "Dual-export OpenTelemetry data during migration so teams validate dashboards and alerts side by side with zero blind spots.",
       "Retire external on-call pagers and status page vendors at the same time inside one unified workspace.",
       "Turn on automated Slack/Teams incident command, runbooks, and OneUptime AI fix PRs right after telemetry starts flowing.",
@@ -592,7 +592,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         question: "How does OneUptime compare to New Relic?",
         answer:
-          "New Relic is a proprietary SaaS APM suite that still requires external tools for on-call rotations, full incident response, and customer status pages. OneUptime delivers OpenTelemetry-native logs, metrics, traces, error tracking, continuous profiling, RUM, and deep infrastructure monitoring alongside built-in uptime checks, on-call scheduling, live call routing, unlimited status pages, and AI root-cause fix PRs—all open source and self-hostable.",
+          "New Relic is a fully managed APM suite that still relies on external tools for on-call rotations and customer status pages, and hands code fixes to GitHub Copilot. OneUptime delivers OpenTelemetry-native logs, metrics, traces, error tracking, continuous profiling, RUM, and deep infrastructure monitoring alongside built-in uptime checks, on-call scheduling, live call routing, unlimited status pages, and AI root-cause fix PRs, with an Apache 2.0 Community Edition you can self-host.",
       },
       {
         question: "Do we need to learn a proprietary query language like NRQL?",
@@ -602,13 +602,13 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         question: "Can OneUptime replace New Relic Synthetics too?",
         answer:
-          "Yes. OneUptime includes global and private-network uptime monitoring for HTTP/HTTPS, APIs, TCP, UDP, DNS, SSL certificates, and multi-step Playwright browser synthetics—connected directly to your incidents and status pages.",
+          "Yes. OneUptime includes global and private-network uptime monitoring for HTTP/HTTPS, APIs, TCP, DNS, SSL certificates, and multi-step Playwright browser synthetics—connected directly to your incidents and status pages.",
       },
       {
         question:
           "Does OneUptime include on-call and status pages out of the box?",
         answer:
-          "Yes. Unlike New Relic, OneUptime includes complete on-call rotations, escalations, live incoming call routing, Slack/Teams incident command, postmortems, and unlimited public and private status pages with unlimited subscribers.",
+          "Yes. New Relic has no native on-call or status pages; OneUptime includes complete on-call rotations, escalations, live incoming call routing, Slack/Teams incident command, postmortems, and unlimited public and private status pages with unlimited subscribers.",
       },
       {
         question:
@@ -630,27 +630,27 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     group: "observability",
     competitorArchetype: "Multi-Backend Dashboarding Stack",
     heroHeadline:
-      "Beyond Grafana. One unified platform instead of stitching four backends together.",
+      "Beyond Grafana. One unified platform instead of four separate telemetry backends.",
     tagline:
-      "Grafana asks you to wire together Mimir, Loki, Tempo, Pyroscope, k6, and Grafana IRM—each with its own query language, config, and quirks. OneUptime gives you one cohesive open-source platform with AI fixes and status pages built in.",
+      "Grafana Cloud spans separate backends (Mimir, Loki, Tempo, Pyroscope) with separate query languages, and has no native status pages. OneUptime gives you one cohesive open-source platform with on-call, status pages, and AI fix PRs built in.",
     verdictSummary:
-      "Replace a patchwork of Loki, Mimir, Tempo, k6, and separate status pages with one unified, OpenTelemetry-native reliability platform.",
+      "Replace separate Mimir, Loki, Tempo, and Pyroscope backends and an external status page with one unified, OpenTelemetry-native reliability platform you can self-host or run air-gapped.",
     cardHighlights: [
-      "One Platform vs 5+ Separate Backends",
+      "One Platform vs Four Separate Backends",
       "Built-In Status Pages & Live Call Routing",
-      "AI Root-Cause & Automated PRs",
+      "AI Fix PRs, Self-Hosted or Air-Gapped",
     ],
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
-        competitorStatus: "partial",
-        competitorLabel: "Separate k6 / Synthetic add-on",
+        competitorStatus: "core",
+        competitorLabel: "Built-in Synthetics (k6 browser)",
         oneuptimeLabel: "Built-in global, API & Playwright checks",
       },
       {
         pillar: "On-Call & Incident Response",
         competitorStatus: "partial",
-        competitorLabel: "Bolted-on Grafana IRM",
+        competitorLabel: "Cloud IRM; live calls in private preview",
         oneuptimeLabel: "Native on-call, live calls & war rooms",
       },
       {
@@ -662,13 +662,13 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         pillar: "Logs, Metrics, Traces & Profiling",
         competitorStatus: "core",
-        competitorLabel: "4 separate engines (Loki/Mimir/Tempo/Pyroscope)",
+        competitorLabel: "4 backends (Loki/Mimir/Tempo/Pyroscope)",
         oneuptimeLabel: "One unified ClickHouse + OTel engine",
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "partial",
-        competitorLabel: "Investigation summaries",
+        competitorStatus: "core",
+        competitorLabel: "AI Investigations + GitHub/GitLab PRs",
         oneuptimeLabel: "Telemetry + code RCA & fix PRs",
       },
       {
@@ -679,8 +679,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
     ],
     competitorLimitations: [
-      "Running Grafana self-hosted means operating, upgrading, and securing a sprawling fleet of distinct systems: Grafana, Mimir/Prometheus, Loki, Tempo, Pyroscope, Alertmanager, and IRM.",
-      "Zero built-in public or private customer status pages—teams still run a separate status vendor alongside Grafana.",
+      "Self-hosted Grafana means operating Grafana, Mimir/Prometheus, Loki, Tempo, Pyroscope and Alertmanager, with no maintained on-call tool since OnCall OSS was archived in March 2026.",
+      "No native public or private status pages; IRM integrates with Atlassian Statuspage, so teams still run a separate status vendor alongside Grafana.",
       "PromQL, LogQL, TraceQL, and separate datasource configs create cognitive friction when engineers need answers fast during a 3 AM outage.",
       "AGPLv3 licensing across Grafana's core tools creates compliance friction for many enterprises compared to Apache 2.0.",
     ],
@@ -688,29 +688,29 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       "One cohesive platform and one signed Helm chart deploys everything—monitoring, logs, metrics, traces, profiling, RUM, error tracking, on-call, incidents, status pages, and AI.",
       "Apache 2.0 Community Edition license (permissive, enterprise-friendly, SAML and OIDC SSO included) instead of AGPLv3.",
       "Native unlimited public and private status pages plus live incoming call routing, Slack/Teams incident command, and visual workflows.",
-      "OneUptime AI reads correlated traces, logs, metrics, and commits across one unified store and opens reviewed fix pull requests on GitHub or GitLab.",
+      "OneUptime AI reads correlated traces, logs, metrics, and commits across one unified store, opens reviewed fix pull requests on GitHub, GitLab, Forgejo, or Gitea, and runs on local models when you self-host, air-gapped included.",
     ],
     productDescription:
-      "Grafana Cloud packages Grafana dashboards on top of separate telemetry backends (Mimir for metrics, Loki for logs, Tempo for traces, Pyroscope for profiling, k6 for synthetics, and Grafana IRM for alerting). While flexible for dashboard crafting, its multi-engine sprawl creates operational overhead, omits native status pages, and shifts key components under AGPLv3.",
+      "Grafana Cloud packages Grafana dashboards on top of separate telemetry backends (Mimir for metrics, Loki for logs, Tempo for traces, Pyroscope for profiling), with built-in Synthetic Monitoring and Grafana Cloud IRM for on-call and incidents. It is flexible for dashboard crafting, but each backend has its own query language, there are no native status pages, its IRM and AI Assistant depend on Grafana Cloud, and its core projects are licensed under AGPLv3.",
     competitorFocus:
-      "Dashboard visualization layer stitched across multiple telemetry backends and bolted-on IRM, with no native status pages.",
+      "Dashboards over separate telemetry backends (Mimir, Loki, Tempo, Pyroscope), with Cloud-only IRM and no native status pages.",
     oneUptimeDescription:
-      "OneUptime unifies the entire observability and reliability lifecycle in one Apache 2.0 open-source platform: native OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, topology, security events, uptime & synthetic monitoring, on-call with live call routing, incident management, unlimited status pages, and an AI agent that opens fix PRs.",
+      "OneUptime unifies the entire observability and reliability lifecycle in one open-source platform with an Apache 2.0 Community Edition: native OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, topology, security events, uptime & synthetic monitoring, on-call with live call routing, incident management, unlimited status pages, and an AI agent that opens fix PRs.",
     oneuptimeFocus:
       "One unified architecture—one Helm chart, one timeline, Apache 2.0 core, built-in status pages, and AI code remediation.",
     description:
-      "Grafana requires stitching together separate engines for metrics, logs, traces, profiling, synthetics, and alerting—and still leaves out customer status pages. OneUptime delivers one unified, Apache 2.0 open-source platform combining OpenTelemetry observability, uptime monitoring, on-call with live call routing, unlimited status pages, and AI root-cause fix pull requests.",
+      "Grafana Cloud spreads metrics, logs, traces, and profiles across Mimir, Loki, Tempo, and Pyroscope, each with its own query language, and leaves customer status pages to an Atlassian Statuspage integration. OneUptime delivers one unified open-source platform, with an Apache 2.0 Community Edition, combining OpenTelemetry observability, uptime monitoring, on-call with live call routing, unlimited status pages, and AI root-cause fix pull requests.",
     descriptionLine2:
-      "Spend your engineering time shipping product instead of operating five separate observability backends and gluing dashboards together.",
+      "Spend engineering time shipping product, not running separate observability backends yourself or switching between PromQL, LogQL, and TraceQL during an outage.",
     price: "",
     oneuptimePrice: "",
     annualSavings: "",
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "One Cohesive Engine vs Five Separate Backends",
+        title: "One Cohesive Engine vs Separate Backends",
         description:
-          "No more operating Mimir, Loki, Tempo, Pyroscope, and IRM as separate distributed clusters with separate query languages. OneUptime runs unified OpenTelemetry storage and reliability workflows from one Helm chart.",
+          "Self-hosted Grafana means operating Grafana, Mimir/Prometheus, Loki, Tempo, Pyroscope and Alertmanager, with no maintained on-call tool since OnCall OSS was archived in March 2026. OneUptime runs unified OpenTelemetry storage, on-call, and reliability workflows from one Helm chart.",
         icon: "unified",
       },
       {
@@ -722,19 +722,19 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "Built-In Unlimited Status Pages & Live Call Routing",
         description:
-          "Grafana has no native status pages or live incoming phone routing. OneUptime includes unlimited monitor-linked public and private status pages plus full on-call schedules and incoming call policies.",
+          "Grafana relies on an Atlassian Statuspage integration and its live call routing is still in private preview. OneUptime includes unlimited monitor-linked public and private status pages plus full on-call schedules and incoming call policies.",
         icon: "status-page",
       },
       {
-        title: "AI Agent That Opens Reviewed Fix Pull Requests",
+        title: "AI Investigations & Fix PRs, Even Air-Gapped",
         description:
-          "OneUptime AI correlates live spans, logs, metrics, exceptions, and recent deploys automatically, explains the root cause with cited evidence, and opens a fix PR on GitHub or GitLab.",
+          "Grafana's Assistant needs a Grafana Cloud stack, and its Investigations are not part of the self-managed Assistant. OneUptime AI correlates live spans, logs, metrics, exceptions, and recent deploys automatically, explains the root cause with cited evidence, and opens a fix PR on GitHub, GitLab, Forgejo, or Gitea, and it runs on local Ollama or vLLM models when you self-host, air-gapped included.",
         icon: "ai",
       },
       {
-        title: "Zero-Glue Out-of-the-Box Infrastructure & App Views",
+        title: "Out-of-the-Box Infrastructure Views, Self-Hosted Too",
         description:
-          "Instead of hunting community JSON dashboards that break on schema drift, OneUptime ships curated, opinionated views for Kubernetes, cloud, databases, queues, VMware, Proxmox, Ceph, and network devices.",
+          "Grafana Cloud ships prebuilt Kubernetes, cloud, and integration views. OneUptime's curated views for Kubernetes, cloud, databases, queues, VMware, Proxmox, Ceph, and network devices sit in the same platform as your monitors, on-call, incidents, and status pages, whether you use OneUptime Cloud or self-host.",
         icon: "infrastructure",
       },
       {
@@ -750,7 +750,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Platform team maintains self-hosted Grafana + Prometheus + Loki + Tempo + Alertmanager",
         competitorExperience:
-          "Engineers spend weeks every quarter upgrading five independent storage clusters, debugging LogQL/TraceQL correlation, and maintaining broken community dashboard JSON alongside a separate status page tool.",
+          "Engineers must upgrade and scale several independent storage clusters, switch between PromQL, LogQL, and TraceQL to correlate signals, and add separate on-call and status page tools, since OnCall OSS was archived in March 2026.",
         competitorOutcome: "Heavy multi-cluster maintenance burden",
         oneuptimeExperience:
           "One signed OneUptime Helm chart deploys unified ClickHouse-backed OpenTelemetry storage, curated infrastructure screens, uptime monitoring, on-call, incidents, and status pages together.",
@@ -760,19 +760,19 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         tag: "02 · Faster Outage Diagnosis",
         scenario: "High-severity checkout alert triggers at 2 AM",
         competitorExperience:
-          "Grafana IRM pages the engineer, who must manually jump across separate metric panels, Loki log queries, Tempo trace IDs, and GitHub commits—then update an external status page.",
-        competitorOutcome: "Manual correlation across disparate datasources",
+          "IRM pages the engineer and Assistant Investigations correlate signals, but customer updates still go through an external status page.",
+        competitorOutcome: "Customer updates via an external status page",
         oneuptimeExperience:
           "OneUptime opens the incident with correlated traces, logs, profiling flamegraphs, and failing monitors already linked, runs AI root-cause analysis to draft a fix PR, and updates the status page automatically.",
-        oneuptimeOutcome: "Automatic correlation from alert to PR",
+        oneuptimeOutcome: "Alert, fix PR & status update in one incident",
       },
       {
         tag: "03 · Enterprise Licensing & Air-Gapped Clarity",
         scenario:
           "Legal and security teams review open-source compliance for internal deployment",
         competitorExperience:
-          "AGPLv3 terms across Grafana, Loki, Tempo, and Mimir raise legal review flags, and configuring air-gapped IRM + telemetry + AI across multiple charts adds major complexity.",
-        competitorOutcome: "AGPLv3 friction & complex air-gap wiring",
+          "AGPLv3 terms on Grafana, Loki, Tempo and Mimir raise legal flags, and Grafana's IRM and AI Assistant depend on Grafana Cloud, so neither runs air-gapped.",
+        competitorOutcome: "AGPLv3 friction; IRM & AI need Grafana Cloud",
         oneuptimeExperience:
           "OneUptime's Apache 2.0 Community Edition ships SAML/OIDC SSO out of the box, deploys cleanly in air-gapped Kubernetes clusters, and offers clear commercial licensing for Enterprise Edition governance.",
         oneuptimeOutcome: "Clean Apache 2.0 path + air-gap ready",
@@ -786,7 +786,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Unified Logs, Metrics, Traces & Profiling",
             description:
               "All telemetry correlated natively in one platform and query workflow",
-            productColumn: "4 separate backends (Loki/Mimir/Tempo/Pyroscope)",
+            productColumn: "4 backends (Loki/Mimir/Tempo/Pyroscope)",
             oneuptimeColumn: "Single unified engine",
           },
           {
@@ -799,7 +799,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Curated Infrastructure, Cloud & Virtualization Views",
             description:
               "Turnkey views for K8s eBPF, AWS/GCP/Azure, DBs, queues, VMware, Proxmox, Ceph",
-            productColumn: "DIY JSON dashboards",
+            productColumn: "Prebuilt K8s, cloud & integration views",
             oneuptimeColumn: "Curated out of the box",
           },
           {
@@ -818,7 +818,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Global, API & Playwright Synthetic Monitoring",
             description:
               "Uptime, SSL, DNS, and multi-step browser checks natively integrated",
-            productColumn: "Separate k6 / Synthetic module",
+            productColumn: "Built-in Synthetics (k6 browser)",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -832,7 +832,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "On-Call Schedules, Incident Command & Live Call Routing",
             description:
               "Rotations, escalations, Slack/Teams war rooms, and inbound phone routing",
-            productColumn: "Bolted-on IRM (no live call routing)",
+            productColumn: "Cloud IRM; live calls in private preview",
             oneuptimeColumn: "Complete on-call + live calls",
           },
         ],
@@ -844,7 +844,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
             description:
               "Diagnoses live telemetry + commits and opens reviewed GitHub/GitLab PRs",
-            productColumn: "Investigation summaries",
+            productColumn: "AI Investigations + GitHub/GitLab PRs",
             oneuptimeColumn: "Telemetry RCA + Fix PRs",
           },
           {
@@ -864,11 +864,12 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Keep your existing OpenTelemetry collectors and Prometheus scrapers—simply add OneUptime as an OTLP destination.",
+      "Keep your existing OpenTelemetry collectors, Prometheus, and Loki clients—add OneUptime as an OTLP, Prometheus remote write, or Loki push destination.",
       "Replace multiple self-hosted clusters (Loki, Mimir, Tempo, Pyroscope, Alertmanager) with one cohesive Kubernetes Helm chart.",
+      "Paste Grafana dashboard JSON models and Grafana or Prometheus alert rules into OneUptime's importer: PromQL is kept as written, and the preview shows what each panel and rule becomes before anything is created.",
+      "Import Grafana OnCall or Grafana Cloud IRM users, teams, schedules, and escalation chains with OneUptime's importer, which never writes to OnCall.",
       "Retire external status page vendors and fragile webhook bridges with built-in monitor-linked status pages.",
       "Move off AGPLv3 onto the permissive Apache 2.0 Community Edition with SAML and OIDC SSO included.",
-      "Gain instant turnkey infrastructure views without maintaining brittle community dashboard JSON files.",
       "Connect GitHub or GitLab so OneUptime AI turns telemetry anomalies straight into reviewed fix pull requests.",
     ],
     faq: [
@@ -876,7 +877,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         question:
           "How does OneUptime compare to Grafana Cloud and the LGTM stack?",
         answer:
-          "Grafana connects separate engines—Mimir, Loki, Tempo, Pyroscope, k6, and Grafana IRM—each with its own architecture and query language, and still leaves out public and private status pages. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, uptime monitoring, on-call with live call routing, incident management, unlimited status pages, and AI fix PRs in one Apache 2.0 platform.",
+          "Grafana Cloud spans separate backends (Mimir, Loki, Tempo, Pyroscope) with separate query languages, and has no native status pages; its IRM and AI Assistant also depend on Grafana Cloud. OneUptime unifies OpenTelemetry logs, metrics, traces, profiling, RUM, error tracking, uptime monitoring, on-call with live call routing, incident management, unlimited status pages, and AI fix PRs in one open-source platform, with an Apache 2.0 Community Edition you can self-host or run air-gapped.",
       },
       {
         question:
@@ -893,18 +894,18 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         question: "Does OneUptime replace Grafana's custom dashboards?",
         answer:
-          "Yes. OneUptime includes both curated, ready-to-use views across 30+ observability and infrastructure products AND flexible custom Dashboards where you can combine metrics, logs, traces, monitors, and SLOs on one canvas.",
+          "Yes. OneUptime includes both curated, ready-to-use views across 30+ observability and infrastructure products AND flexible custom Dashboards where you can combine metrics, logs, traces, monitors, and SLOs on one canvas. You can also paste a Grafana dashboard's JSON model into the importer, which keeps its PromQL as written and previews what each panel becomes.",
       },
       {
         question:
           "How much simpler is self-hosting OneUptime than the Grafana LGTM stack?",
         answer:
-          "Instead of sizing, upgrading, and interconnecting five separate distributed backends plus Alertmanager and IRM, OneUptime deploys the entire observability and incident platform through one signed Kubernetes Helm chart or Docker Compose—and supports true air-gapped operation out of the box.",
+          "Self-hosted Grafana means operating Grafana, Mimir/Prometheus, Loki, Tempo, Pyroscope and Alertmanager, with no maintained on-call tool since OnCall OSS was archived in March 2026. OneUptime deploys the entire observability and incident platform, on-call and status pages included, through one signed Kubernetes Helm chart or Docker Compose—and supports true air-gapped operation out of the box.",
       },
       {
         question: "Does OneUptime work alongside Grafana during migration?",
         answer:
-          "Yes. Point your OpenTelemetry collectors at both Grafana and OneUptime in parallel, validate alerts, dashboards, and on-call policies team by team, and decommission Grafana's separate backends cleanly.",
+          "Yes. Point your OpenTelemetry collectors at both Grafana and OneUptime, add OneUptime as a Prometheus remote write and Loki push target, import your Grafana dashboards, alert rules, and OnCall schedules and escalation chains, validate them team by team, and decommission Grafana's separate backends cleanly.",
       },
     ],
   },
@@ -917,11 +918,11 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     heroHeadline:
       "Beyond Dynatrace. OpenTelemetry freedom, AI code fixes, and full incident command.",
     tagline:
-      "Dynatrace locks enterprises into OneAgent and closed proprietary workflows while leaving on-call scheduling and customer status pages outside the box. OneUptime unifies modern OpenTelemetry observability, incident response, status pages, and AI fix PRs.",
+      "Dynatrace accepts OTLP alongside OneAgent, but its platform is closed source and leaves on-call scheduling and customer status pages outside the box. OneUptime unifies modern OpenTelemetry observability, incident response, status pages, and AI fix PRs.",
     verdictSummary:
-      "Trade proprietary OneAgent lock-in for OpenTelemetry-native observability, built-in on-call, unlimited status pages, AI fix PRs, and open-source transparency.",
+      "Trade a closed, proprietary platform for OpenTelemetry-native observability, built-in on-call, unlimited status pages, AI fix PRs, and open-source transparency.",
     cardHighlights: [
-      "OpenTelemetry Over Proprietary OneAgent",
+      "OpenTelemetry-Native & Open Source",
       "Built-In On-Call & Unlimited Status Pages",
       "AI Fix PRs & Air-Gapped Apache 2.0 Core",
     ],
@@ -934,8 +935,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         pillar: "On-Call & Incident Response",
-        competitorStatus: "missing",
-        competitorLabel: "Requires PagerDuty / ServiceNow",
+        competitorStatus: "partial",
+        competitorLabel: "No on-call; pages via PagerDuty etc.",
         oneuptimeLabel: "Full on-call, live calls & war rooms",
       },
       {
@@ -953,7 +954,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         pillar: "AI Root-Cause & Fix PRs",
         competitorStatus: "partial",
-        competitorLabel: "Davis AI correlation (no code PRs)",
+        competitorLabel: "AI agents; fix PRs via partner agents",
         oneuptimeLabel: "Telemetry + code RCA & fix PRs",
       },
       {
@@ -964,27 +965,27 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
     ],
     competitorLimitations: [
-      "Proprietary OneAgent, Grail storage, and DQL query language create massive vendor lock-in across your entire enterprise estate.",
-      "No native on-call rotations, live call routing, Slack/Teams incident command, or public/private customer status pages.",
-      "Davis AI correlates internal events inside Dynatrace but does not inspect your Git repositories to open reviewed fix pull requests—and cannot run on your own local LLM.",
+      "Even with native OTLP ingest, Grail storage, DQL queries, and OneAgent rollouts keep dashboards and alerts tied to Dynatrace's proprietary platform.",
+      "No native on-call rotations, live call routing, or customer status pages.",
+      "Dynatrace's agents run only in its proprietary platform, and code fixes depend on partner agents such as Copilot or Kiro; Dynatrace documents no bring-your-own or local LLM option.",
       "Closed-source black box with heavy enterprise onboarding and steep learning curves for everyday developers.",
     ],
     oneuptimeAdvantages: [
       "100% OpenTelemetry-native architecture eliminates proprietary kernel/runtime lock-in while delivering traces, logs, metrics, profiling, RUM, topology, SIEM signals, and full infrastructure observability.",
       "Complete incident lifecycle included: on-call rotations, live call routing, Slack/Teams war rooms, automated runbooks, postmortems, and unlimited public/private status pages.",
-      "OneUptime AI pairs live telemetry root-cause analysis with automated GitHub/GitLab fix PRs, read-only secret redaction, BYO LLM, or air-gapped in-cluster models.",
+      "OneUptime AI pairs live telemetry root-cause analysis with fix PRs it opens itself on GitHub, GitLab, Forgejo, or Gitea, read-only secret redaction, BYO LLM, or air-gapped in-cluster models.",
       "Transparent open-source Apache 2.0 Community Edition with signed Kubernetes Helm charts, air-gapped deployment, and Enterprise Edition governance.",
     ],
     productDescription:
-      "Dynatrace is a heavyweight enterprise APM platform built around its proprietary OneAgent, Grail data lakehouse, and Davis AI engine. While deep in legacy enterprise instrumentation, it locks teams into closed agents and DQL, requires external vendors for on-call alerting and status pages, and keeps all source code behind closed doors.",
+      "Dynatrace is an enterprise observability platform built around its proprietary OneAgent, Grail data lakehouse, DQL, and Davis AI, now with Dynatrace Intelligence agents and native OTLP ingest. It is deep in enterprise instrumentation, but it relies on external vendors such as PagerDuty for on-call scheduling, has no native status pages, and keeps its source code closed.",
     competitorFocus:
-      "Closed enterprise APM built on proprietary agents and query languages without native on-call or status pages.",
+      "Closed-source enterprise APM built on OneAgent, Grail, and DQL, without native on-call or status pages.",
     oneUptimeDescription:
       "OneUptime delivers enterprise-grade OpenTelemetry observability across applications, Kubernetes, cloud, VMware, Proxmox, Ceph, OpenStack, databases, queues, and networks—unified natively with uptime monitoring, on-call scheduling, incident management, unlimited status pages, and an AI agent that opens fix PRs.",
     oneuptimeFocus:
       "Open-standards observability, full incident response, AI code fixes, and air-gapped enterprise sovereignty.",
     description:
-      "Dynatrace ties enterprises to proprietary OneAgent instrumentation while leaving on-call alerting and customer status pages to other vendors. OneUptime delivers OpenTelemetry-native full-stack observability, deep hybrid infrastructure coverage, built-in on-call and incident response, unlimited status pages, and AI root-cause fix pull requests—open source, self-hostable, and air-gap ready.",
+      "Dynatrace pairs OneAgent and native OTLP ingest with a closed, proprietary platform, while leaving on-call scheduling and customer status pages to other vendors. OneUptime delivers OpenTelemetry-native full-stack observability, deep hybrid infrastructure coverage, built-in on-call and incident response, unlimited status pages, and AI root-cause fix pull requests—open source, self-hostable, and air-gap ready.",
     descriptionLine2:
       "Move from closed-box enterprise APM to a fast, transparent, developer-loved platform built on open standards.",
     price: "",
@@ -993,15 +994,15 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "OpenTelemetry Standards Over Proprietary OneAgent",
+        title: "OpenTelemetry Standards Over Proprietary DQL",
         description:
-          "Drop closed binary agents and vendor-locked DQL. Instrument once with OpenTelemetry and Prometheus so every service, dashboard, and alert remains portable.",
+          "Dynatrace ingests OTLP natively, but its dashboards and alerts live in Grail and DQL. Instrument once with OpenTelemetry and Prometheus and keep every service portable, without a proprietary query language.",
         icon: "observability",
       },
       {
         title: "From Root Cause Straight to a Reviewed Pull Request",
         description:
-          "Davis AI stops at pointing to an anomaly inside Dynatrace. OneUptime AI cites the exact spans, logs, and commit—and opens a fix pull request on GitHub or GitLab using hosted or local models.",
+          "Dynatrace's AI agents run only in its proprietary platform, and code fixes depend on partner agents such as GitHub Copilot or Kiro. OneUptime AI cites the exact spans, logs, and commit, then opens the fix pull request itself on GitHub, GitLab, Forgejo, or Gitea, using hosted models or your own, including local Ollama or vLLM.",
         icon: "ai",
       },
       {
@@ -1025,7 +1026,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "Built for Developers as Well as Enterprise Ops",
         description:
-          "Fast, intuitive workflows, built-in MCP server for Claude and Cursor, and clean visual automation let developers adopt OneUptime in minutes without a months-long consulting engagement.",
+          "Fast, intuitive workflows, an MCP server built into every OneUptime instance (self-hosted included) for Claude and Cursor, and clean visual automation let developers get started in minutes.",
         icon: "automation",
       },
     ],
@@ -1035,8 +1036,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Microservice update triggers downstream latency across Kubernetes services",
         competitorExperience:
-          "Dynatrace raises a Davis problem card and triggers a ticket in ServiceNow or PagerDuty. Developers still dig through complex screens, switch to GitHub to author fixes, and rely on a separate tool for status updates.",
-        competitorOutcome: "Complex console & external incident/status silos",
+          "Dynatrace raises a Davis problem and its AI agents suggest a cause, then PagerDuty or ServiceNow takes over paging. Code fixes depend on a partner agent such as GitHub Copilot, and status updates live in a separate tool.",
+        competitorOutcome: "Paging, fixes & status updates in other tools",
         oneuptimeExperience:
           "OneUptime maps the live eBPF and OpenTelemetry topology bottleneck, pages the owning team in Slack/Teams, runs OneUptime AI to draft the exact fix PR, and updates internal and external status pages.",
         oneuptimeOutcome: "Live topology, AI fix PR & status sync in one flow",
@@ -1046,8 +1047,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Enterprise operates AWS Kubernetes clusters alongside on-prem VMware and bare-metal databases",
         competitorExperience:
-          "Managing proprietary OneAgent licensing and deployment across mixed cloud and on-prem hypervisors creates heavy procurement and operational lock-in.",
-        competitorOutcome: "Heavy proprietary agent footprint",
+          "Rolling out and licensing OneAgent across mixed cloud and on-prem hypervisors keeps the estate tied to Dynatrace's proprietary platform, even with OTLP ingest available.",
+        competitorOutcome: "Proprietary agent rollout & platform lock-in",
         oneuptimeExperience:
           "OneUptime natively monitors AWS/GCP/Azure, Kubernetes, VMware vCenter/ESXi, Proxmox, OpenStack, Ceph, databases, hosts, and switches using open standards from one dashboard.",
         oneuptimeOutcome: "Unified hybrid visibility without lock-in",
@@ -1057,8 +1058,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Defense or critical-infrastructure team needs full observability with zero internet",
         competitorExperience:
-          "Closed binary platform limits code auditability and complicates sovereign AI usage inside isolated enclaves.",
-        competitorOutcome: "Closed-box binary risk & rigid AI stack",
+          "Dynatrace Managed documents an offline mode, but the platform is closed source and Dynatrace documents no bring-your-own or local LLM option for isolated enclaves.",
+        competitorOutcome: "Closed source & no documented local LLM",
         oneuptimeExperience:
           "Inspect OneUptime's public source code, verify cosign-signed images and signed Helm charts, and run the entire observability, incident, and local-LLM stack behind your air gap.",
         oneuptimeOutcome: "Verified supply chain & sovereign local AI",
@@ -1072,7 +1073,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "OpenTelemetry-Native Logs, Metrics & Traces",
             description:
               "Vendor-neutral OTLP ingestion with automatic span-to-log correlation",
-            productColumn: "Proprietary OneAgent / Grail",
+            productColumn: "OneAgent + native OTLP ingest",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
@@ -1113,7 +1114,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Slack/Teams Incident Command & Postmortems",
             description:
               "Complete war rooms, executable runbooks, and structured retrospectives",
-            productColumn: "External ITSM / alerting",
+            productColumn: "Davis problems + ITSM integrations",
             oneuptimeColumn: "Complete incident platform",
           },
           {
@@ -1132,14 +1133,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
             description:
               "Correlates telemetry + commits and opens reviewed GitHub/GitLab fix PRs",
-            productColumn: "Davis AI correlation only",
+            productColumn: "AI agents; fix PRs via partner agents",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
             title: "Bring Your Own or Local In-Cluster LLM + MCP",
             description:
               "Run local Ollama/vLLM models and expose live telemetry via MCP",
-            productColumn: "Proprietary Davis AI only",
+            productColumn: "Hosted AI + GA remote MCP server",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
           {
@@ -1153,14 +1154,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Air-Gapped Kubernetes Deployment",
             description:
               "Signed Helm chart, cosign verification, zero outbound connectivity",
-            productColumn: "Complex Managed setup",
+            productColumn: "Managed offline mode (closed source)",
             oneuptimeColumn: "Standard signed Helm chart",
           },
         ],
       },
     ],
     migrationBenefits: [
-      "Adopt standard OpenTelemetry collectors alongside Dynatrace to stream traces, logs, and metrics into OneUptime with zero downtime.",
+      "Adopt standard OpenTelemetry collectors alongside Dynatrace to stream traces, logs, and metrics into OneUptime while Dynatrace keeps running.",
       "Consolidate PagerDuty, Atlassian Statuspage, and separate uptime checkers into the same platform.",
       "Replace heavy proprietary OneAgent rollouts gradually with lightweight OpenTelemetry instrumentation.",
       "Connect GitHub or GitLab so OneUptime AI turns alerts directly into cited root-cause reports and fix PRs.",
@@ -1171,12 +1172,12 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         question: "How does OneUptime compare to Dynatrace?",
         answer:
-          "Dynatrace is a closed-source enterprise APM centered on proprietary OneAgent instrumentation and DQL, while relying on external tools for on-call scheduling and customer status pages. OneUptime delivers OpenTelemetry-native logs, metrics, traces, profiling, RUM, topology, and deep hybrid infrastructure observability—unified with uptime monitoring, on-call rotations, live call routing, unlimited status pages, and AI root-cause fix PRs.",
+          "Dynatrace is a closed-source enterprise APM built around proprietary OneAgent instrumentation, Grail, and DQL, with native OTLP ingest, while relying on external tools for on-call scheduling and customer status pages. OneUptime delivers OpenTelemetry-native logs, metrics, traces, profiling, RUM, topology, and deep hybrid infrastructure observability—unified with uptime monitoring, on-call rotations, live call routing, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
         question: "How does OneUptime AI compare to Dynatrace Davis AI?",
         answer:
-          "Davis AI correlates events inside Dynatrace's proprietary ecosystem. OneUptime AI inspects your live OpenTelemetry traces, logs, metrics, exceptions, and recent code commits, explains the root cause in plain English with citations, and opens a fix pull request on GitHub or GitLab—while letting you bring your own LLM or run a local model inside your cluster.",
+          "Dynatrace pairs Davis problem detection with Dynatrace Intelligence SRE, Developer, and Security agents, but they run only in Dynatrace's proprietary platform, and code fixes depend on partner coding agents such as GitHub Copilot or Kiro, in integrations built around vulnerability findings. OneUptime AI inspects the OpenTelemetry traces, logs, metrics, exceptions, and recent code commits that OneUptime stores, explains the root cause in plain English with citations, and opens a fix pull request itself on GitHub, GitLab, Forgejo, or Gitea—while letting you bring your own LLM or run a local model such as Ollama or vLLM inside your cluster.",
       },
       {
         question:
@@ -1208,13 +1209,13 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     productName: "Splunk",
     logo: ProviderLogo.Splunk,
     group: "observability",
-    competitorArchetype: "Legacy Log Indexer & Acquired Suite",
+    competitorArchetype: "Log Analytics & Acquired Observability Suite",
     heroHeadline:
       "Beyond Splunk. One modern open-source platform instead of stitched-together acquisitions.",
     tagline:
-      "Splunk spans legacy SPL log indexing, acquired SignalFx observability, and VictorOps on-call across disconnected products. OneUptime unifies OpenTelemetry logs, metrics, traces, SIEM signals, on-call, status pages, and AI fix PRs in one modern engine.",
+      "Splunk spans SPL log indexing, acquired SignalFx observability, and VictorOps on-call across separate products. OneUptime unifies OpenTelemetry logs, metrics, traces, SIEM signals, on-call, status pages, and AI fix PRs in one modern engine.",
     verdictSummary:
-      "Replace fragmented Splunk products and legacy SPL overhead with one fast, OpenTelemetry-native platform built from the ground up.",
+      "Replace separate Splunk products and SPL overhead with one fast, OpenTelemetry-native platform built from the ground up.",
     cardHighlights: [
       "Unified ClickHouse Engine vs Stitched Acquisitions",
       "Logs, Traces, SIEM & On-Call in One Place",
@@ -1248,7 +1249,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         pillar: "AI Root-Cause & Fix PRs",
         competitorStatus: "partial",
-        competitorLabel: "SPL query assistant only",
+        competitorLabel: "AI SRE RCA (GA); PR agent in alpha",
         oneuptimeLabel: "Auto telemetry RCA + fix PRs",
       },
       {
@@ -1260,20 +1261,20 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     ],
     competitorLimitations: [
       "Fragmented across acquired platforms—Splunk Enterprise/Cloud (logs/SIEM), Splunk Observability Cloud (SignalFx/Omnition), and Splunk On-Call (VictorOps)—with separate UIs, schemas, and query languages.",
-      "Steep SPL query complexity and legacy indexer architecture slow down modern cloud-native engineering teams.",
+      "Steep SPL query complexity and an indexer-based architecture slow down cloud-native engineering teams.",
       "No built-in public or private status pages to keep customers and internal stakeholders updated during incidents.",
-      "Closed proprietary Cisco/Splunk ecosystem with no open-source transparency and no AI agent opening reviewed code fixes.",
+      "Closed-source core platforms; PR-opening AI remediation is only in alpha.",
     ],
     oneuptimeAdvantages: [
       "Built as one unified codebase from day one on modern ClickHouse + OpenTelemetry architecture—logs, metrics, traces, profiling, RUM, error tracking, and security events share one data model.",
       "Native on-call rotations, live call routing, incident command, runbooks, and unlimited public/private status pages sit directly on top of your telemetry.",
-      "OneUptime AI investigates live logs, traces, metrics, and deploys automatically and opens reviewed fix pull requests on GitHub or GitLab.",
+      "OneUptime AI investigates live logs, traces, metrics, and deploys automatically and opens reviewed fix pull requests on GitHub, GitLab, Forgejo, or Gitea.",
       "Apache 2.0 open-source core deployable on Cloud, self-hosted Kubernetes/Docker, or completely air-gapped networks with signed Helm charts and local LLMs.",
     ],
     productDescription:
-      "Splunk grew from legacy log indexing and SIEM into a patchwork of acquired products—Splunk Cloud, Splunk Observability Cloud (SignalFx), and Splunk On-Call (VictorOps). Teams often struggle with disconnected consoles, proprietary SPL lock-in, missing status pages, and heavy operational overhead.",
+      "Splunk grew from log indexing and SIEM into a patchwork of acquired products—Splunk Cloud, Splunk Observability Cloud (SignalFx), and Splunk On-Call (VictorOps)—and now adds an AI SRE that groups alerts into incidents and suggests remediation plans. Teams often struggle with disconnected consoles, proprietary SPL lock-in, missing status pages, and heavy operational overhead.",
     competitorFocus:
-      "Legacy proprietary log/SIEM platform paired with separately acquired observability and alerting products.",
+      "Proprietary log/SIEM platform paired with separately acquired observability and on-call products.",
     oneUptimeDescription:
       "OneUptime is a single, modern, open-source platform engineered from the ground up on OpenTelemetry and ClickHouse—unifying high-volume logs, metrics, distributed traces, profiling, RUM, security events with Sigma detections, global monitoring, on-call, unlimited status pages, and AI root-cause fix PRs.",
     oneuptimeFocus:
@@ -1281,7 +1282,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     description:
       "Splunk splits logs, observability, and on-call across separate acquired products with proprietary SPL lock-in and no status pages. OneUptime delivers one unified, OpenTelemetry-native platform combining fast ClickHouse-backed logs, metrics, traces, security events, uptime monitoring, on-call with live call routing, unlimited status pages, and AI fix pull requests.",
     descriptionLine2:
-      "Leave fragmented legacy log platforms behind for one cohesive, open-source reliability and observability stack.",
+      "Move from separate log, APM, and on-call products to one cohesive, open-source reliability and observability stack.",
     price: "",
     oneuptimePrice: "",
     annualSavings: "",
@@ -1296,7 +1297,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "Modern ClickHouse + OpenTelemetry Architecture",
         description:
-          "Built for cloud-native scale with OpenTelemetry OTLP ingestion and horizontal ClickHouse storage—fast log search and tailing without legacy forwarders or proprietary SPL lock-in.",
+          "Built for cloud-native scale with OpenTelemetry OTLP ingestion and horizontal ClickHouse storage—fast log search and tailing without proprietary forwarders or SPL lock-in.",
         icon: "observability",
       },
       {
@@ -1308,7 +1309,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "AI That Diagnoses Outages and Opens Fix PRs",
         description:
-          "OneUptime AI reads correlated logs, traces, metrics, and commits automatically when incidents open, cites the exact evidence, and opens a reviewed GitHub or GitLab fix PR.",
+          "Splunk's AI SRE suggests causes and remediation plans, but its PR-opening agent is still in alpha. OneUptime AI reads correlated logs, traces, metrics, and commits automatically when incidents open, cites the exact evidence, and opens a reviewed fix PR on GitHub, GitLab, Forgejo, or Gitea.",
         icon: "ai",
       },
       {
@@ -1352,8 +1353,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Enterprise requires high-volume telemetry inside an isolated Kubernetes environment",
         competitorExperience:
-          "Managing legacy Splunk indexer clusters and forwarders on-prem requires specialized admins and closed proprietary binaries.",
-        competitorOutcome: "Heavy legacy indexer maintenance",
+          "Managing Splunk indexer clusters and forwarders on-prem requires specialized admins and closed proprietary binaries.",
+        competitorOutcome: "Heavy indexer cluster maintenance",
         oneuptimeExperience:
           "Deploy OneUptime via one signed Kubernetes Helm chart backed by horizontally scalable ClickHouse sharding, OpenTelemetry collectors, and air-gapped local AI models.",
         oneuptimeOutcome: "Modern cloud-native scale on your own terms",
@@ -1426,7 +1427,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
             description:
               "Diagnoses live telemetry + commits and opens reviewed GitHub/GitLab PRs",
-            productColumn: "SPL query assistant",
+            productColumn: "AI SRE RCA (GA); PR agent in alpha",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
@@ -1448,10 +1449,10 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     ],
     migrationBenefits: [
       "Route OpenTelemetry collectors directly into OneUptime alongside Splunk to validate log search, traces, and alerts in parallel.",
-      "Replace Splunk Universal Forwarders incrementally with standard, lightweight OpenTelemetry collectors.",
-      "Consolidate Splunk Cloud, Splunk Observability Cloud, Splunk On-Call, and external status pages into one platform.",
+      "Point Splunk HTTP Event Collector clients at OneUptime with your ingestion key as the HEC token, then replace Universal Forwarders with lightweight OpenTelemetry collectors at your own pace.",
+      "Import Splunk On-Call users, teams, rotations, and escalation policies with OneUptime's importer and a read-only API key, then consolidate Splunk Cloud, Splunk Observability Cloud, and external status pages into one platform.",
       "Bring scheduled Sigma detection rules and security signal pipelines into OneUptime Security Events.",
-      "Activate OneUptime AI and built-in MCP server so engineers diagnose incidents and open fix PRs in minutes.",
+      "Turn on OneUptime AI and the built-in MCP server, so engineers investigate incidents and review fix PRs next to the evidence.",
       "Run managed on OneUptime Cloud or self-host on Kubernetes with ClickHouse horizontal scaling and air-gap readiness.",
     ],
     faq: [
@@ -1475,7 +1476,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         question: "Can OneUptime replace Splunk On-Call (VictorOps) too?",
         answer:
-          "Yes. OneUptime includes complete on-call rotations, follow-the-sun schedules, multi-level escalations, voice/SMS/push alerts, live incoming call routing, Slack/Teams war rooms, and postmortems natively.",
+          "Yes. OneUptime includes complete on-call rotations, follow-the-sun schedules, multi-level escalations, voice/SMS/push alerts, live incoming call routing, Slack/Teams war rooms, and postmortems natively. Its importer brings your Splunk On-Call users, teams, rotations, and escalation policies over with a read-only API key, and changes nothing in Splunk On-Call.",
       },
       {
         question:
@@ -1486,7 +1487,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         question: "How do teams migrate from Splunk without losing visibility?",
         answer:
-          "Dual-route logs and OpenTelemetry pipelines to both Splunk and OneUptime while migrating dashboards, monitors, and on-call policies incrementally, then retire legacy forwarders and separate Splunk modules cleanly.",
+          "Dual-route logs and OpenTelemetry pipelines to both Splunk and OneUptime (a HEC client only needs OneUptime's URL and an ingestion key as its token), import your Splunk On-Call rotations and escalation policies, migrate dashboards and monitors incrementally, then retire Splunk forwarders and separate Splunk modules cleanly.",
       },
     ],
   },
@@ -1495,13 +1496,13 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
     productName: "AppDynamics",
     logo: undefined,
     group: "observability",
-    competitorArchetype: "Legacy Enterprise APM",
+    competitorArchetype: "Proprietary Enterprise APM",
     heroHeadline:
       "Beyond AppDynamics. Modern OpenTelemetry observability, incidents, and AI fixes.",
     tagline:
-      "AppDynamics was designed for monolithic legacy APM with proprietary agents and heavy setup. OneUptime delivers cloud-native OpenTelemetry observability, full infrastructure coverage, on-call, status pages, and AI fix PRs in one open-source platform.",
+      "AppDynamics centers on proprietary agents and business-transaction APM, with OpenTelemetry limited to trace ingest and on-call left to other tools. OneUptime delivers cloud-native OpenTelemetry observability, full infrastructure coverage, on-call, status pages, and AI fix PRs in one open-source platform.",
     verdictSummary:
-      "Modernize from legacy proprietary APM to an open-source, OpenTelemetry-native observability and incident platform built for today's cloud and hybrid stacks.",
+      "Move from proprietary APM agents to an open-source, OpenTelemetry-native observability and incident platform built for today's cloud and hybrid stacks.",
     cardHighlights: [
       "Cloud-Native OpenTelemetry Architecture",
       "Unified Logs, Traces, Profiling & Infra",
@@ -1517,7 +1518,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         pillar: "On-Call & Incident Response",
         competitorStatus: "missing",
-        competitorLabel: "Requires external alerting tools",
+        competitorLabel: "No on-call; pages via PagerDuty etc.",
         oneuptimeLabel: "Full on-call, live calls & war rooms",
       },
       {
@@ -1529,13 +1530,13 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         pillar: "Logs, Metrics, Traces & Profiling",
         competitorStatus: "partial",
-        competitorLabel: "Legacy proprietary APM focus",
+        competitorLabel: "Proprietary APM; OTel trace ingest only",
         oneuptimeLabel: "OpenTelemetry-native full stack",
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "missing",
-        competitorLabel: "Anomaly baselines only",
+        competitorStatus: "partial",
+        competitorLabel: "AI anomaly RCA summaries, no fix PRs",
         oneuptimeLabel: "Telemetry + code RCA & fix PRs",
       },
       {
@@ -1546,9 +1547,9 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
     ],
     competitorLimitations: [
-      "Legacy proprietary agents and monolithic controller architecture slow down modern Kubernetes, serverless, and microservice teams.",
+      "Proprietary agents and a closed-source on-prem Virtual Appliance, with OpenTelemetry support limited to trace ingest.",
       "Logs, infrastructure, and modern cloud-native workflows feel bolted on rather than unified around OpenTelemetry.",
-      "No built-in on-call rotations, live call routing, Slack/Teams incident command, or public/private status pages.",
+      "No built-in on-call rotations, live call routing, or public/private status pages; alerts route to PagerDuty, ServiceNow, Jira, or Splunk ITSI instead.",
       "Closed proprietary Cisco ecosystem with zero open-source transparency and no AI agent opening reviewed code fixes.",
     ],
     oneuptimeAdvantages: [
@@ -1558,15 +1559,15 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       "Apache 2.0 open-source core deployable on Cloud, self-hosted Kubernetes/Docker, or completely air-gapped enclaves.",
     ],
     productDescription:
-      "AppDynamics (Cisco) is a legacy enterprise APM suite known for business-transaction tracing in traditional Java/.NET monoliths. Modern engineering organizations adopting microservices, Kubernetes, and OpenTelemetry often find its proprietary agents heavy, its log and incident capabilities fragmented, and its lack of status pages and on-call tools limiting.",
+      "Splunk AppDynamics (Cisco) is an enterprise APM suite known for business-transaction tracing in traditional Java/.NET monoliths, now with AI summaries and suspected root causes for health-rule violations. Modern engineering organizations adopting microservices, Kubernetes, and OpenTelemetry often find its proprietary agents heavy, its OpenTelemetry support limited to trace ingest, and its lack of status pages and on-call tools limiting.",
     competitorFocus:
-      "Legacy closed-source enterprise APM centered on proprietary runtime agents without native on-call or status pages.",
+      "Closed-source enterprise APM centered on proprietary agents, with OpenTelemetry trace ingest but no native on-call or status pages.",
     oneUptimeDescription:
-      "OneUptime replaces heavy legacy APM with one sleek, open-source, OpenTelemetry-native platform spanning application traces, logs, metrics, profiling, RUM, hybrid infrastructure, uptime monitoring, on-call rotations, unlimited status pages, and AI root-cause fix pull requests.",
+      "OneUptime offers one sleek, open-source, OpenTelemetry-native platform spanning application traces, logs, metrics, profiling, RUM, hybrid infrastructure, uptime monitoring, on-call rotations, unlimited status pages, and AI root-cause fix pull requests.",
     oneuptimeFocus:
       "Modern OpenTelemetry APM, hybrid infrastructure, incident management, status pages, and AI code remediation in one platform.",
     description:
-      "AppDynamics ties teams to legacy proprietary APM agents while omitting on-call scheduling, incident war rooms, and status pages. OneUptime delivers modern OpenTelemetry logs, metrics, traces, profiling, RUM, cloud and on-prem infrastructure observability, built-in on-call and status pages, and AI fix pull requests—open source, self-hostable, and air-gap ready.",
+      "AppDynamics ties teams to proprietary APM agents, with OpenTelemetry limited to trace ingest, while omitting on-call scheduling and status pages. OneUptime delivers modern OpenTelemetry logs, metrics, traces, profiling, RUM, cloud and on-prem infrastructure observability, built-in on-call and status pages, and AI fix pull requests—open source, self-hostable, and air-gap ready.",
     descriptionLine2:
       "Modernize your observability stack onto OpenTelemetry and unify APM with incident response in one fast platform.",
     price: "",
@@ -1595,7 +1596,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "OneUptime AI Pinpoints Root Cause and Opens Fix PRs",
         description:
-          "Go beyond static baseline alerts. OneUptime AI analyzes live traces, logs, metrics, and recent deploys automatically and opens a reviewed fix pull request on GitHub or GitLab.",
+          "AppDynamics adds AI summaries and suspected root causes to health-rule violations, but opens no fix pull requests. OneUptime AI analyzes live traces, logs, metrics, and recent deploys automatically and opens a reviewed fix pull request on GitHub, GitLab, Forgejo, or Gitea.",
         icon: "ai",
       },
       {
@@ -1607,7 +1608,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       {
         title: "Open Source, Signed Helm Chart & Air-Gapped Ready",
         description:
-          "Audit the Apache 2.0 Community Edition on GitHub and deploy cleanly on Kubernetes or behind an air gap without maintaining legacy monolithic controllers.",
+          "Audit the Apache 2.0 Community Edition on GitHub and deploy it on Kubernetes or behind an air gap, with source you can inspect instead of a closed-source appliance.",
         icon: "air-gapped",
       },
     ],
@@ -1617,8 +1618,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Enterprise migrates core services from monoliths to Kubernetes microservices",
         competitorExperience:
-          "AppDynamics agents add heavy runtime overhead and lag on modern polyglot microservices, while logs, on-call, and customer status remain split across separate tools.",
-        competitorOutcome: "Legacy APM slows cloud-native modernization",
+          "AppDynamics instruments services with its own proprietary agents and ingests only OpenTelemetry traces, while on-call and customer status updates stay in separate tools.",
+        competitorOutcome: "Proprietary agents slow OpenTelemetry adoption",
         oneuptimeExperience:
           "Both legacy JVM/.NET apps and new Go/Node/Python microservices emit standard OpenTelemetry signals into OneUptime, sharing live service topology, traces, logs, and AI root cause.",
         oneuptimeOutcome: "Seamless bridge from legacy to cloud-native",
@@ -1628,7 +1629,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Critical API transaction slows down during peak order volume",
         competitorExperience:
-          "AppDynamics flags a baseline deviation and emails or webhooks an external pager. Engineers still manually correlate logs, code changes, and external customer updates.",
+          "AppDynamics flags the violation with AI-suggested causes and alerts an external pager, while fixes and customer updates happen elsewhere.",
         competitorOutcome: "Slow handoffs from detection to fix",
         oneuptimeExperience:
           "OneUptime detects the slow trace, opens the incident in Slack/Teams with correlated logs and flamegraphs, updates the status page, and OneUptime AI drafts the fix PR.",
@@ -1639,8 +1640,8 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
         scenario:
           "Regulated enterprise runs self-hosted APM inside an isolated data center",
         competitorExperience:
-          "Operating on-prem AppDynamics controllers is notoriously heavy, closed-source, and tightly coupled to proprietary tooling.",
-        competitorOutcome: "Heavy proprietary on-prem controller",
+          "The on-prem option is a closed-source, Kubernetes-based Virtual Appliance, tied to AppDynamics' proprietary agents and tooling.",
+        competitorOutcome: "Closed-source on-prem Virtual Appliance",
         oneuptimeExperience:
           "Run OneUptime via one signed Kubernetes Helm chart with Apache 2.0 transparency, SAML/OIDC SSO, private network probes, and local in-cluster LLM support.",
         oneuptimeOutcome: "Lightweight, auditable sovereign deployment",
@@ -1654,7 +1655,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "OpenTelemetry Distributed Tracing, Logs & Metrics",
             description:
               "Polyglot OTLP instrumentation with correlated trace waterfalls and logs",
-            productColumn: "Proprietary runtime agents",
+            productColumn: "Proprietary agents + OTel trace ingest",
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
@@ -1675,7 +1676,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Kubernetes (eBPF), Cloud & On-Prem Hybrid Infra",
             description:
               "K8s, AWS/GCP/Azure, VMware, Proxmox, OpenStack, Ceph, DBs, queues, network",
-            productColumn: "Legacy infra focus",
+            productColumn: "Agent-based server, DB, K8s & network",
             oneuptimeColumn: "Complete modern + hybrid stack",
           },
         ],
@@ -1713,7 +1714,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix Pull Requests",
             description:
               "Correlates telemetry + commits and opens reviewed GitHub/GitLab fix PRs",
-            productColumn: "Static anomaly baselines",
+            productColumn: "AI anomaly RCA summaries, no fix PRs",
             oneuptimeColumn: "Telemetry RCA + Auto Fix PRs",
           },
           {
@@ -1727,7 +1728,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             title: "Self-Hosted Kubernetes & Air-Gapped",
             description:
               "Signed Helm chart and Docker Compose with local in-cluster AI",
-            productColumn: "Heavy closed on-prem controller",
+            productColumn: "Closed-source on-prem Virtual Appliance",
             oneuptimeColumn: "Modern signed Helm + Air-Gap",
           },
         ],
@@ -1738,14 +1739,14 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       "Run OpenTelemetry collectors alongside AppDynamics during cutover to validate trace and metric fidelity service by service.",
       "Consolidate separate log management, on-call alerting, and customer status page tools in the same rollout.",
       "Unlock modern Kubernetes eBPF, cloud, database, queue, and virtualization visibility in one console.",
-      "Enable OneUptime AI and MCP server so developers resolve slow transactions and outages in minutes.",
+      "Turn on OneUptime AI and the MCP server, so developers can ask about slow transactions and outages from their editor.",
       "Choose OneUptime Cloud or self-host via our signed Kubernetes Helm chart—including air-gapped enclaves.",
     ],
     faq: [
       {
         question: "Why modernize from AppDynamics to OneUptime?",
         answer:
-          "AppDynamics is built around heavy proprietary APM agents and leaves out on-call rotations, incident command, and status pages. OneUptime gives you a modern, OpenTelemetry-native platform unifying distributed traces, logs, metrics, profiling, RUM, hybrid infrastructure, uptime monitoring, on-call with live call routing, unlimited status pages, and AI root-cause fix PRs.",
+          "Splunk AppDynamics is built around proprietary APM agents, ingests only OpenTelemetry traces, and leaves out on-call rotations and status pages, routing alerts to PagerDuty, ServiceNow, Jira, or Splunk ITSI instead. OneUptime gives you a modern, OpenTelemetry-native platform unifying distributed traces, logs, metrics, profiling, RUM, hybrid infrastructure, uptime monitoring, on-call with live call routing, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
         question:
@@ -1761,9 +1762,9 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
       },
       {
         question:
-          "Can OneUptime be deployed on-premise or air-gapped like AppDynamics Controller?",
+          "Can OneUptime be deployed on-premise or air-gapped like the AppDynamics Virtual Appliance?",
         answer:
-          "Yes—and far more cleanly. OneUptime deploys via a single signed Kubernetes Helm chart or Docker Compose, operates completely air-gapped with mirrored images and local AI models, and keeps the Community Edition under Apache 2.0 with SAML and OIDC SSO included.",
+          "Yes. OneUptime deploys via a single signed Kubernetes Helm chart or Docker Compose, operates completely air-gapped with mirrored images and local AI models, and keeps the Community Edition under Apache 2.0 with SAML and OIDC SSO included, so you can audit the code you run instead of a closed-source appliance.",
       },
       {
         question:

@@ -11,9 +11,9 @@ export const StatusPageProducts: Dictionary<Product> = {
     heroHeadline:
       "Beyond Atlassian Statuspage. Status pages powered by real system health.",
     tagline:
-      "Atlassian Statuspage waits for humans to type updates while outages unfold. OneUptime connects unlimited public and private status pages directly to live monitoring, on-call, observability, and AI root-cause resolution.",
+      "Atlassian Statuspage publishes updates entered by hand or pushed from integrated tools, but has no monitoring of its own. OneUptime connects unlimited public and private status pages directly to live monitoring, on-call, observability, and AI root-cause resolution.",
     verdictSummary:
-      "Replace isolated manual status pages with unlimited, monitor-driven status portals backed by a complete observability and incident platform.",
+      "Replace a standalone status page fed by other tools with unlimited, monitor-driven status portals backed by a complete observability and incident platform.",
     cardHighlights: [
       "Automatic Monitor-Driven Updates",
       "Unlimited Pages & Subscribers",
@@ -35,7 +35,7 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         pillar: "Public & Private Status Pages",
         competitorStatus: "core",
-        competitorLabel: "Subscriber caps, separate private product",
+        competitorLabel: "Subscriber caps; private pages on separate plans",
         oneuptimeLabel: "Unlimited pages & subscribers",
       },
       {
@@ -53,15 +53,15 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Closed Atlassian SaaS",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Operates in complete isolation—cannot detect downtime, page on-call engineers, or investigate why a service degraded.",
-      "Public, private, and audience-specific status pages are fragmented across separate products with hard subscriber ceilings.",
-      "Updates rely on engineers stopping mid-incident to manually toggle components and copy updates from other tools.",
-      "Closed-source Atlassian SaaS with no self-hosting, air-gapped deployment, or open-source customization.",
+      "Has no monitoring, paging, or diagnostics of its own: it relies on other tools to detect downtime, page on-call engineers, and investigate why a service degraded.",
+      "Public, private, and audience-specific pages are separate page types, each with its own plans, and subscribers are capped by plan.",
+      "Updates are entered by hand or pushed from integrated tools such as Opsgenie, PagerDuty, or xMatters, so the page is only as current as those separate tools and their wiring.",
+      "Proprietary Atlassian SaaS; no self-hosted or air-gapped edition offered.",
     ],
     oneuptimeAdvantages: [
       "Live monitors and incidents drive your public and private status pages automatically—customers see truthful status in real time without manual toggling.",
@@ -70,15 +70,15 @@ export const StatusPageProducts: Dictionary<Product> = {
       "Open-source Apache 2.0 core deployable on OneUptime Cloud, self-hosted Kubernetes/Docker, or air-gapped internal networks.",
     ],
     productDescription:
-      "Atlassian Statuspage is a dedicated status communication tool for publishing component states and incident notices. Because it has no monitoring probes, no on-call alerting, and no observability engine, teams must stitch together separate monitoring and incident tools—and manually keep Statuspage in sync during stressful outages.",
+      "Atlassian Statuspage is a dedicated status communication tool for publishing component states, incident and maintenance notices, and postmortems. It publishes updates entered by hand or pushed from integrated monitoring and alerting tools, but has no monitoring probes, on-call alerting, or observability engine of its own, so teams run and connect separate monitoring and incident tools to feed it.",
     competitorFocus:
-      "Isolated status communication requiring separate monitoring, alerting, incident response, and observability vendors.",
+      "Status communication fed by hand or by separate monitoring, alerting, and incident tools, with no monitoring or observability of its own.",
     oneUptimeDescription:
       "OneUptime combines fully customizable public and private status pages with native global monitoring, on-call scheduling, incident command, full-stack OpenTelemetry observability, and an AI agent that diagnoses root cause and opens fix pull requests—all in one open-source platform.",
     oneuptimeFocus:
       "Automated, truthful customer communication backed by end-to-end monitoring, observability, and AI incident resolution.",
     description:
-      "Atlassian Statuspage only publishes manual updates after another tool detects a failure. OneUptime delivers unlimited public and private status pages with unlimited subscribers that update automatically from built-in uptime monitoring, on-call workflows, incident management, full-stack OpenTelemetry observability, and AI root-cause resolution.",
+      "Atlassian Statuspage publishes updates entered by hand or pushed from integrated monitoring and alerting tools; it has no monitoring of its own. OneUptime delivers unlimited public and private status pages with unlimited subscribers that update automatically from built-in uptime monitoring, on-call workflows, incident management, full-stack OpenTelemetry observability, and AI root-cause resolution.",
     descriptionLine2:
       "Give customers real-time transparency backed by live monitors and eliminate the manual gap between internal incident response and external communication.",
     price: "",
@@ -129,10 +129,10 @@ export const StatusPageProducts: Dictionary<Product> = {
         scenario:
           "Payment gateway API experiences regional errors during peak traffic",
         competitorExperience:
-          "An external uptime checker alerts PagerDuty. Ten minutes into debugging, someone remembers to log into Atlassian Statuspage, manually mark Checkout as Degraded, and write updates while juggling two other consoles.",
-        competitorOutcome: "Delayed manual updates & frustrated support queues",
+          "An external uptime checker alerts PagerDuty, which can push an incident and component status to Statuspage through its integration. The page is only as current as that chain of separate tools, and the traces and logs that explain the failure sit in other consoles.",
+        competitorOutcome: "Status depends on a chain of separate tools",
         oneuptimeExperience:
-          "OneUptime's global probes detect the API failure within seconds, page the on-call engineer, run AI root-cause investigation over correlated traces and logs, and update the status page and subscribers automatically.",
+          "OneUptime's global probes catch the API failure on their next check, page the on-call engineer, run AI root-cause investigation over correlated traces and logs, and update the status page and subscribers automatically.",
         oneuptimeOutcome: "Instant customer transparency, zero manual sync",
       },
       {
@@ -140,8 +140,8 @@ export const StatusPageProducts: Dictionary<Product> = {
         scenario:
           "Rapidly growing SaaS company needs public status plus private portals for enterprise accounts",
         competitorExperience:
-          "Subscriber caps force constant tier management, while private employee pages and audience-specific customer portals require separate Atlassian products with disconnected configurations.",
-        competitorOutcome: "Artificially capped audiences & fragmented portals",
+          "Subscriber caps tie audience growth to plan upgrades, and private and audience-specific pages are separate page types, each with its own plans and configuration.",
+        competitorOutcome: "Capped audiences, separately planned portals",
         oneuptimeExperience:
           "Launch unlimited public, private (SAML/OIDC SSO), and customer-specific status pages from one unified project with unlimited subscribers and granular component subscriptions.",
         oneuptimeOutcome: "Unrestricted growth for every audience",
@@ -151,8 +151,8 @@ export const StatusPageProducts: Dictionary<Product> = {
         scenario:
           "Regulated organization needs an internal reliability portal inside a private network",
         competitorExperience:
-          "Atlassian Statuspage is cloud-only SaaS—internal operational health must be hosted outside your network boundary.",
-        competitorOutcome: "No private-network or air-gapped option",
+          "Atlassian Statuspage is vendor-hosted SaaS with no self-hosted edition offered, so internal operational health is hosted outside your network boundary.",
+        competitorOutcome: "No self-hosted edition offered",
         oneuptimeExperience:
           "Self-host OneUptime inside your private VPC or air-gapped Kubernetes cluster with SAML/OIDC SSO included in the Apache 2.0 Community Edition.",
         oneuptimeOutcome: "Complete internal status sovereignty",
@@ -173,7 +173,7 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "Private & SSO-Protected Status Pages",
             description:
               "Internal employee and enterprise client portals with SAML/OIDC SSO",
-            productColumn: "Separate product",
+            productColumn: "Separate plans; SAML SSO included",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
@@ -194,7 +194,7 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "Full Custom Branding, HTML, CSS & JS",
             description:
               "Tailor every visual detail, header, footer, and embedded status badge",
-            productColumn: "Restricted to top tiers",
+            productColumn: "CSS mid-tier+; HTML/JS higher tiers",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -227,7 +227,7 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "Incident Management & Postmortems",
             description:
               "Unified internal war rooms, timelines, runbooks, and structured reviews",
-            productColumn: "Public notices only",
+            productColumn: "Notices & postmortems only",
             oneuptimeColumn: "Full incident platform",
           },
         ],
@@ -260,10 +260,10 @@ export const StatusPageProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Import your existing components, groups, historical uptime metrics, and subscriber lists smoothly via UI or REST API.",
+      "Bring your Statuspage pages, components and groups, uptime history, and confirmed email subscribers over with Import from another tool (Project Settings → Advanced → Import from another tool) and a Statuspage API key; nobody is emailed during the move.",
       "Point your custom status domain (e.g., status.yourcompany.com) to OneUptime with automatic SSL provisioning.",
-      "Preserve every subscriber notification channel your customers rely on: email, SMS, webhook, RSS, Slack, and Microsoft Teams.",
-      "Link components directly to native OneUptime monitors so status updates happen automatically instead of manually.",
+      "Offer the subscriber channels your customers rely on: email, SMS, webhook, RSS, Slack, and Microsoft Teams. The importer brings confirmed email subscribers, and its preview counts the rest.",
+      "Attach native OneUptime monitors to your status page components so status changes on its own when a check fails, instead of waiting for another tool to push it.",
       "Consolidate separate uptime monitors, PagerDuty/Opsgenie alerting, and incident tools into the same workspace.",
       "Grow your subscriber base and spin up private or enterprise client pages without ever hitting subscriber caps.",
     ],
@@ -271,7 +271,7 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         question: "How does OneUptime compare to Atlassian Statuspage?",
         answer:
-          "Atlassian Statuspage is a standalone status page product that depends on external tools to detect outages and manage incidents, while capping subscriber counts and splitting private pages into separate products. OneUptime gives you unlimited public and private status pages with unlimited subscribers—connected natively to built-in monitoring, on-call scheduling, incident management, OpenTelemetry observability, and AI root-cause fix PRs.",
+          "Atlassian Statuspage is a standalone status page product that depends on external tools to detect outages and manage incidents, while capping subscribers by plan and selling private and audience-specific pages on their own plans. OneUptime gives you unlimited public and private status pages with unlimited subscribers—connected natively to built-in monitoring, on-call scheduling, incident management, OpenTelemetry observability, and AI root-cause fix PRs.",
       },
       {
         question:
@@ -283,7 +283,7 @@ export const StatusPageProducts: Dictionary<Product> = {
         question:
           "Can we migrate our existing Statuspage subscribers and custom domain?",
         answer:
-          "Yes. You can import subscriber lists, recreate component groups and incident history via the UI or REST API, and cut over your custom domain (with automatic HTTPS) seamlessly with zero downtime.",
+          "Yes. Import from another tool (Project Settings → Advanced → Import from another tool) reads your Statuspage account with an API key and brings over your pages, their components and groups, uptime history, and confirmed email subscribers; nobody is emailed during the move. Incidents, scheduled maintenance, and subscribers on other channels stay in Statuspage. Then add your custom domain in OneUptime and point its DNS record at OneUptime, with HTTPS certificates issued automatically.",
       },
       {
         question:
@@ -309,29 +309,29 @@ export const StatusPageProducts: Dictionary<Product> = {
     productName: "Instatus",
     logo: ProviderLogo.Instatus,
     group: "status-pages",
-    competitorArchetype: "Lightweight Status Page Tool",
+    competitorArchetype: "Status Pages with Monitoring & On-Call",
     heroHeadline:
       "Beyond Instatus. Status pages backed by a complete observability platform.",
     tagline:
-      "Instatus builds static status pages that wait on external monitoring. OneUptime pairs fast, customizable status pages with native global monitoring, on-call, OpenTelemetry observability, and AI root-cause fixes.",
+      "Instatus bundles status pages with uptime and cron monitoring, on-call, and newer error tracking, logs, and traces, but caps subscribers and lists no browser synthetics or self-hosting. OneUptime pairs fast, customizable status pages with Playwright browser checks, private probes, profiling, AI fix PRs, and a self-hostable open-source core.",
     verdictSummary:
-      "Upgrade from a standalone status page wrapper to a unified open-source platform for monitoring, telemetry, on-call, AI fixes, and unlimited status pages.",
+      "Move from a hosted status page bundle to an open-source, self-hostable platform with browser synthetics, profiling, AI fix PRs, and unlimited status pages.",
     cardHighlights: [
-      "Native Monitoring + Full OTel Stack",
-      "Built-In On-Call & Incident Command",
+      "Playwright Synthetics & Private Probes",
+      "AI Fix PRs From Native Telemetry",
       "Open-Source & Self-Hostable",
     ],
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
         competitorStatus: "partial",
-        competitorLabel: "Basic add-on pings only",
+        competitorLabel: "Uptime, API, DNS & cron; no browser checks",
         oneuptimeLabel: "Global, API, synthetic & infra probes",
       },
       {
         pillar: "On-Call & Incident Response",
-        competitorStatus: "missing",
-        competitorLabel: "Not included",
+        competitorStatus: "partial",
+        competitorLabel: "Schedules, escalations, phone/SMS",
         oneuptimeLabel: "Full rotations, escalations & live calls",
       },
       {
@@ -342,45 +342,45 @@ export const StatusPageProducts: Dictionary<Product> = {
       },
       {
         pillar: "Logs, Metrics, Traces & Profiling",
-        competitorStatus: "missing",
-        competitorLabel: "Not included",
+        competitorStatus: "partial",
+        competitorLabel: "Logs, traces & metrics; no profiling",
         oneuptimeLabel: "OpenTelemetry-native full stack",
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "missing",
-        competitorLabel: "Not included",
+        competitorStatus: "partial",
+        competitorLabel: "AI error RCA; no fix PRs",
         oneuptimeLabel: "Telemetry + code RCA & fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Closed SaaS only",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Built as a lightweight status page generator—lacks deep synthetic monitoring, infrastructure visibility, and OpenTelemetry observability.",
-      "No native on-call rotations, escalation policies, voice/SMS responder paging, or live incoming call routing.",
-      "No incident war rooms, automated runbooks, postmortem workflows, or AI root-cause investigation.",
-      "Closed-source SaaS only—cannot be audited, self-hosted, or run inside private or air-gapped networks.",
+      "Monitors cover website, API, ping, TCP, UDP, DNS, and cron checks, but no browser synthetics are listed for multi-step user journeys.",
+      "Status page subscribers are capped by plan, so audience growth is tied to plan limits.",
+      "Incidents run from the dashboard, Slack, or Teams with AI postmortem drafts, and its AI finds the root cause of errors, but it opens no fix pull requests and lists no profiling.",
+      "Proprietary, vendor-hosted SaaS; no self-hosted or air-gapped edition offered.",
     ],
     oneuptimeAdvantages: [
       "Unlimited public and SSO-protected private status pages with unlimited subscribers, custom domains, and full HTML/CSS/JS branding.",
-      "Real monitoring engine underneath: global HTTP/API/TCP/DNS/SSL checks, Playwright browser synthetics, Kubernetes, cloud, databases, and queues.",
+      "Monitoring beyond uptime checks: global HTTP/API/TCP/DNS/SSL checks plus Playwright browser synthetics, Kubernetes, cloud, databases, and queues.",
       "Complete SRE incident platform: on-call rotations, escalations, live call routing, Slack/Teams ChatOps, runbooks, and structured postmortems.",
       "OpenTelemetry-native logs, metrics, traces, profiling, and OneUptime AI that finds root causes and opens fix PRs—all open source and self-hostable.",
     ],
     productDescription:
-      "Instatus focuses on fast, clean status pages with simple third-party monitoring hooks. While quick to spin up for basic status publishing, it stops at the public page—requiring separate tools for real monitoring depth, on-call scheduling, incident response, and observability telemetry.",
+      "Instatus focuses on fast, clean status pages and bundles them with uptime and cron monitoring (website, API, ping, TCP, UDP, and DNS checks), on-call schedules and escalations, Slack and Teams incidents, and newer error tracking, logs, traces, and metrics. It caps subscribers by plan, lists no browser synthetics or profiling, its AI opens no fix pull requests, and it offers no self-hosted edition.",
     competitorFocus:
-      "Standalone hosted status pages requiring separate monitoring, alerting, incident response, and observability tools.",
+      "Hosted status pages bundled with uptime and cron monitoring, on-call, and newer error tracking, logs, and traces; subscribers capped by plan, with no browser synthetics or self-hosting listed.",
     oneUptimeDescription:
       "OneUptime delivers fast, customizable status pages as part of a complete AI-native observability and reliability platform—connecting global and private monitoring, on-call scheduling, incident command, full-stack OpenTelemetry telemetry, and automated AI root-cause fixes on one timeline.",
     oneuptimeFocus:
       "Status communication seamlessly integrated with real detection, observability, on-call response, and AI remediation.",
     description:
-      "Instatus gives you a standalone hosted status page, but leaves monitoring, on-call alerting, incident response, and telemetry to other tools. OneUptime delivers unlimited public and private status pages with unlimited subscribers alongside native monitoring, on-call scheduling, incident management, OpenTelemetry observability, and AI root-cause fix pull requests.",
+      "Instatus bundles status pages with uptime and cron monitoring, on-call, and newer error tracking, logs, and traces, but caps subscribers and lists no browser synthetics or self-hosting. OneUptime delivers unlimited public and private status pages with unlimited subscribers alongside native monitoring with Playwright browser checks, on-call scheduling, incident management, OpenTelemetry observability with profiling, and AI root-cause fix pull requests.",
     descriptionLine2:
       "Give customers a fast, trustworthy status page while giving your engineering team the entire detection-to-fix platform behind it.",
     price: "",
@@ -389,27 +389,27 @@ export const StatusPageProducts: Dictionary<Product> = {
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "Real Monitoring Engine Behind Your Status Page",
+        title: "Browser Synthetics & Private-Network Checks",
         description:
-          "Drive component status automatically from global HTTP, API, multi-step Playwright synthetic, Kubernetes, database, and private-network checks instead of basic pings or external glue.",
+          "Instatus checks websites, APIs, DNS, and cron jobs. OneUptime runs those checks plus multi-step Playwright browser journeys, Kubernetes, database, and private-network checks from probes you can host, all driving component status automatically.",
         icon: "monitoring",
       },
       {
-        title: "Full On-Call & Incident Response Included",
+        title: "On-Call With Live Call Routing & Runbooks",
         description:
-          "Wake the right engineer via voice, SMS, push, Slack, or Microsoft Teams, run automated playbooks, and coordinate resolution from the same platform updating your customers.",
+          "Wake the right engineer via voice, SMS, push, Slack, or Microsoft Teams, route inbound calls to whoever is on call, run automated playbooks, and coordinate resolution from the same platform updating your customers.",
         icon: "on-call",
       },
       {
-        title: "OpenTelemetry Logs, Metrics, Traces & Profiling",
+        title: "Logs, Metrics, Traces Plus Profiling",
         description:
-          "When your status page turns amber, jump straight into correlated trace waterfalls, error logs, flamegraphs, and service topology to fix the outage fast.",
+          "When your status page turns amber, jump straight into correlated trace waterfalls, error logs, profiling flamegraphs, and service topology, all stored in the same platform as your monitors and incidents.",
         icon: "observability",
       },
       {
         title: "AI Agent That Investigates and Opens Fix PRs",
         description:
-          "OneUptime AI reads live telemetry and recent deploys the moment an incident opens, cites the root cause, and opens a reviewed pull request on GitHub or GitLab.",
+          "Instatus's AI explains the root cause of errors. OneUptime AI reads live telemetry and recent deploys the moment an incident opens, cites the root cause, and opens a reviewed pull request on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server).",
         icon: "ai",
       },
       {
@@ -431,9 +431,8 @@ export const StatusPageProducts: Dictionary<Product> = {
         scenario:
           "Checkout flow breaks for users due to an upstream payment webhook timeout",
         competitorExperience:
-          "A basic ping still reports 200 OK while users fail at checkout. Engineers notice via support tickets, debug across separate APM and logging tools, and manually post an incident to Instatus.",
-        competitorOutcome:
-          "Blind to real user failures & manual status updates",
+          "Instatus's website and API checks keep returning 200 OK because no browser check walks the multi-step checkout flow. Engineers learn about it from support tickets, then open the incident from the Instatus dashboard, Slack, or Teams.",
+        competitorOutcome: "Multi-step failures go unseen",
         oneuptimeExperience:
           "OneUptime's Playwright synthetic monitor catches the broken checkout step immediately, pages on-call, runs AI root-cause diagnosis across correlated traces, and updates the status page automatically.",
         oneuptimeOutcome:
@@ -442,12 +441,12 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         tag: "02 · Scaling From Startup to Enterprise",
         scenario:
-          "Growing engineering org needs on-call rotations, private SSO status pages, and audit compliance",
+          "Growing engineering org needs deeper debugging, browser checks, and room for every subscriber",
         competitorExperience:
-          "Teams outgrow Instatus's standalone status scope and have to bolt on PagerDuty, an uptime tool, and an APM suite—multiplying logins and operational complexity.",
-        competitorOutcome: "Tool sprawl as reliability needs mature",
+          "Instatus adds on-call, uptime checks, and newer logs, traces, and metrics as the team grows, but subscribers stay capped by plan, no browser synthetics or profiling are listed, and its AI explains errors without opening fix PRs.",
+        competitorOutcome: "Caps and gaps as reliability needs grow",
         oneuptimeExperience:
-          "Start with a status page and monitors, and turn on on-call schedules, Slack/Teams incident command, OpenTelemetry APM, and private SSO status pages inside the exact same platform.",
+          "Start with a status page and monitors, then add Playwright browser checks, profiling, AI fix PRs, on-call with live call routing, and private SSO status pages inside the exact same platform.",
         oneuptimeOutcome: "Grows effortlessly from day one to enterprise",
       },
       {
@@ -455,8 +454,8 @@ export const StatusPageProducts: Dictionary<Product> = {
         scenario:
           "Company needs internal status pages and telemetry hosted in its own cloud account",
         competitorExperience:
-          "Instatus is closed SaaS only with no self-hosting or air-gapped option.",
-        competitorOutcome: "Locked into third-party hosted SaaS",
+          "Instatus is vendor-hosted SaaS; no self-hosted or air-gapped edition is offered.",
+        competitorOutcome: "No self-hosted edition offered",
         oneuptimeExperience:
           "Self-host OneUptime's Apache 2.0 Community Edition (including SAML/OIDC SSO) on Docker Compose or Kubernetes Helm with total control over data residency.",
         oneuptimeOutcome: "Complete control over hosting & data",
@@ -477,7 +476,7 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "Unlimited Subscribers & Multi-Channel Alerts",
             description:
               "Email, SMS, Slack, Microsoft Teams, webhook, and RSS notifications",
-            productColumn: "tick",
+            productColumn: "Capped by plan",
             oneuptimeColumn: "tick",
           },
           {
@@ -491,7 +490,7 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "Native Monitor-Driven Status Automation",
             description:
               "Automatic state changes powered by global, synthetic, and infra checks",
-            productColumn: "Limited / 3rd-party webhooks",
+            productColumn: "Native (uptime & cron monitors)",
             oneuptimeColumn: "Native end-to-end",
           },
         ],
@@ -503,21 +502,21 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "Global, API & Playwright Synthetic Monitoring",
             description:
               "Deep endpoint, multi-step browser, certificate, and private-network checks",
-            productColumn: "Basic ping add-on",
+            productColumn: "Uptime/API/DNS/cron; no browser checks",
             oneuptimeColumn: "Full synthetic & uptime suite",
           },
           {
             title: "On-Call Schedules, Escalations & Live Calls",
             description:
               "Rotations, overrides, voice/SMS/push paging, and incoming call routing",
-            productColumn: "",
+            productColumn: "Schedules, escalations, phone/SMS",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Incident Command, Runbooks & Postmortems",
             description:
               "Slack/Teams war rooms, automated workflows, timelines, and MTTR analytics",
-            productColumn: "Status notices only",
+            productColumn: "Slack/Teams incidents & postmortems",
             oneuptimeColumn: "Complete incident platform",
           },
         ],
@@ -529,14 +528,14 @@ export const StatusPageProducts: Dictionary<Product> = {
             title: "OpenTelemetry Logs, Metrics, Traces & Profiling",
             description:
               "Full-stack observability, RUM, error tracking, and infrastructure maps",
-            productColumn: "",
+            productColumn: "Logs, traces & metrics; no profiling",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "AI Root-Cause Investigation & Fix PRs",
             description:
               "Correlates live telemetry + commits and opens reviewed fix PRs",
-            productColumn: "",
+            productColumn: "AI error RCA; no fix PRs",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -550,10 +549,10 @@ export const StatusPageProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Import components, subscriber lists, and branding settings smoothly via OneUptime's UI or REST API.",
-      "Switch your custom status domain over with automatic SSL certificates and zero downtime.",
-      "Replace basic ping checks with deep API, Playwright synthetic, and private-network monitors in one step.",
-      "Turn on native on-call rotations, Slack/Teams incident command, and automated runbooks right behind your status page.",
+      "Recreate components, subscriber lists, and branding settings via OneUptime's UI or REST API.",
+      "Point your custom status domain at OneUptime when the new page is ready; the SSL certificate is issued and renewed for you.",
+      "Recreate your Instatus uptime checks as OneUptime monitors, then add Playwright browser journeys and private-network checks.",
+      "Move on-call rotations into OneUptime and add live call routing, Slack/Teams incident command, and automated runbooks right behind your status page.",
       "Connect OpenTelemetry logs, metrics, and traces so engineers resolve incidents in the same console customers watch.",
       "Keep complete portability with an Apache 2.0 open-source core you can run on Cloud or self-host anytime.",
     ],
@@ -561,7 +560,7 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         question: "Why choose OneUptime over Instatus?",
         answer:
-          "Instatus gives you a standalone hosted status page, but stops there. OneUptime gives you unlimited, fully customizable public and private status pages with unlimited subscribers—backed natively by global and synthetic monitoring, on-call rotations, live call routing, incident management, OpenTelemetry observability, and an AI agent that diagnoses root cause and opens fix pull requests.",
+          "Instatus bundles status pages with uptime and cron monitoring, on-call, and newer error tracking, logs, and traces, but caps subscribers and lists no browser synthetics or self-hosting. OneUptime gives you unlimited, fully customizable public and private status pages with unlimited subscribers—backed natively by global, Playwright synthetic, and private-network monitoring, on-call rotations, live call routing, incident management, OpenTelemetry observability with profiling, and an AI agent that diagnoses root cause and opens fix pull requests.",
       },
       {
         question: "Can OneUptime match Instatus's customization and speed?",
@@ -571,7 +570,7 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         question: "Can we self-host OneUptime's status pages?",
         answer:
-          "Yes. OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) is free to self-host on Docker Compose or Kubernetes Helm, and even runs behind an air gap. Instatus is a closed, hosted-only SaaS.",
+          "Yes. OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) is free to self-host on Docker Compose or Kubernetes Helm, and even runs behind an air gap. Instatus is vendor-hosted SaaS with no self-hosted edition offered.",
       },
       {
         question: "Do status pages update automatically from monitoring?",
@@ -581,7 +580,7 @@ export const StatusPageProducts: Dictionary<Product> = {
       {
         question: "How easy is migrating from Instatus to OneUptime?",
         answer:
-          "Export your subscribers and components from Instatus, import them into OneUptime via UI or API, bind your monitors, and point your custom DNS record to OneUptime—most teams switch in under an hour.",
+          "Recreate your components in OneUptime, add your subscribers on the dashboard, in bulk, or through the REST API, attach monitors to each resource, and point your custom DNS record at OneUptime when the page looks right.",
       },
       {
         question: "What else do we get beyond status pages?",

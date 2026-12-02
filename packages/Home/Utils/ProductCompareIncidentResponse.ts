@@ -11,13 +11,13 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     heroHeadline:
       "Beyond PagerDuty. Detect, diagnose, and fix in one platform.",
     tagline:
-      "PagerDuty wakes engineers up. OneUptime detects the outage, correlates the traces and logs, drafts the root-cause PR, updates your status page, and closes the loop in one open-source platform.",
+      "PagerDuty routes alerts from your other tools and triages them with AI that reaches your data through connectors. OneUptime runs the checks itself, stores the traces and logs, drafts the fix PR from that telemetry, and updates your status page from live monitors, all in one open-source platform.",
     verdictSummary:
-      "Replace PagerDuty plus separate uptime monitors, APM, logs, and status pages with one AI-native reliability platform.",
+      "Replace PagerDuty plus separate uptime monitors, APM, and log tools with one AI-native reliability platform.",
     cardHighlights: [
       "Native Monitoring & OTel APM",
-      "AI Root-Cause & Fix PRs",
-      "Built-In Status Pages & Live Call Routing",
+      "AI Fix PRs From Native Telemetry",
+      "Monitor-Driven Status Pages",
     ],
     scorecard: [
       {
@@ -34,9 +34,9 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         pillar: "Public & Private Status Pages",
-        competitorStatus: "addon",
-        competitorLabel: "Separate module, subscriber caps",
-        oneuptimeLabel: "Unlimited pages & subscribers",
+        competitorStatus: "partial",
+        competitorLabel: "Included; subscriber caps by plan",
+        oneuptimeLabel: "Monitor-linked, unlimited subscribers",
       },
       {
         pillar: "Logs, Metrics, Traces & Profiling",
@@ -47,38 +47,38 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "AI Root-Cause & Fix PRs",
         competitorStatus: "partial",
-        competitorLabel: "Alert summaries only",
-        oneuptimeLabel: "Telemetry + code RCA & fix PRs",
+        competitorLabel: "AI agent RCA via connected tools",
+        oneuptimeLabel: "Native telemetry RCA & fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
-        competitorStatus: "missing",
-        competitorLabel: "Proprietary SaaS only",
+        competitorStatus: "partial",
+        competitorLabel: "Vendor-hosted; only Runbook Automation self-hosts",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Alerting router only: depends on external monitors, log stores, and APM suites to actually know what broke.",
-      "Responders wake up to a webhook payload and must tab across four disconnected consoles to gather telemetry.",
-      "Status pages, AIOps correlation, and runbook automation live in separate modules rather than sharing a single telemetry graph.",
-      "Closed-source SaaS only—cannot be self-hosted inside your VPC or deployed behind an air gap.",
+      "Routes external alerts and adds AI triage and approved remediation, but stores no telemetry: it depends on external monitors, log stores, and APM suites to know what broke.",
+      "Alerts carry the payload, links, and images the sending tool includes; live traces, logs, and metrics stay in other vendors' tools, reached through connectors or by switching consoles.",
+      "Status pages are included, but subscribers are capped by plan and updates follow incident status rather than probe results; ML alert grouping sits in AIOps and Runbook Automation is an add-on.",
+      "The incident platform is vendor-hosted SaaS with no self-hosted edition offered; only Runbook Automation self-hosts, so alerts, schedules, and incident data stay in PagerDuty's cloud.",
     ],
     oneuptimeAdvantages: [
       "Native uptime, synthetic, infrastructure, and OpenTelemetry monitoring triggers on-call alerts with full evidence attached.",
-      "OneUptime AI reads correlated traces, logs, metrics, and recent deploys automatically and opens a reviewed fix PR on GitHub or GitLab.",
+      "OneUptime AI reads the correlated traces, logs, metrics, and recent deploys OneUptime stores, with no connectors to other vendors, and opens a reviewed fix PR on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server).",
       "Public and private status pages update directly from live monitors and incidents with unlimited subscribers and zero manual sync.",
       "Run managed on OneUptime Cloud or self-host on Kubernetes, Docker, or air-gapped networks with full data ownership.",
     ],
     productDescription:
-      "PagerDuty is an established alerting router and on-call scheduler designed to receive webhooks from third-party monitoring systems and page responders. Because it does not monitor endpoints, ingest OpenTelemetry logs/metrics/traces, or inspect application code, teams still assemble a multi-vendor stack around it and bridge the gaps manually during outages.",
+      "PagerDuty is an established on-call and incident response platform that routes alerts from third-party monitoring tools, with built-in incident workflows, status pages, and AI agents that triage incidents and propose fixes using data pulled from connected tools. Because it does not probe endpoints or store logs, metrics, or traces itself, teams still run separate monitoring and observability vendors alongside it.",
     competitorFocus:
-      "Specialized in routing alerts from external tools—leaving monitoring, telemetry investigation, root-cause fixes, and self-hosting to other vendors.",
+      "Routes external alerts and adds AI triage and approved remediation, but stores no telemetry: monitoring, logs, metrics, and traces stay with other vendors.",
     oneUptimeDescription:
       "OneUptime unifies every stage of the reliability lifecycle in one open-source platform: global and private monitoring, on-call rotations, live call routing, incident collaboration, automated status pages, OpenTelemetry logs/metrics/traces/profiling/RUM, infrastructure observability, visual workflows, and an AI agent that diagnoses root cause and opens pull requests.",
     oneuptimeFocus:
       "One AI-native observability and reliability platform from first failed check to merged fix and customer update.",
     description:
-      "PagerDuty routes alerts from external monitoring tools to on-call responders, but stops at the page. OneUptime combines on-call scheduling, live call routing, and incident management with native uptime monitoring, unlimited status pages, full-stack OpenTelemetry observability, and an AI agent that investigates telemetry and opens fix pull requests—available on Cloud, self-hosted, or air-gapped.",
+      "PagerDuty routes external alerts to on-call responders and adds AI triage and approved remediation, but stores no telemetry of its own. OneUptime combines on-call scheduling, live call routing, and incident management with native uptime monitoring, unlimited status pages, full-stack OpenTelemetry observability, and an AI agent that investigates the telemetry it stores and opens fix pull requests—available on Cloud, self-hosted, or air-gapped.",
     descriptionLine2:
       "Eliminate the gap between getting paged and resolving production outages. Every monitor check, trace waterfall, log line, AI root-cause report, and status update stays connected on one timeline.",
     price: "",
@@ -87,15 +87,15 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "End-to-End Context, Not a Bare Webhook",
+        title: "Context From Native Telemetry, Not Just a Payload",
         description:
-          "PagerDuty wakes your engineer with a third-party payload and leaves them hunting across dashboards. OneUptime opens the incident with failing probe results, correlated trace waterfalls, error logs, and affected service topology already attached.",
+          "PagerDuty alerts carry the payload, links, and images the sending tool includes, while the telemetry itself stays in other vendors' tools. OneUptime opens the incident with failing probe results, correlated trace waterfalls, error logs, and affected service topology from data it stores itself.",
         icon: "unified",
       },
       {
-        title: "AI That Diagnoses Telemetry and Opens Fix PRs",
+        title: "AI That Reads Its Own Telemetry and Opens Fix PRs",
         description:
-          "Because OneUptime owns both the incident timeline and the underlying OpenTelemetry data, OneUptime AI pinpoints the exact deploy or bottleneck, cites every metric and span, and drafts a fix PR on GitHub or GitLab for your review.",
+          "PagerDuty's AI agents reach logs and code through connectors to other vendors. Because OneUptime owns both the incident timeline and the underlying OpenTelemetry data, OneUptime AI pinpoints the exact deploy or bottleneck, cites every metric and span, and drafts a fix PR on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server) for your review.",
         icon: "ai",
       },
       {
@@ -105,9 +105,9 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         icon: "monitoring",
       },
       {
-        title: "Built-In Status Pages That Update Automatically",
+        title: "Status Pages Driven by Live Monitors",
         description:
-          "Publish unlimited public and private status pages on your own domains with unlimited subscribers. Monitors and incidents keep customers informed automatically across email, SMS, Slack, Teams, and webhooks.",
+          "PagerDuty's status pages post updates when incident status changes, with subscribers capped by plan. OneUptime's update from live monitor checks as well as incidents, with unlimited public and private pages and subscribers on your own domains, across email, SMS, Slack, Teams, and webhooks.",
         icon: "status-page",
       },
       {
@@ -128,8 +128,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         tag: "01 · 3 AM Production Outage",
         scenario: "Checkout API latency spikes past 3 seconds after a release",
         competitorExperience:
-          "An external APM fires a webhook into PagerDuty. The responder acknowledges the page, switches to Datadog or Grafana to inspect metrics, jumps to a log tool to grep errors, opens GitHub to hunt recent commits, and manually posts updates to a separate status page.",
-        competitorOutcome: "4+ disconnected tools, slow manual triage",
+          "An external APM fires an alert into PagerDuty. Its SRE agent pulls logs and code context through connectors to tools like Datadog, Grafana, and GitHub, but no check ran inside PagerDuty and the traces and metrics stay in the APM vendor's console, so the responder still switches tools to confirm the cause.",
+        competitorOutcome: "Triage depends on other vendors' data",
         oneuptimeExperience:
           "OneUptime's synthetic check and latency alert open an incident automatically, page the primary on-call engineer, and attach the slow trace waterfall and error logs. OneUptime AI identifies the misconfigured connection pool from the latest release and prepares a fix PR while your status page updates automatically.",
         oneuptimeOutcome: "Single timeline from detection to fix PR",
@@ -139,8 +139,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Major regional degradation requiring coordinated response and executive updates",
         competitorExperience:
-          "Engineers coordinate in Slack while updating PagerDuty notes, separately edit Atlassian Statuspage for customers, and copy timelines into a wiki for postmortems—leaving gaps between internal reality and external communication.",
-        competitorOutcome: "Manual sync overhead & stale updates",
+          "Responders coordinate in Slack or Microsoft Teams through PagerDuty, and its status page posts updates as incident status changes. The evidence behind those updates (failing checks, traces, logs) still lives in separate monitoring and observability tools that responders check before they can say what is broken.",
+        competitorOutcome: "Updates track status, not evidence",
         oneuptimeExperience:
           "Responders run the entire incident from Slack, Microsoft Teams, or OneUptime's incident view. Runbooks trigger automated diagnostics, customer-facing public and private status pages reflect real service health, and structured postmortems capture the complete timeline automatically.",
         oneuptimeOutcome: "Synchronized internal & external truth",
@@ -150,8 +150,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Defense, banking, or healthcare team needing full telemetry sovereignty",
         competitorExperience:
-          "PagerDuty is closed-source SaaS only. Sensitive incident payloads, service metadata, and responder schedules must leave your network and depend on external cloud availability.",
-        competitorOutcome: "SaaS-only vendor lock-in",
+          "PagerDuty's incident platform is vendor-hosted SaaS with no self-hosted edition offered; only its Runbook Automation module self-hosts, including in air-gapped networks. Incident payloads, service metadata, and responder schedules still live in PagerDuty's cloud.",
+        competitorOutcome: "Incident data stays in the vendor cloud",
         oneuptimeExperience:
           "Deploy OneUptime inside your own Kubernetes cluster or fully air-gapped enclave using our signed Helm chart, internal SMTP/identity providers, and local Ollama/vLLM models—zero outbound internet dependency.",
         oneuptimeOutcome: "100% in-boundary sovereignty",
@@ -186,21 +186,21 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Live Incoming Call Routing",
             description:
               "Route inbound phone calls straight to active on-call responders with escalation",
-            productColumn: "Separate module / Enterprise",
+            productColumn: "Paid add-on",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Alert Deduplication & Grouping",
             description:
               "Suppress alert storms and group correlated signals automatically",
-            productColumn: "Separate AIOps module",
+            productColumn: "Dedup built in; ML grouping in AIOps",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Incident-Aware Quiet Context",
             description:
               "Attach live traces, logs, and failing probe screenshots straight onto the alert",
-            productColumn: "Webhook text only",
+            productColumn: "Links & images; no native telemetry",
             oneuptimeColumn: "Native correlated telemetry",
           },
         ],
@@ -211,7 +211,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
           {
             title: "Website, API & Multi-Step Synthetic Monitoring",
             description:
-              "HTTP/HTTPS, TCP, UDP, DNS, SSL, ICMP, and Playwright browser checks",
+              "HTTP/HTTPS, TCP, DNS, SSL, ICMP, and Playwright browser checks",
             productColumn: "Requires external monitor",
             oneuptimeColumn: "Built-in",
           },
@@ -259,14 +259,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Telemetry-Backed Root-Cause Analysis",
             description:
               "Automatically inspects correlated traces, logs, metrics, and recent deploys",
-            productColumn: "Alert metadata summary",
+            productColumn: "AI agent RCA via connected tools",
             oneuptimeColumn: "Full telemetry + code RCA",
           },
           {
             title: "Automated Fix Pull Requests",
             description:
-              "Opens reviewed fix PRs on GitHub and GitLab with cited evidence",
-            productColumn: "",
+              "Opens reviewed fix PRs with cited evidence on GitHub, GitLab, Forgejo, or Gitea; a fix branch on other Git servers",
+            productColumn: "Via GitHub agent",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -280,14 +280,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Built-In MCP Server",
             description:
               "Let Claude, Cursor, and coding agents query incidents and telemetry directly",
-            productColumn: "",
+            productColumn: "tick",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Visual Workflows & Automated Runbooks",
             description:
               "Trigger diagnostics, ticketing, and remediation across 5,000+ integrations",
-            productColumn: "Separate automation module",
+            productColumn: "Workflows built in; runbooks add-on",
             oneuptimeColumn: "Built-in",
           },
         ],
@@ -299,7 +299,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Public & Private Status Pages",
             description:
               "Customer-facing and SSO-protected internal status portals on custom domains",
-            productColumn: "Separate module",
+            productColumn: "Included; private page on Business",
             oneuptimeColumn: "Unlimited built-in",
           },
           {
@@ -313,7 +313,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Automatic Monitor-Driven Status Updates",
             description:
               "Reflect live probe health and open incidents without manual editing",
-            productColumn: "",
+            productColumn: "Incident-driven; no native probes",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -339,14 +339,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Self-Hosted Kubernetes & Docker Deployment",
             description:
               "Run on your own infrastructure with Helm chart or Docker Compose",
-            productColumn: "",
+            productColumn: "Runbook Automation only",
             oneuptimeColumn: "Built-in",
           },
           {
             title: "Air-Gapped Operation",
             description:
               "Zero outbound connectivity, signed Helm chart, private image registry",
-            productColumn: "",
+            productColumn: "Runbook Automation only",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -368,17 +368,17 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     ],
     migrationBenefits: [
       "Run OneUptime alongside PagerDuty via inbound webhooks while teams transition service by service with zero alerting downtime.",
-      "Recreate rotations, escalation ladders, overrides, and live call routing policies cleanly through the UI, REST API, or Terraform provider.",
-      "Replace external uptime checkers and status page tools simultaneously so alerts carry real telemetry from day one.",
+      "Bring your users, teams, schedules, escalation policies, and services over with Import from another tool (Project Settings → Advanced → Import from another tool) and a read-only PagerDuty API key; nothing in PagerDuty changes, and you add any schedule overrides you still need afterwards.",
+      "Replace external uptime checkers and any separate status page tool at the same time so alerts carry real telemetry from day one.",
       "Point existing OpenTelemetry collectors at OneUptime to connect logs, metrics, and traces directly to your on-call policies.",
-      "Connect GitHub or GitLab repositories so OneUptime AI begins surfacing root causes and opening fix PRs immediately.",
+      "Connect GitHub, GitLab, Forgejo, Gitea, or any Git server so OneUptime AI can turn the root causes it finds into fixes for your team to review.",
       "Deploy on OneUptime Cloud or inside your own Kubernetes cluster with identical schemas and full API portability.",
     ],
     faq: [
       {
         question: "How is OneUptime fundamentally different from PagerDuty?",
         answer:
-          "PagerDuty is an alerting router that waits for external monitoring tools to send webhooks. OneUptime is a complete AI-native observability and reliability platform: it runs your uptime and synthetic checks, ingests OpenTelemetry logs, metrics, traces, profiles, and RUM, pages on-call engineers (including live incoming call routing), runs an AI root-cause investigation that opens a fix pull request, and updates your public and private status pages automatically—all on one timeline.",
+          "PagerDuty routes alerts from external monitoring tools and adds AI triage and approved remediation on top, but it stores no telemetry of its own. OneUptime is a complete AI-native observability and reliability platform: it runs your uptime and synthetic checks, ingests OpenTelemetry logs, metrics, traces, profiles, and RUM, pages on-call engineers (including live incoming call routing), runs an AI root-cause investigation over that data that opens a fix pull request, and updates your public and private status pages from live monitors—all on one timeline.",
       },
       {
         question:
@@ -390,22 +390,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         question:
           "What about PagerDuty's ecosystem of monitoring integrations?",
         answer:
-          "Most of PagerDuty's integrations exist because PagerDuty has no built-in monitoring or observability. OneUptime includes native website, API, synthetic, Kubernetes, cloud, host, database, queue, and network monitoring plus native OpenTelemetry ingestion—eliminating dozens of brittle webhook bridges. For everything else, OneUptime integrates natively with Slack, Microsoft Teams, GitHub, GitLab, Jira, Linear, incoming webhooks, REST API, Terraform, MCP, and 5,000+ workflow connections.",
+          "Many of PagerDuty's integrations exist to bring in signals from monitoring and observability tools, because PagerDuty has no built-in monitoring or telemetry store. OneUptime includes native website, API, synthetic, Kubernetes, cloud, host, database, queue, and network monitoring plus native OpenTelemetry ingestion—eliminating dozens of brittle webhook bridges. For everything else, OneUptime integrates natively with Slack, Microsoft Teams, GitHub, GitLab, Jira, Linear, incoming webhooks, REST API, Terraform, MCP, and 5,000+ workflow connections.",
       },
       {
-        question: "How does OneUptime AI compare to PagerDuty Advance?",
+        question: "How does OneUptime AI compare to PagerDuty's AI agents?",
         answer:
-          "PagerDuty Advance summarizes alert payloads and chat threads because PagerDuty cannot see your underlying telemetry or source code. OneUptime AI queries your live traces, logs, metrics, exceptions, and recent deploys inside the same platform, explains the exact root cause with cited evidence, and opens a pull request with a proposed fix on GitHub or GitLab. Investigations are read-only, secrets are redacted automatically, and you can bring your own LLM or run a local model in-cluster.",
+          "PagerDuty's SRE agent pulls logs and code from connected tools such as Datadog, Grafana, CloudWatch, New Relic, Splunk, and GitHub, and its GitHub agent can suggest fixes as pull requests. OneUptime AI queries the traces, logs, metrics, exceptions, and profiles OneUptime stores natively, plus recent deploys, so it needs no connectors to other vendors; it explains the exact root cause with cited evidence and opens a pull request with a proposed fix on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server). Investigations are read-only, secrets are redacted automatically, and you can bring your own LLM or run a local model such as Ollama in-cluster.",
       },
       {
         question: "Can we migrate from PagerDuty without risking missed pages?",
         answer:
-          "Yes. Teams typically run OneUptime and PagerDuty in parallel during cutover, routing existing alert sources via webhooks or OpenTelemetry while validating rotations, escalation policies, and Slack/Teams workflows team by team. Once verified, you can retire PagerDuty alongside any separate status page and uptime tools.",
+          "Yes. Import from another tool (Project Settings → Advanced → Import from another tool) reads your PagerDuty account with a read-only API key and brings over the users, teams, schedules, escalation policies, and services you tick, without changing anything in PagerDuty. Teams then run both in parallel, routing existing alert sources to OneUptime via webhooks or OpenTelemetry, sending a test page to each imported policy, and switching off PagerDuty notifications once OneUptime pages the right people. Once verified, you can retire PagerDuty alongside any separate status page and uptime tools.",
       },
       {
         question: "Can we self-host OneUptime or run it behind an air gap?",
         answer:
-          "Yes—something PagerDuty cannot offer. OneUptime's Apache 2.0 Community Edition deploys on Docker Compose or Kubernetes via our signed Helm chart, and runs completely air-gapped with images mirrored to your private registry, internal identity and mail relays, and local AI models.",
+          "Yes. PagerDuty's incident platform is vendor-hosted SaaS with no self-hosted edition offered (only its Runbook Automation module self-hosts), while OneUptime's Apache 2.0 Community Edition deploys on Docker Compose or Kubernetes via our signed Helm chart, and runs completely air-gapped with images mirrored to your private registry, internal identity and mail relays, and local AI models.",
       },
       {
         question: "Is OneUptime enterprise-ready?",
@@ -419,13 +419,13 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     productName: "Incident.io",
     logo: ProviderLogo.IncidentIo,
     group: "incident-response",
-    competitorArchetype: "Slack-First Incident Coordinator",
+    competitorArchetype: "Chat-Native Incident Coordinator",
     heroHeadline:
       "Beyond Incident.io. Coordinate incidents where your telemetry lives.",
     tagline:
-      "Incident.io manages the Slack channel after someone notices a problem. OneUptime detects the failure, investigates the traces and logs with AI, opens the fix PR, and runs Slack and Teams response natively.",
+      "Incident.io runs the incident in Slack or Teams once an alert arrives from its heartbeats or your other tools. OneUptime probes your endpoints itself, investigates the traces and logs it already stores, opens the fix PR, and runs Slack and Teams response side by side.",
     verdictSummary:
-      "Get Slack-native incident workflows plus built-in monitoring, OpenTelemetry observability, status pages, and AI code fixes in one platform.",
+      "Get Slack and Teams incident workflows plus built-in monitoring, native OpenTelemetry observability, and AI fixes that need no third-party connectors, in one platform.",
     cardHighlights: [
       "Slack & Teams Command + Full Telemetry",
       "Built-In Monitoring & Synthetics",
@@ -434,20 +434,20 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
-        competitorStatus: "missing",
-        competitorLabel: "Not included",
+        competitorStatus: "partial",
+        competitorLabel: "Heartbeats only; no probes",
         oneuptimeLabel: "Built-in global & private probes",
       },
       {
         pillar: "On-Call & Slack/Teams Response",
         competitorStatus: "core",
-        competitorLabel: "Slack-centric workflows",
+        competitorLabel: "Slack or Teams (one per org)",
         oneuptimeLabel: "Native Slack, Teams & live calls",
       },
       {
         pillar: "Public & Private Status Pages",
         competitorStatus: "partial",
-        competitorLabel: "Basic pages, manual triggers",
+        competitorLabel: "Incident-driven; no native probes",
         oneuptimeLabel: "Monitor-linked, unlimited pages",
       },
       {
@@ -458,39 +458,39 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "partial",
-        competitorLabel: "Chat summaries & suggestions",
-        oneuptimeLabel: "Live telemetry RCA + fix PRs",
+        competitorStatus: "addon",
+        competitorLabel: "AI SRE add-on: RCA via integrations + PRs",
+        oneuptimeLabel: "Native telemetry RCA + fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Proprietary SaaS only",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Zero built-in monitoring or telemetry—relies entirely on external tools to detect outages and diagnose root cause.",
-      "Deeply tied to Slack as the primary control plane; teams using Microsoft Teams or needing standalone web/air-gapped workflows face friction.",
-      "AI features mainly summarize Slack chatter rather than inspecting live OpenTelemetry traces, profiling flamegraphs, and code to open a fix PR.",
-      "Closed-source SaaS with no self-hosted or air-gapped deployment path for regulated environments.",
+      "Monitoring stops at heartbeats: no endpoint probes and no stored logs, metrics, or traces, so detection and diagnosis rely on external tools.",
+      "Runs the incident lifecycle in Slack or Microsoft Teams, but not both in one organization, so companies split across the two chat tools must pick one.",
+      "Its AI SRE is an add-on that queries logs, metrics, and traces through integrations with tools like Datadog, Grafana, and CloudWatch before opening a pull request, so every investigation depends on connectors to data other vendors store.",
+      "Proprietary, vendor-hosted SaaS; no self-hosted or air-gapped edition is offered for regulated environments.",
     ],
     oneuptimeAdvantages: [
-      "Full bi-directional Slack and Microsoft Teams incident command paired with a complete web console, mobile push, SMS, voice, and live call routing.",
+      "Full bi-directional Slack and Microsoft Teams incident command, side by side on the same incident, paired with a complete web console, mobile push, SMS, voice, and live call routing.",
       "Every incident starts with live monitoring failures, correlated traces, logs, metrics, exceptions, and topology maps already inside the workspace.",
-      "OneUptime AI investigates actual telemetry and commits to identify root cause and open a GitHub or GitLab fix PR for review.",
+      "OneUptime AI investigates the telemetry OneUptime stores and recent commits, with no connectors to other vendors, to identify root cause and open a fix PR on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server).",
       "Open-source Apache 2.0 core with full self-hosting, air-gapped support, and OpenTelemetry standardization.",
     ],
     productDescription:
-      "Incident.io delivers a polished Slack-first incident coordination workflow for declaring incidents, assigning roles, and running follow-ups. Because it has no monitoring probes, no log/metric/trace engine, and no infrastructure observability, responders still switch to external observability tools to investigate what actually broke.",
+      "Incident.io delivers a polished incident coordination workflow in Slack or Microsoft Teams for declaring incidents, assigning roles, and running follow-ups, with an on-call add-on, status pages, and an AI SRE add-on. Because it runs no endpoint probes (only heartbeats) and stores no logs, metrics, or traces, detection and investigation still depend on external monitoring and observability tools that it reaches through integrations.",
     competitorFocus:
-      "Focused on Slack-based incident coordination and on-call workflows without native monitoring, telemetry, or self-hosting.",
+      "Incident coordination in Slack or Teams, with on-call and AI investigations that depend on external monitoring and telemetry vendors; vendor-hosted SaaS with no self-hosted edition offered.",
     oneUptimeDescription:
       "OneUptime delivers fast Slack and Microsoft Teams incident coordination inside a complete AI-native observability platform. Detection, on-call escalation, live telemetry investigation, AI root-cause PRs, automated status pages, and postmortems share one unified engine.",
     oneuptimeFocus:
       "Full-lifecycle reliability: detect, coordinate in Slack or Teams, diagnose with OpenTelemetry + AI, fix in code, and update customers.",
     description:
-      "Incident.io excels at Slack incident coordination, but relies on external tools for monitoring, observability, and actual debugging. OneUptime brings Slack and Microsoft Teams incident response together with built-in uptime monitoring, full-stack OpenTelemetry logs, metrics, traces, and profiling, automated status pages, and an AI agent that opens fix pull requests.",
+      "Incident.io excels at incident coordination in Slack or Teams, but relies on external tools for monitoring and telemetry, and its AI reaches that data through integrations. OneUptime brings Slack and Microsoft Teams incident response together with built-in uptime monitoring, full-stack OpenTelemetry logs, metrics, traces, and profiling, monitor-driven status pages, and an AI agent that investigates the telemetry it stores and opens fix pull requests.",
     descriptionLine2:
       "Keep the speed of chat-driven incident response while eliminating the blind spot between your incident channel and your production telemetry.",
     price: "",
@@ -501,25 +501,25 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         title: "Incidents Connected Directly to Live Telemetry",
         description:
-          "Instead of pasting screenshots from another APM into Slack, OneUptime links every incident directly to failing monitors, distributed traces, error logs, flamegraphs, and service topology.",
+          "Instead of reaching into another vendor's APM for evidence, OneUptime links every incident directly to failing monitors, distributed traces, error logs, flamegraphs, and service topology it stores itself.",
         icon: "observability",
       },
       {
-        title: "Real AI Root Cause & Fix PRs—Not Just Chat Summaries",
+        title: "AI Root Cause From Native Telemetry, Not Connectors",
         description:
-          "OneUptime AI reads your actual metrics, traces, logs, and recent deploys the instant an incident opens, cites the exact evidence, and opens a pull request on GitHub or GitLab.",
+          "Incident.io's AI SRE add-on reaches logs, metrics, and traces through integrations with other vendors. OneUptime AI reads the metrics, traces, logs, and recent deploys OneUptime already stores the instant an incident opens, cites the exact evidence, and opens a pull request on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server), on your own LLM if you prefer.",
         icon: "ai",
       },
       {
         title: "First-Class Slack AND Microsoft Teams Support",
         description:
-          "Declare incidents, assign roles, trigger runbooks, and post status updates from either Slack or Microsoft Teams—without locking your response workflow to a single chat vendor.",
+          "Incident.io lets an organization run incidents in Slack or Microsoft Teams, but not both. In OneUptime, declare incidents, assign roles, trigger runbooks, and post status updates from Slack and Microsoft Teams at once, with one incident able to have channels in both.",
         icon: "incident",
       },
       {
         title: "Built-In Monitoring & Synthetic Checks",
         description:
-          "Monitor APIs, websites, user journeys, Kubernetes clusters, databases, queues, and cloud infrastructure natively so incidents open seconds after failure.",
+          "Monitor APIs, websites, user journeys, Kubernetes clusters, databases, queues, and cloud infrastructure natively so an incident opens on the check that fails.",
         icon: "monitoring",
       },
       {
@@ -541,8 +541,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Database connection leak degrades API responses across production",
         competitorExperience:
-          "An external monitor alerts Incident.io, which spins up a Slack channel. Engineers manually hunt through Datadog, Sentry, and CloudWatch, paste snippets back into Slack, and rely on AI to summarize what humans already typed.",
-        competitorOutcome: "Human-driven context copying across tools",
+          "An external monitor alerts Incident.io, which spins up a Slack or Teams channel. With the AI SRE add-on, it queries Datadog, Grafana, or CloudWatch through integrations and can open a PR, but the failing check and the telemetry live in other vendors' tools, each behind its own connector.",
+        competitorOutcome: "Diagnosis depends on third-party connectors",
         oneuptimeExperience:
           "OneUptime detects the latency breach, opens the incident and Slack/Teams channel automatically, attaches the slow traces and database metrics, and runs OneUptime AI to pinpoint the exact leak and open a fix PR.",
         oneuptimeOutcome: "Telemetry-backed RCA ready before engineers join",
@@ -552,10 +552,10 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Engineering uses Slack while IT operations and leadership use Microsoft Teams",
         competitorExperience:
-          "Incident.io's core experience revolves around Slack, creating friction for cross-functional teams running Microsoft Teams or requiring private internal status portals for stakeholders.",
-        competitorOutcome: "Fragmented cross-team communication",
+          "Incident.io supports Slack or Microsoft Teams, but not both in one organization, so either engineering or IT operations has to work outside its usual chat tool.",
+        competitorOutcome: "One team works outside its chat tool",
         oneuptimeExperience:
-          "Native Slack and Microsoft Teams integrations work seamlessly alongside SSO-protected private status pages, structured incident timelines, and automated runbooks.",
+          "Native Slack and Microsoft Teams integrations run side by side, with one incident able to have channels in both, alongside SSO-protected private status pages, structured incident timelines, and automated runbooks.",
         oneuptimeOutcome: "Unified command across every team",
       },
       {
@@ -585,7 +585,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Microsoft Teams Native Workflows",
             description:
               "Full incident lifecycle management inside Microsoft Teams",
-            productColumn: "Limited",
+            productColumn: "Slack or Teams (one per org)",
             oneuptimeColumn: "Full native support",
           },
           {
@@ -606,7 +606,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Automated Runbooks",
             description:
               "Executable response playbooks triggered automatically by incident state",
-            productColumn: "Manual / webhook steps",
+            productColumn: "Auto-triggered workflows",
             oneuptimeColumn: "Built-in",
           },
         ],
@@ -618,7 +618,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "On-Call Rotations & Overrides",
             description:
               "Multi-layer schedules, timezone handoffs, and temporary overrides",
-            productColumn: "Separate module",
+            productColumn: "Add-on",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -632,7 +632,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Live Incoming Call Routing",
             description:
               "Direct inbound phone hotline routed to active on-call responders",
-            productColumn: "",
+            productColumn: "Pro & Enterprise",
             oneuptimeColumn: "Built-in",
           },
         ],
@@ -644,7 +644,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Uptime, API & Synthetic Monitoring",
             description:
               "Global and private checks for endpoints, certs, and browser flows",
-            productColumn: "",
+            productColumn: "Heartbeats only",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -665,14 +665,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "AI Root-Cause Investigation & Fix PRs",
             description:
               "Reads live telemetry + deploys, cites evidence, and opens GitHub/GitLab PRs",
-            productColumn: "Chat summarization",
+            productColumn: "Add-on; RCA via integrations + PRs",
             oneuptimeColumn: "Telemetry RCA + Fix PRs",
           },
           {
             title: "Built-In MCP Server",
             description:
               "Connect AI coding assistants directly to live incidents and telemetry",
-            productColumn: "",
+            productColumn: "Hosted MCP (beta)",
             oneuptimeColumn: "Built-in",
           },
         ],
@@ -684,7 +684,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Monitor-Driven Status Pages",
             description:
               "Unlimited public & private pages with unlimited subscribers",
-            productColumn: "Manual / basic",
+            productColumn: "Incident-driven; no native probes",
             oneuptimeColumn: "Automatic + Unlimited",
           },
           {
@@ -705,30 +705,30 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Connect Slack and Microsoft Teams workspaces in minutes and import your incident severities, roles, and workflows.",
+      "Bring your incident.io users, teams, schedules, escalation paths, catalog services, severities, statuses, roles, and custom fields over with Import from another tool (Project Settings → Advanced → Import from another tool) and a read-only API key; nothing in incident.io changes, and workflows, status pages, and alert routes are set up again in OneUptime.",
       "Replace Incident.io's alert webhooks with native OneUptime monitors and OpenTelemetry pipelines gradually at your own pace.",
       "Keep all existing alert integrations active during transition via OneUptime's REST API and incoming webhooks.",
-      "Consolidate separate status page, on-call, and uptime tools into a single timeline with zero disruption to responders.",
-      "Activate OneUptime AI on your GitHub or GitLab repositories to move from chat summaries to real code fixes.",
+      "Consolidate separate uptime and observability tools onto the same timeline as your on-call, incidents, and status pages.",
+      "Connect GitHub, GitLab, Forgejo, Gitea, or any Git server so OneUptime AI turns diagnoses from the telemetry it stores into fixes for your team to review.",
       "Maintain full portability between OneUptime Cloud and self-hosted Kubernetes deployments.",
     ],
     faq: [
       {
         question: "Why choose OneUptime over Incident.io?",
         answer:
-          "Incident.io organizes your Slack response, but it cannot monitor your services, store your logs, metrics, and traces, or debug production telemetry. OneUptime gives you fast Slack and Microsoft Teams incident workflows inside a unified observability platform—so the alert, the trace waterfall, the AI root-cause fix PR, and the customer status page all operate together.",
+          "Incident.io organizes your response in Slack or Teams, with heartbeat checks and an AI add-on that reaches telemetry through integrations, but it does not probe your endpoints or store your logs, metrics, and traces. OneUptime gives you fast Slack and Microsoft Teams incident workflows inside a unified observability platform—so the alert, the trace waterfall, the AI root-cause fix PR, and the customer status page all operate together.",
       },
       {
         question:
           "Does OneUptime support Slack-driven incident response like Incident.io?",
         answer:
-          "Yes. Teams can declare incidents, assign responders, update severities, post public status updates, run workflows, and resolve incidents straight from Slack—and OneUptime offers the same first-class experience for Microsoft Teams as well.",
+          "Yes. Teams can declare incidents, assign responders, update severities, post public status updates, run workflows, and resolve incidents straight from Slack—and OneUptime offers the same first-class experience for Microsoft Teams, with both able to run side by side.",
       },
       {
         question:
           "How is OneUptime AI different from Incident.io's AI features?",
         answer:
-          "Because Incident.io only sees chat messages and webhook text, its AI mostly summarizes conversations. OneUptime AI queries your live OpenTelemetry traces, logs, metrics, exceptions, and recent commits, writes a cited root-cause analysis, and opens a fix pull request on GitHub or GitLab for your team to review.",
+          "Incident.io's AI SRE add-on (Investigations) starts automatically, queries logs, metrics, and traces through integrations such as Datadog, Grafana, and CloudWatch, and can open a pull request. OneUptime AI works on the traces, logs, metrics, exceptions, and profiles OneUptime stores natively, plus recent commits, so it needs no connectors to other vendors; it writes a cited root-cause analysis and opens a fix pull request on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server) for your team to review, and it can run on your own LLM, including local Ollama.",
       },
       {
         question:
@@ -745,7 +745,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "How smooth is migrating from Incident.io to OneUptime?",
         answer:
-          "You can connect Slack or Teams, mirror your on-call schedules and escalation policies, and ingest alerts from existing monitoring tools via webhooks in parallel before retiring Incident.io—zero downtime and zero missed pages.",
+          "Import from another tool (Project Settings → Advanced → Import from another tool) reads your incident.io account with a read-only API key and brings over the users, teams, schedules, escalation paths, catalog services, severities, statuses, roles, and custom fields you tick; nothing in incident.io changes. Then connect Slack or Teams, point your alert sources at OneUptime, send a test page to each imported policy, and switch off paging in incident.io once OneUptime pages the right people.",
       },
     ],
   },
@@ -758,7 +758,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     heroHeadline:
       "Move past Opsgenie without getting locked into Jira Service Management.",
     tagline:
-      "With Opsgenie being sunset into Jira Service Management, teams face a forced migration. Upgrade to one open-source, AI-native platform for on-call, monitoring, status pages, and full-stack observability.",
+      "Atlassian ended Opsgenie sales on June 4, 2025 and ends support on April 5, 2027; teams must move to Jira Service Management, Compass, or another tool. Upgrade to one open-source, AI-native platform for on-call, monitoring, status pages, and full-stack observability.",
     verdictSummary:
       "Turn Opsgenie's sunset into an architectural upgrade—unify on-call, monitoring, observability, AI root cause, and status pages with zero vendor lock-in.",
     cardHighlights: [
@@ -769,20 +769,20 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
-        competitorStatus: "missing",
-        competitorLabel: "Requires external tools",
+        competitorStatus: "partial",
+        competitorLabel: "Heartbeats only",
         oneuptimeLabel: "Built-in global & private probes",
       },
       {
         pillar: "On-Call, Routing & Escalations",
         competitorStatus: "core",
-        competitorLabel: "Sunset into JSM",
+        competitorLabel: "Retiring Apr 2027 (JSM/Compass)",
         oneuptimeLabel: "Active, modern on-call + live calls",
       },
       {
         pillar: "Public & Private Status Pages",
-        competitorStatus: "missing",
-        competitorLabel: "Requires Statuspage separately",
+        competitorStatus: "partial",
+        competitorLabel: "Internal only; public via Statuspage",
         oneuptimeLabel: "Built-in, unlimited pages & subs",
       },
       {
@@ -800,15 +800,15 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Closed Atlassian SaaS",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Atlassian is retiring standalone Opsgenie and pushing teams into Jira Service Management—a heavy ITSM suite built for IT ticketing, not engineering SRE speed.",
-      "Never included native uptime monitoring, OpenTelemetry observability, or built-in customer status pages.",
-      "Locks your reliability workflows inside a closed ecosystem where status pages, alerting, and observability are fragmented across separate products.",
-      "Zero self-hosting or air-gapped option—and no AI agent that inspects telemetry and opens code fixes.",
+      "Atlassian ended Opsgenie sales on June 4, 2025 and ends support on April 5, 2027; teams must move to Jira Service Management, Compass, or another tool, and Jira Service Management is an ITSM suite built around IT service desk ticketing.",
+      "Monitoring stops at heartbeats: no endpoint probes, synthetic checks, or OpenTelemetry observability.",
+      "Its service status pages are internal only; customer-facing pages need a separate Statuspage subscription, and logs, metrics, and traces live with other vendors.",
+      "Vendor-hosted SaaS with no self-hosted edition offered, and no AI in Opsgenie itself to inspect telemetry or open code fixes.",
     ],
     oneuptimeAdvantages: [
       "Purpose-built for engineering and SRE teams—replace Opsgenie's schedules, heartbeats, routing rules, and escalations without adopting heavyweight ITSM.",
@@ -817,15 +817,15 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Apache 2.0 open-source foundation with Cloud, self-hosted Kubernetes/Docker, and air-gapped deployment—you will never be sunset again.",
     ],
     productDescription:
-      "Opsgenie served engineering teams for years as a flexible alerting and on-call scheduler, including heartbeat monitoring and routing rules. With Atlassian discontinuing standalone Opsgenie in favor of Jira Service Management, engineering teams are forced to migrate—and many do not want their incident response buried inside an IT service desk.",
+      "Opsgenie served engineering teams for years as a flexible alerting and on-call scheduler, with heartbeat monitoring, routing rules, incoming call routing, and internal service status pages. Atlassian ended Opsgenie sales on June 4, 2025 and ends support on April 5, 2027, when unmigrated data is deleted; teams must move to Jira Service Management, Compass, or another tool, and many engineering teams would rather not run incident response inside an IT service desk.",
     competitorFocus:
-      "Standalone alerting router being folded into Jira Service Management, with no native monitoring, telemetry, or self-hosted option.",
+      "Alerting and on-call tool that Atlassian stops supporting on April 5, 2027, with heartbeats but no endpoint monitoring or telemetry; vendor-hosted SaaS with no self-hosted edition offered.",
     oneUptimeDescription:
       "OneUptime gives Opsgenie teams a clean, engineering-first home that goes far beyond alert routing: on-call rotations, heartbeats, live call routing, global and private monitoring, unlimited status pages, full-stack OpenTelemetry observability, automated workflows, and an AI reliability agent—open source and built to last.",
     oneuptimeFocus:
       "Engineering-first reliability and observability in one unified, open-source platform you control.",
     description:
-      "As Opsgenie sunsets into Jira Service Management, OneUptime offers engineering teams a far stronger path forward than ITSM lock-in. Migrate your on-call rotations, escalations, and heartbeats into one open-source platform that also brings native monitoring, status pages, OpenTelemetry logs, metrics, and traces, and AI root-cause fix PRs.",
+      "Atlassian ended Opsgenie sales on June 4, 2025 and ends support on April 5, 2027; teams must move to Jira Service Management, Compass, or another tool. OneUptime gives engineering teams a path beyond ITSM: import your Opsgenie users, teams, schedules, escalations, and services, then add heartbeats, native monitoring, status pages, OpenTelemetry logs, metrics, and traces, and AI root-cause fix PRs in one open-source platform.",
     descriptionLine2:
       "Never go through another forced vendor sunset. Own your reliability stack with Apache 2.0 transparency, Cloud or self-hosted flexibility, and full Jira/Slack/Teams integration.",
     price: "",
@@ -876,10 +876,10 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Engineering org must migrate off Opsgenie before end-of-life without slowing down",
         competitorExperience:
-          "Migrating into Jira Service Management forces engineers through IT service desk queues, complex permission schemes, and fragmented add-ons for status pages and monitoring.",
-        competitorOutcome: "Forced into bloated ITSM tooling",
+          "Moving into Jira Service Management means adopting an IT service desk with its own queues and permission schemes, and JSM's native status pages require its Service Collection Enterprise plan.",
+        competitorOutcome: "An ITSM suite for on-call work",
         oneuptimeExperience:
-          "Teams import schedules, escalation ladders, and heartbeat checks into OneUptime in parallel via API/Terraform, keep Jira synced via native workflows, and consolidate monitoring and status pages in the same rollout.",
+          "Teams bring users, teams, schedules, escalations, and services over with OneUptime's built-in Opsgenie importer, recreate heartbeat checks as incoming request monitors, keep Jira synced via native workflows, and consolidate monitoring and status pages in the same rollout.",
         oneuptimeOutcome: "Clean SRE upgrade, zero lock-in",
       },
       {
@@ -896,8 +896,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         tag: "03 · End-to-End Incident & Status Sync",
         scenario: "Customer-facing API outage during peak business hours",
         competitorExperience:
-          "Opsgenie alerts the team, while someone separately logs into Atlassian Statuspage to update affected components and manually writes updates throughout the outage.",
-        competitorOutcome: "Disconnected alerting and status tools",
+          "Opsgenie alerts the team. Customer updates need a separate Statuspage subscription, synced via integration or by hand, and the logs and traces that explain the outage sit in other vendors' tools.",
+        competitorOutcome: "Alerts, status, and telemetry split apart",
         oneuptimeExperience:
           "Detection, on-call paging, Slack/Teams war room, live telemetry investigation, customer status page updates, and postmortem documentation happen automatically inside OneUptime.",
         oneuptimeOutcome: "Unified response & instant customer clarity",
@@ -911,7 +911,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "On-Call Schedules, Rotations & Overrides",
             description:
               "Multi-layer rotations, follow-the-sun schedules, and vacation overrides",
-            productColumn: "Retiring into JSM",
+            productColumn: "Retiring Apr 2027 (JSM/Compass)",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -932,7 +932,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Live Incoming Call Routing",
             description:
               "Route direct inbound calls straight to active on-call schedules",
-            productColumn: "Basic",
+            productColumn: "Standard/Enterprise",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -991,14 +991,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Built-In Public & Private Status Pages",
             description:
               "Unlimited custom-domain pages and subscribers synced to live monitors",
-            productColumn: "Separate Atlassian Statuspage",
+            productColumn: "Internal only; public via Statuspage",
             oneuptimeColumn: "Built-in & Unlimited",
           },
           {
             title: "Jira, Slack & Teams Integration",
             description:
               "Bi-directional issue creation and chat-driven incident response",
-            productColumn: "Atlassian-centric",
+            productColumn: "tick",
             oneuptimeColumn: "Open ecosystem + 5,000+ workflows",
           },
           {
@@ -1012,10 +1012,10 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Migrate off Opsgenie cleanly before end-of-life without forcing engineers into Jira Service Management.",
-      "Recreate on-call schedules, escalation rules, and heartbeat checks via UI, REST API, or Terraform while running both systems in parallel.",
+      "Migrate off Opsgenie cleanly before support ends on April 5, 2027, without forcing engineers into Jira Service Management.",
+      "Bring users, teams, schedules, escalations, and services over with Import from another tool (Project Settings → Advanced → Import from another tool) and an Opsgenie API key with Read and Configuration access; nothing in Opsgenie changes, and you recreate heartbeats, routing rules, and overrides, which do not come over, while running both systems in parallel.",
       "Keep bi-directional Jira integration via OneUptime Workflows while gaining native Slack and Microsoft Teams incident response.",
-      "Retire separate uptime checkers and Atlassian Statuspage in the same migration with built-in monitors and unlimited status pages.",
+      "Retire separate uptime checkers and Atlassian Statuspage in the same migration with built-in monitors and unlimited status pages; the same importer brings Statuspage pages, components, and confirmed email subscribers over too.",
       "Connect OpenTelemetry pipelines so migrated alerts immediately carry live traces, logs, metrics, and AI root-cause analysis.",
       "Eliminate future vendor-sunset risk with an Apache 2.0 open-source core you can run on Cloud or self-host indefinitely.",
     ],
@@ -1047,7 +1047,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         question:
           "Can we run OneUptime in parallel with Opsgenie during migration?",
         answer:
-          "Yes. Route alerts from your existing monitoring stack to both Opsgenie and OneUptime via webhooks while validating rotations, escalation policies, and notifications team by team before switching off Opsgenie.",
+          "Yes. Import from another tool brings your Opsgenie users, teams, schedules, escalations, and services over without changing anything in Opsgenie. Then route alerts from your existing monitoring stack to both Opsgenie and OneUptime via webhooks, send a test page to each imported policy, and switch off Opsgenie notifications once OneUptime pages the right people.",
       },
       {
         question: "What else do we gain by moving from Opsgenie to OneUptime?",
@@ -1060,11 +1060,11 @@ export const IncidentResponseProducts: Dictionary<Product> = {
   squadcast: {
     productName: "Squadcast",
     group: "incident-response",
-    competitorArchetype: "Alerting & Incident Response Tool",
+    competitorArchetype: "Now SolarWinds Incident Response",
     heroHeadline:
-      "Beyond Squadcast. Unify incident response with full observability and AI.",
+      "Beyond Squadcast, now SolarWinds Incident Response. Unify on-call with full observability and AI.",
     tagline:
-      "Squadcast tracks alerts and SLOs from other tools. OneUptime monitors your entire stack, ingests OpenTelemetry telemetry, pinpoints root cause with AI, opens fix PRs, and manages incidents in one place.",
+      "SolarWinds acquired Squadcast in March 2025 and now sells it as SolarWinds Incident Response, fed by external tools or SolarWinds Observability. OneUptime monitors your stack itself, stores your OpenTelemetry data, pinpoints root cause with AI, opens fix PRs, and manages incidents in one place.",
     verdictSummary:
       "Move from an external alert aggregator to a unified, open-source platform covering detection, observability, AI fixes, on-call, and status pages.",
     cardHighlights: [
@@ -1088,7 +1088,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "Public & Private Status Pages",
         competitorStatus: "partial",
-        competitorLabel: "Basic status pages",
+        competitorLabel: "Public & private; no native probes",
         oneuptimeLabel: "Unlimited monitor-linked pages",
       },
       {
@@ -1099,22 +1099,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "missing",
-        competitorLabel: "No telemetry RCA or code PRs",
+        competitorStatus: "partial",
+        competitorLabel: "AI summaries; no fix PRs",
         oneuptimeLabel: "Telemetry + code RCA & fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Proprietary SaaS only",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Cannot monitor websites, APIs, servers, or containers directly—every incident starts from an external integration.",
-      "No built-in logs, metrics, traces, profiling, or RUM, forcing engineers to leave Squadcast the moment they start debugging.",
-      "No AI agent capable of reading live telemetry and code to open a pull request fix.",
-      "Closed-source SaaS only—cannot be audited, self-hosted, or run inside air-gapped networks.",
+      "Cannot monitor endpoints natively; alerts come from external tools or SolarWinds Observability.",
+      "Logs, metrics, and traces are not part of this product; SolarWinds sells them separately as SolarWinds Observability, so debugging happens in another product.",
+      "AI covers incident summaries, Incident Suggestions, and ML alert grouping, but no code or pull-request agent is documented.",
+      "Proprietary, vendor-hosted SaaS; no self-hosted or air-gapped edition offered.",
     ],
     oneuptimeAdvantages: [
       "Combines on-call, incident management, runbooks, and SLO tracking with native global/synthetic monitoring and OpenTelemetry observability.",
@@ -1123,15 +1123,15 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Open-source Apache 2.0 Community Edition deployable on Cloud, self-hosted Kubernetes/Docker, or air-gapped clusters.",
     ],
     productDescription:
-      "Squadcast focuses on SRE incident response, on-call scheduling, alert deduplication, and SLO tracking driven by external alerting webhooks. While useful as an alerting router, it leaves uptime monitoring, infrastructure health, OpenTelemetry telemetry, and deep root-cause debugging to other platforms.",
+      "SolarWinds acquired Squadcast in March 2025 and now sells it as SolarWinds Incident Response (formerly Squadcast). It focuses on on-call, deduplication, and SLOs, with postmortems, checklist runbooks, workflows, status pages, and AI incident summaries, fed by external tools or SolarWinds Observability. It runs no endpoint checks of its own, and logs, metrics, and traces live in SolarWinds Observability, sold separately, or with other vendors.",
     competitorFocus:
-      "Alert aggregation and on-call management requiring separate monitoring, APM, log, and infrastructure tools.",
+      "On-call, deduplication, and SLOs fed by external tools or SolarWinds Observability, which SolarWinds sells separately.",
     oneUptimeDescription:
       "OneUptime brings SRE incident response together with native monitoring, OpenTelemetry logs/metrics/traces/profiling/RUM, Kubernetes and cloud observability, unlimited status pages, visual workflows, and an AI agent that diagnoses root cause and opens fix pull requests.",
     oneuptimeFocus:
       "Complete SRE reliability and observability in one open-source, AI-native platform.",
     description:
-      "Squadcast routes alerts from external monitoring tools into on-call workflows. OneUptime delivers the full reliability loop in one open-source platform: native uptime and synthetic monitoring, OpenTelemetry logs, metrics, and traces, on-call scheduling with live call routing, unlimited status pages, and an AI agent that diagnoses outages and opens fix PRs.",
+      "SolarWinds Incident Response (formerly Squadcast) focuses on on-call, deduplication, and SLOs, fed by external tools or SolarWinds Observability. OneUptime delivers the full reliability loop in one open-source platform: native uptime and synthetic monitoring, OpenTelemetry logs, metrics, and traces, on-call scheduling with live call routing, unlimited status pages, and an AI agent that diagnoses outages and opens fix PRs.",
     descriptionLine2:
       "Stop jumping between Squadcast and separate observability tools every time an alert fires. Keep detection, diagnosis, communication, and resolution under one roof.",
     price: "",
@@ -1193,7 +1193,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Upstream cloud networking hiccup triggers cascading service alerts",
         competitorExperience:
-          "Squadcast deduplicates webhooks based on text rules, but responders still cannot inspect live topology or network probe results inside the platform.",
+          "Squadcast groups alerts with rules and ML and maps dependencies in its Service Graph, but probe results and telemetry live elsewhere, so responders leave the tool to find the upstream cause.",
         competitorOutcome: "Deduplicated alerts, missing root context",
         oneuptimeExperience:
           "OneUptime groups alerts with live service topology, multi-location probe traces, and correlated infrastructure metrics so teams see the single upstream cause immediately.",
@@ -1204,8 +1204,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Enterprise customer requires telemetry and incident data to stay in-VPC",
         competitorExperience:
-          "Squadcast runs strictly as a proprietary cloud service with no self-hosted or air-gapped deployment model.",
-        competitorOutcome: "Cannot satisfy strict in-boundary policies",
+          "SolarWinds Incident Response is vendor-hosted SaaS; no self-hosted or air-gapped edition is offered.",
+        competitorOutcome: "No in-boundary deployment offered",
         oneuptimeExperience:
           "Deploy OneUptime directly inside your own Kubernetes cluster with full Apache 2.0 transparency, SAML/OIDC SSO, and optional air-gapped operation.",
         oneuptimeOutcome: "Full infrastructure & data sovereignty",
@@ -1233,7 +1233,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Live Incoming Call Routing",
             description:
               "Direct inbound phone hotline routed to active on-call responders",
-            productColumn: "Limited",
+            productColumn: "Enterprise add-on",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -1247,7 +1247,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Postmortems, Runbooks & Workflows",
             description:
               "Automated timelines, executable runbooks, and 5,000+ workflow integrations",
-            productColumn: "tick",
+            productColumn: "Checklist runbooks + workflows",
             oneuptimeColumn: "tick",
           },
         ],
@@ -1287,7 +1287,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "AI Root-Cause Investigation & Fix PRs",
             description:
               "Inspects live telemetry + deploys and opens GitHub/GitLab fix pull requests",
-            productColumn: "",
+            productColumn: "AI summaries; no fix PRs",
             oneuptimeColumn: "Built-in",
           },
         ],
@@ -1299,7 +1299,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Public & Private Status Pages",
             description:
               "Unlimited custom-domain pages and subscribers synced to live monitors",
-            productColumn: "Basic",
+            productColumn: "Public & private; no native probes",
             oneuptimeColumn: "Unlimited + Monitor-linked",
           },
           {
@@ -1324,14 +1324,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Replace external monitoring checkers and status pages at the same time so incidents open with full diagnostic context.",
       "Stream existing OpenTelemetry logs, metrics, and traces into OneUptime to correlate telemetry with on-call policies.",
       "Connect Slack, Microsoft Teams, Jira, and GitHub/GitLab natively through OneUptime Workflows.",
-      "Enable OneUptime AI to move from manual alert triage to automated root-cause reports and fix PRs.",
+      "Enable OneUptime AI to go beyond incident summaries to root-cause reports from native telemetry and fix PRs.",
       "Choose between managed OneUptime Cloud or self-hosted Kubernetes/Docker with full API compatibility.",
     ],
     faq: [
       {
         question: "How does OneUptime compare to Squadcast?",
         answer:
-          "Squadcast focuses on alert routing, on-call schedules, and incident response fed by external monitoring tools. OneUptime includes all of those incident response capabilities inside a complete, open-source observability platform—adding native uptime and synthetic monitoring, OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, unlimited status pages, and AI root-cause fix PRs.",
+          "SolarWinds Incident Response (formerly Squadcast) focuses on on-call, deduplication, and SLOs, fed by external tools or SolarWinds Observability. OneUptime includes all of those incident response capabilities inside a complete, open-source observability platform—adding native uptime and synthetic monitoring, OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
         question:
@@ -1353,12 +1353,12 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "Can we self-host OneUptime on our own infrastructure?",
         answer:
-          "Yes. Unlike Squadcast's SaaS-only model, OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) deploys on Docker Compose or Kubernetes via our signed Helm chart, and supports completely air-gapped operation.",
+          "Yes. Squadcast is vendor-hosted SaaS with no self-hosted edition offered, while OneUptime's Apache 2.0 Community Edition (including SAML and OIDC SSO) deploys on Docker Compose or Kubernetes via our signed Helm chart, and supports completely air-gapped operation.",
       },
       {
         question: "How does migration from Squadcast work?",
         answer:
-          "Recreate your teams, rotations, and escalation rules via UI, REST API, or Terraform, mirror alert webhooks during parallel verification, and cut over smoothly service by service with zero alerting gaps.",
+          "Recreate your teams, rotations, and escalation rules via UI, REST API, or Terraform, mirror alert webhooks during parallel verification, and cut over service by service once each team is paged from OneUptime.",
       },
     ],
   },
@@ -1370,7 +1370,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     heroHeadline:
       "Beyond FireHydrant. Connect runbooks directly to live telemetry and AI fixes.",
     tagline:
-      "FireHydrant orchestrates incident checklists and service catalogs after an external tool alerts. OneUptime brings monitoring, OpenTelemetry observability, runbooks, status pages, and AI root-cause PRs into one platform.",
+      "FireHydrant, now part of Freshworks, automates incident runbooks, on-call, and status pages around alerts from other tools. OneUptime brings monitoring, OpenTelemetry observability, runbooks, status pages, and AI root-cause PRs into one platform.",
     verdictSummary:
       "Unify service catalogs, runbooks, and incident workflows with real-time monitoring, full-stack telemetry, and AI code remediation.",
     cardHighlights: [
@@ -1381,8 +1381,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
-        competitorStatus: "missing",
-        competitorLabel: "Requires external monitors",
+        competitorStatus: "partial",
+        competitorLabel: "Heartbeats only; no uptime probes",
         oneuptimeLabel: "Built-in global & private probes",
       },
       {
@@ -1394,7 +1394,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "Public & Private Status Pages",
         competitorStatus: "partial",
-        competitorLabel: "Basic, manual updates",
+        competitorLabel: "Incident/runbook-driven; no probes",
         oneuptimeLabel: "Unlimited, monitor-synchronized",
       },
       {
@@ -1406,21 +1406,21 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "AI Root-Cause & Fix PRs",
         competitorStatus: "partial",
-        competitorLabel: "Retrospective & summary AI",
+        competitorLabel: "Live & retro AI summaries; no fix PRs",
         oneuptimeLabel: "Live telemetry RCA + fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Proprietary SaaS only",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Service catalog entries are static metadata unless wired up manually—there is no native monitoring or distributed tracing feeding live service health.",
+      "The service catalog syncs from Backstage or OpsLevel and links change events, but no native monitoring or distributed tracing feeds it live service health.",
       "Zero built-in logs, metrics, traces, profiling, or infrastructure telemetry; engineers still jump to external observability stacks to find root cause.",
-      "Runbooks orchestrate administrative tasks (opening channels, creating tickets) rather than pairing with live telemetry diagnosis and automated code fixes.",
-      "Proprietary SaaS only with no open-source core, self-hosting, or air-gapped deployment capability.",
+      "Runbooks automate coordination and webhooks, without native telemetry diagnosis or fix PRs.",
+      "Proprietary, vendor-hosted SaaS with US and EU instances; no open-source core or self-hosted edition offered.",
     ],
     oneuptimeAdvantages: [
       "Live Service Catalog & Topology Maps populated directly from real OpenTelemetry spans, monitors, and infrastructure discovery.",
@@ -1429,7 +1429,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Open-source Apache 2.0 Community Edition with self-hosted Kubernetes/Docker and air-gapped deployment freedom.",
     ],
     productDescription:
-      "FireHydrant combines incident response workflows, runbook automation, a service catalog, and on-call signals for SRE organizations. Because it lacks built-in monitoring and observability telemetry, its service catalog and runbooks stay disconnected from the live logs, traces, and metrics engineers rely on to actually resolve incidents.",
+      "FireHydrant (now part of Freshworks, which is integrating it into Freshservice) combines incident response workflows, runbooks with webhook steps, a service catalog synced from Backstage or OpsLevel, Signals on-call, status pages, and AI summaries. Because it offers heartbeats but no endpoint probes, and stores no logs, metrics, or traces, responders still diagnose incidents in external observability tools.",
     competitorFocus:
       "Incident workflow orchestration and service catalogs dependent on external monitoring and observability suites.",
     oneUptimeDescription:
@@ -1437,18 +1437,18 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     oneuptimeFocus:
       "Live service reliability where monitoring, telemetry, topology, runbooks, status pages, and AI code fixes work as one system.",
     description:
-      "FireHydrant automates incident coordination and runbooks, but relies on external platforms to detect failures and debug production systems. OneUptime brings service catalogs, automated runbooks, on-call scheduling, and incident workflows together with built-in uptime monitoring, OpenTelemetry logs, metrics, and traces, unlimited status pages, and AI root-cause fix PRs.",
+      "FireHydrant (now part of Freshworks) automates incident coordination and runbooks, but relies on external platforms for endpoint monitoring and for the telemetry needed to debug production systems. OneUptime brings service catalogs, automated runbooks, on-call scheduling, and incident workflows together with built-in uptime monitoring, OpenTelemetry logs, metrics, and traces, unlimited status pages, and AI root-cause fix PRs.",
     descriptionLine2:
-      "Replace static service catalogs and fragmented incident tooling with a live, telemetry-backed reliability platform you can run on Cloud or self-host.",
+      "Replace catalog-only service views and fragmented incident tooling with a live, telemetry-backed reliability platform you can run on Cloud or self-host.",
     price: "",
     oneuptimePrice: "",
     annualSavings: "",
     lastUpdated: "2026",
     keyDifferences: [
       {
-        title: "Live Service Topology—Not Static Catalog Entries",
+        title: "Live Service Topology, Not Just Catalog Entries",
         description:
-          "OneUptime maps real request paths, error rates, and latency between services automatically from OpenTelemetry traces and monitors—so responders see live blast radius instantly.",
+          "OneUptime maps real request paths, error rates, and latency between services automatically from OpenTelemetry traces and monitors—so responders see the live blast radius.",
         icon: "observability",
       },
       {
@@ -1460,7 +1460,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         title: "AI Root Cause + Fix PRs Across Telemetry and Code",
         description:
-          "Instead of summarizing ticket fields after the fact, OneUptime AI analyzes live spans, logs, metrics, and recent releases to explain root cause and open a pull request fix.",
+          "FireHydrant's AI writes live incident summaries, retrospectives, and status drafts. OneUptime AI goes further, analyzing the spans, logs, metrics, and recent releases OneUptime stores to explain root cause and open a pull request fix on GitHub, GitLab, Forgejo, or Gitea (a fix branch on any other Git server).",
         icon: "ai",
       },
       {
@@ -1470,7 +1470,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         icon: "unified",
       },
       {
-        title: "Unlimited Automatic Status Pages",
+        title: "Status Pages Driven by Monitor Health",
         description:
           "Keep internal stakeholders and public customers updated automatically from real monitor health across unlimited custom-domain status pages and unlimited subscribers.",
         icon: "status-page",
@@ -1488,8 +1488,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Downstream cache latency slows three customer-facing services simultaneously",
         competitorExperience:
-          "FireHydrant's runbook opens a Slack channel and links static catalog owners, while responders manually jump into external tracing tools to discover which downstream dependency is actually failing.",
-        competitorOutcome: "Static catalog lags behind live failures",
+          "FireHydrant's runbook opens a Slack channel and pulls owners and recent changes from its synced catalog, but with no live health data, responders jump into external tracing tools to find which downstream dependency is failing.",
+        competitorOutcome: "Catalog shows owners, not live health",
         oneuptimeExperience:
           "OneUptime's live topology highlights the degraded Redis cluster edge immediately, attaches failing traces and metrics to the incident, pages the owning team, and runs OneUptime AI to pinpoint the exact query regression.",
         oneuptimeOutcome: "Live blast-radius map + AI root cause",
@@ -1499,7 +1499,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "High-severity incident requires coordinated runbook steps and customer transparency",
         competitorExperience:
-          "Runbooks trigger administrative updates in Slack and Jira, while engineers still check external uptime monitors and manually confirm recovery before clearing status pages.",
+          "Runbooks automate Slack, Jira, webhook, and status page steps, but recovery evidence comes from external uptime monitors, so engineers confirm it in another tool before resolving the incident.",
         competitorOutcome: "Manual verification across external tools",
         oneuptimeExperience:
           "OneUptime runbooks, Slack/Teams commands, live monitor verification, and automatic public/private status page updates operate on one real-time health state.",
@@ -1510,8 +1510,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Security team mandates full code auditability and in-region self-hosting",
         competitorExperience:
-          "FireHydrant is a closed SaaS platform with no option to deploy inside your own cluster or air-gapped enclave.",
-        competitorOutcome: "Blocked by SaaS-only architecture",
+          "FireHydrant is vendor-hosted SaaS with US and EU instances; no self-hosted or air-gapped edition is offered.",
+        competitorOutcome: "No in-cluster deployment offered",
         oneuptimeExperience:
           "Run OneUptime inside your own Kubernetes cluster with Apache 2.0 transparency, SAML/OIDC SSO, private network probes, and local LLM support.",
         oneuptimeOutcome: "Passes strict sovereignty reviews cleanly",
@@ -1525,7 +1525,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Service Catalog & Live Topology Maps",
             description:
               "Track services, ownership, dependencies, and real-time request health",
-            productColumn: "Static service catalog",
+            productColumn: "Synced catalog; no live health",
             oneuptimeColumn: "Catalog + Live OTel Topology",
           },
           {
@@ -1565,7 +1565,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Uptime, API & Synthetic Monitoring",
             description:
               "Global and private checks for websites, APIs, certs, and user journeys",
-            productColumn: "",
+            productColumn: "Heartbeats only",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -1586,7 +1586,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix PRs",
             description:
               "Correlates live telemetry + commits and opens reviewed GitHub/GitLab PRs",
-            productColumn: "Retrospective summaries",
+            productColumn: "Live & retro AI summaries",
             oneuptimeColumn: "Live Telemetry RCA + Fix PRs",
           },
         ],
@@ -1598,7 +1598,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Public & Private Status Pages",
             description:
               "Unlimited pages and subscribers automatically driven by monitors",
-            productColumn: "Manual updates",
+            productColumn: "Incident/runbook-driven; no probes",
             oneuptimeColumn: "Monitor-linked & Unlimited",
           },
           {
@@ -1619,9 +1619,9 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
     ],
     migrationBenefits: [
-      "Import your service catalog, team ownership, and on-call schedules via API or Terraform while running in parallel.",
-      "Replace administrative runbooks with telemetry-aware OneUptime Runbooks and Workflows connected to live monitors.",
-      "Stream OpenTelemetry spans into OneUptime to turn static service entries into live dependency topology maps.",
+      "Recreate your service catalog, team ownership, and on-call schedules via the REST API or Terraform while running in parallel.",
+      "Rebuild your runbooks as telemetry-aware OneUptime Runbooks and Workflows connected to live monitors.",
+      "Stream OpenTelemetry spans into OneUptime to turn service entries into live dependency topology maps.",
       "Connect Slack, Microsoft Teams, Jira, and GitHub/GitLab natively without rebuilding team habits.",
       "Consolidate separate monitoring and status page tools into one unified system during your transition.",
       "Gain the option to deploy on Cloud, self-hosted Kubernetes, or air-gapped environments anytime.",
@@ -1630,7 +1630,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "How does OneUptime compare to FireHydrant?",
         answer:
-          "FireHydrant focuses on incident orchestration, service catalogs, and runbooks fed by external tools. OneUptime includes service catalogs, live OpenTelemetry topology maps, automated runbooks, on-call scheduling, and incident workflows—plus native uptime and synthetic monitoring, full-stack logs/metrics/traces/profiling/RUM, unlimited status pages, and an AI agent that diagnoses root cause and opens fix pull requests.",
+          "FireHydrant (now part of Freshworks) focuses on incident orchestration, a synced service catalog, and runbooks fed by external tools. OneUptime includes service catalogs, live OpenTelemetry topology maps, automated runbooks, on-call scheduling, and incident workflows—plus native uptime and synthetic monitoring, full-stack logs/metrics/traces/profiling/RUM, unlimited status pages, and an AI agent that diagnoses root cause and opens fix pull requests.",
       },
       {
         question:
@@ -1641,7 +1641,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "How is OneUptime's service catalog better?",
         answer:
-          "In OneUptime, every service in your catalog connects live to its uptime monitors, OpenTelemetry traces, logs, metrics, error tracking, dependencies, on-call owners, and status page components—giving responders real-time health instead of stale documentation.",
+          "In OneUptime, every service in your catalog connects live to its uptime monitors, OpenTelemetry traces, logs, metrics, error tracking, dependencies, on-call owners, and status page components—giving responders real-time health next to ownership, not just catalog metadata.",
       },
       {
         question:
@@ -1657,7 +1657,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "Can we migrate from FireHydrant incrementally?",
         answer:
-          "Yes. Teams typically migrate service by service—mirroring alert webhooks and schedules in OneUptime, connecting OpenTelemetry telemetry, and cutting over smoothly with zero downtime.",
+          "Yes. Teams typically migrate service by service—mirroring alert webhooks and schedules in OneUptime, connecting OpenTelemetry telemetry, and switching off the old paging once OneUptime pages the right people.",
       },
     ],
   },
@@ -1665,11 +1665,11 @@ export const IncidentResponseProducts: Dictionary<Product> = {
   rootly: {
     productName: "Rootly",
     group: "incident-response",
-    competitorArchetype: "Slack Incident & Workflow Platform",
+    competitorArchetype: "Chat-Native Incident & Workflow Platform",
     heroHeadline:
-      "Beyond Rootly. AI that reads live telemetry and opens the fix PR.",
+      "Beyond Rootly. AI that reads telemetry it stores itself and opens the fix PR.",
     tagline:
-      "Rootly automates Slack incident workflows and connects to external monitors via integrations. OneUptime owns the monitoring, OpenTelemetry telemetry, on-call, status pages, and AI code fixes in one open-source platform.",
+      "Rootly automates incident workflows in Slack and Microsoft Teams and connects to external monitors via integrations. OneUptime owns the monitoring, OpenTelemetry telemetry, on-call, status pages, and AI code fixes in one open-source platform.",
     verdictSummary:
       "Get automated incident workflows plus native monitoring, full-stack OpenTelemetry observability, and an AI agent that fixes root causes in code.",
     cardHighlights: [
@@ -1680,8 +1680,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     scorecard: [
       {
         pillar: "Monitoring & Synthetics",
-        competitorStatus: "missing",
-        competitorLabel: "Requires external tools",
+        competitorStatus: "partial",
+        competitorLabel: "Heartbeats only; no probes",
         oneuptimeLabel: "Built-in global & private probes",
       },
       {
@@ -1693,7 +1693,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "Public & Private Status Pages",
         competitorStatus: "partial",
-        competitorLabel: "Incident-triggered only",
+        competitorLabel: "Incident/workflow/API updates; no probes",
         oneuptimeLabel: "Monitor-linked, unlimited pages",
       },
       {
@@ -1711,15 +1711,16 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Proprietary SaaS only",
+        competitorLabel:
+          "Proprietary SaaS; only connectors and agents run in your network",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "No built-in uptime monitoring, synthetic checks, or OpenTelemetry storage—every diagnostic depends on chaining external observability vendors.",
+      "Monitoring stops at heartbeats: no endpoint probes, synthetic checks, or OpenTelemetry storage, so every diagnostic depends on external observability vendors.",
       "AI SRE capabilities depend on fragile cross-vendor API connectors rather than querying a unified native telemetry graph.",
-      "Status pages cannot monitor endpoints on their own without third-party uptime tools.",
-      "Proprietary SaaS only—no open-source auditability, self-hosting, or air-gapped deployment path.",
+      "Status pages update by hand, by workflow, or via API; with no probes of its own, endpoint health has to come from third-party uptime tools.",
+      "Proprietary SaaS; only connectors and agents (the Edge Connector and Private Agent) run inside your network.",
     ],
     oneuptimeAdvantages: [
       "First-party telemetry graph: OneUptime AI queries native traces, logs, metrics, exceptions, profiles, and deploys directly with zero connector lag—and opens reviewed fix PRs.",
@@ -1728,7 +1729,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Apache 2.0 Community Edition deployable on Cloud, self-hosted Kubernetes/Docker, or completely air-gapped networks with local LLMs.",
     ],
     productDescription:
-      "Rootly streamlines incident management, Slack workflows, retrospectives, and on-call coordination, layered with AI assistance over third-party observability integrations. Because Rootly does not provide its own monitoring probes or OpenTelemetry engine, teams still operate separate APM, logging, and uptime vendors alongside it.",
+      "Rootly streamlines incident management, Slack and Teams workflows, retrospectives, and on-call coordination, layered with AI assistance over third-party observability integrations. Because Rootly does not provide its own monitoring probes or OpenTelemetry engine, teams still operate separate APM, logging, and uptime vendors alongside it.",
     competitorFocus:
       "Incident workflow automation layered on top of external monitoring and observability vendors.",
     oneUptimeDescription:
@@ -1736,7 +1737,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     oneuptimeFocus:
       "First-party observability, incident automation, and AI root-cause remediation in one unified platform.",
     description:
-      "Rootly automates Slack incident workflows and bridges external observability vendors. OneUptime delivers automated incident workflows, on-call rotations, and retrospectives inside a complete open-source observability platform—with native monitoring, OpenTelemetry logs, metrics, and traces, unlimited status pages, and an AI agent that diagnoses live telemetry and opens fix pull requests.",
+      "Rootly automates incident workflows in Slack and Microsoft Teams and bridges external observability vendors. OneUptime delivers automated incident workflows, on-call rotations, and retrospectives inside a complete open-source observability platform—with native monitoring, OpenTelemetry logs, metrics, and traces, unlimited status pages, and an AI agent that diagnoses live telemetry and opens fix pull requests.",
     descriptionLine2:
       "Why bolt an incident orchestrator onto four separate monitoring vendors when one unified platform detects, diagnoses, fixes, and communicates natively?",
     price: "",
@@ -1753,7 +1754,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         title: "One Unified Platform Instead of Fragile Glue",
         description:
-          "Replace Rootly plus separate uptime monitors, APM, log management, and status page vendors with one cohesive platform where every signal shares the same timeline.",
+          "Replace Rootly plus separate uptime monitors, APM, and log management vendors with one cohesive platform where every signal shares the same timeline.",
         icon: "unified",
       },
       {
@@ -1787,8 +1788,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Production error rate jumps 10x after a microservice deployment",
         competitorExperience:
-          "Rootly coordinates the Slack channel and attempts to pull context across third-party APM and log connectors, while engineers still open external tools to trace spans, inspect flamegraphs, and author the fix.",
-        competitorOutcome: "Fragmented AI context across external silos",
+          "Rootly coordinates the Slack channel while its AI SRE pulls evidence through third-party connectors to tools like Datadog, Grafana, New Relic, or Splunk and hands the fix to a coding agent such as Claude Code, Codex, Cursor, or Devin for a pull request; the telemetry itself stays in those outside tools.",
+        competitorOutcome: "AI evidence held in outside tools",
         oneuptimeExperience:
           "OneUptime catches the error spike natively, correlates the exact failing trace waterfall, stack trace, and deploy commit inside one database, and OneUptime AI opens a pull request fix with cited evidence.",
         oneuptimeOutcome: "Native telemetry diagnosis straight to fix PR",
@@ -1798,7 +1799,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Platform team wants one unified source of truth across SRE and development",
         competitorExperience:
-          "Teams still maintain separate vendors for uptime checks, logs, traces, infrastructure monitoring, and customer status pages alongside Rootly.",
+          "Teams still maintain separate vendors for uptime checks, logs, traces, and infrastructure monitoring alongside Rootly.",
         competitorOutcome: "Multiple vendors, dashboards & alert pipelines",
         oneuptimeExperience:
           "Developers and SREs share one OpenTelemetry-native platform for monitoring, logs, metrics, traces, on-call, incidents, runbooks, and status pages.",
@@ -1809,8 +1810,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Enterprise security prohibits sending production logs or code context to third-party SaaS AI",
         competitorExperience:
-          "Rootly is closed SaaS with no self-hosted cluster deployment or in-cluster air-gapped LLM execution.",
-        competitorOutcome: "Blocked for sensitive or air-gapped workloads",
+          "Rootly is proprietary SaaS. Its Edge Connector and Private Agent run inside your network and its AI can route through your own Azure OpenAI, but the platform itself runs in Rootly's cloud, with no self-hosted or air-gapped edition offered.",
+        competitorOutcome: "Platform runs outside your boundary",
         oneuptimeExperience:
           "Self-host OneUptime on Kubernetes with secret redaction enforced before every model call, or point OneUptime AI directly at your own in-cluster Ollama or vLLM deployment.",
         oneuptimeOutcome: "Zero data leaves your security boundary",
@@ -1857,7 +1858,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Uptime, API & Synthetic Monitoring",
             description:
               "Global and private checks for websites, APIs, certs, and user flows",
-            productColumn: "",
+            productColumn: "Heartbeats only",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -1878,14 +1879,14 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix PRs",
             description:
               "First-party telemetry RCA with evidence citations and GitHub/GitLab fix PRs",
-            productColumn: "External connector AI",
+            productColumn: "Via connectors; PRs via coding agents",
             oneuptimeColumn: "Native Telemetry RCA + Fix PRs",
           },
           {
             title: "Local / BYO LLM & MCP Server",
             description:
               "Bring your own keys or local in-cluster models plus IDE MCP server",
-            productColumn: "Hosted SaaS AI",
+            productColumn: "MCP server; Azure OpenAI option",
             oneuptimeColumn: "BYO LLM, Local AI & MCP",
           },
         ],
@@ -1897,7 +1898,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Monitor-Driven Status Pages",
             description:
               "Unlimited public & private pages with unlimited subscribers",
-            productColumn: "Incident-driven only",
+            productColumn: "Incident/workflow/API updates; no probes",
             oneuptimeColumn: "Monitor-linked & Unlimited",
           },
           {
@@ -1919,8 +1920,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     ],
     migrationBenefits: [
       "Connect Slack, Microsoft Teams, Jira, and GitHub/GitLab quickly and replicate your incident workflows visually.",
-      "Run OneUptime alongside Rootly via inbound webhooks during cutover so teams migrate with zero risk.",
-      "Replace external monitoring checkers and status pages at the same time to eliminate vendor handoffs.",
+      "Run OneUptime alongside Rootly via inbound webhooks during cutover, so every team verifies its paging before it switches.",
+      "Replace external monitoring checkers at the same time, and drive your status pages from the same monitors, to eliminate vendor handoffs.",
       "Stream OpenTelemetry logs, metrics, and traces directly into OneUptime to power first-party AI investigations.",
       "Point OneUptime AI at your preferred LLM provider—or an in-cluster model—with built-in secret redaction.",
       "Keep full deployment freedom between OneUptime Cloud and self-hosted Kubernetes.",
@@ -1929,7 +1930,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "How is OneUptime different from Rootly?",
         answer:
-          "Rootly orchestrates incident workflows in Slack and pulls context from third-party observability tools. OneUptime combines incident workflows, on-call rotations, and retrospectives with built-in uptime monitoring, full-stack OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, unlimited status pages, and an AI agent that diagnoses live telemetry and opens fix PRs.",
+          "Rootly orchestrates incident workflows in Slack and Microsoft Teams, and its AI SRE pulls context from third-party observability tools and hands fixes to coding agents. OneUptime combines incident workflows, on-call rotations, and retrospectives with built-in uptime monitoring, full-stack OpenTelemetry logs, metrics, traces, profiling, RUM, infrastructure monitoring, unlimited status pages, and an AI agent that diagnoses live telemetry and opens fix PRs.",
       },
       {
         question: "Why does native telemetry matter for AI incident response?",
@@ -1955,7 +1956,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "How easy is it to transition from Rootly?",
         answer:
-          "Teams connect Slack or Teams, import schedules and workflows via UI, REST API, or Terraform, and verify alerts in parallel before retiring Rootly and any standalone monitoring tools.",
+          "Teams connect Slack or Teams, recreate schedules and workflows via the UI, REST API, or Terraform, and verify alerts in parallel before retiring Rootly and any standalone monitoring tools.",
       },
     ],
   },
@@ -1967,9 +1968,9 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     heroHeadline:
       "Beyond xMatters. Modern observability, incident response, and AI in one stack.",
     tagline:
-      "xMatters focuses on legacy enterprise alert routing and Flow Designer webhooks. OneUptime gives engineering teams native monitoring, OpenTelemetry observability, modern on-call, status pages, and AI root-cause PRs.",
+      "xMatters focuses on enterprise alert routing, on-call, and Flow Designer integrations. OneUptime gives engineering teams native monitoring, OpenTelemetry observability, on-call, monitor-driven status pages, and AI root-cause PRs.",
     verdictSummary:
-      "Replace legacy notification routing with a fast, open-source, AI-native observability and reliability platform built for modern engineering.",
+      "Replace enterprise notification routing with a fast, open-source, AI-native observability and reliability platform built for engineering teams.",
     cardHighlights: [
       "Modern SRE UX & Visual Workflows",
       "Full OpenTelemetry Observability",
@@ -1985,13 +1986,13 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         pillar: "On-Call, Alerting & Flows",
         competitorStatus: "core",
-        competitorLabel: "Legacy notification hub",
+        competitorLabel: "Enterprise alerting & on-call",
         oneuptimeLabel: "Modern on-call, live calls & workflows",
       },
       {
         pillar: "Public & Private Status Pages",
-        competitorStatus: "missing",
-        competitorLabel: "Not included",
+        competitorStatus: "partial",
+        competitorLabel: "Advanced plan only",
         oneuptimeLabel: "Unlimited public & private pages",
       },
       {
@@ -2002,22 +2003,22 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       },
       {
         pillar: "AI Root-Cause & Fix PRs",
-        competitorStatus: "missing",
-        competitorLabel: "No telemetry RCA or PRs",
+        competitorStatus: "partial",
+        competitorLabel: "AI cause hints; no fix PRs",
         oneuptimeLabel: "Telemetry + code RCA & fix PRs",
       },
       {
         pillar: "Open Source, Self-Host & Air-Gap",
         competitorStatus: "missing",
-        competitorLabel: "Closed proprietary SaaS",
+        competitorLabel: "Vendor-hosted SaaS; no self-hosted edition offered",
         oneuptimeLabel: "Apache 2.0, Helm & air-gapped",
       },
     ],
     competitorLimitations: [
-      "Built as a legacy enterprise notification router—lacks native monitoring, distributed tracing, log analytics, and infrastructure observability.",
-      "Heavy administrative setup in Flow Designer just to stitch together basic alert-to-incident workflows across external tools.",
-      "No built-in public or private status pages for customer and stakeholder transparency during outages.",
-      "Closed-source Everbridge SaaS with no open-source transparency, self-hosting, or air-gapped cluster deployment.",
+      "Built as an enterprise notification router—lacks native monitoring, distributed tracing, log analytics, and infrastructure observability.",
+      "Alert sources connect via prebuilt or custom Flow Designer integrations, and detection depends on those external tools because xMatters runs no checks of its own.",
+      "Internal and public status pages come only with the Advanced plan, and with no native monitoring behind them, component health depends on alerts from external tools.",
+      "Proprietary Everbridge SaaS hosted on Google Cloud; no self-hosted or air-gapped edition offered.",
     ],
     oneuptimeAdvantages: [
       "Intuitive modern engineering UX: launch monitors, on-call rotations, live call routing, status pages, and visual workflows in minutes.",
@@ -2026,15 +2027,15 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Open-source Apache 2.0 Community Edition deployable on Cloud, self-hosted Kubernetes/Docker, or air-gapped networks with full enterprise compliance.",
     ],
     productDescription:
-      "xMatters (part of Everbridge) is an enterprise alert routing and workflow tool built to dispatch notifications from external monitoring and ITSM systems. While capable of complex routing trees, it lacks native monitoring, observability telemetry, customer status pages, and modern AI-driven root-cause remediation.",
+      "Everbridge xMatters is an enterprise alerting, on-call, and workflow tool built to dispatch notifications from external monitoring and ITSM systems, with an Incident Console, status pages on its Advanced plan, and AI root-cause suggestions. It runs no endpoint checks, stores no logs, metrics, or traces, and its AI does not open fix pull requests.",
     competitorFocus:
-      "Enterprise alert dispatch and notification flows relying on separate monitoring, observability, and status page vendors.",
+      "Enterprise alert dispatch and notification flows relying on separate monitoring and observability vendors.",
     oneUptimeDescription:
       "OneUptime replaces fragmented enterprise notification glue with one modern, open-source reliability platform: native monitoring, full-stack OpenTelemetry observability, on-call scheduling with live call routing, automated workflows and runbooks, unlimited status pages, and an AI agent that diagnoses root cause and opens fix PRs.",
     oneuptimeFocus:
       "Modern end-to-end observability, incident response, and AI automation with enterprise governance and deployment freedom.",
     description:
-      "xMatters routes notifications from external tools through legacy enterprise workflows. OneUptime replaces notification silos with one modern, open-source platform combining native monitoring, full-stack OpenTelemetry observability, on-call scheduling and live call routing, visual workflows, unlimited status pages, and AI root-cause fix pull requests.",
+      "xMatters routes notifications from external tools through enterprise workflows. OneUptime replaces notification silos with one open-source platform combining native monitoring, full-stack OpenTelemetry observability, on-call scheduling and live call routing, visual workflows, unlimited status pages, and AI root-cause fix pull requests.",
     descriptionLine2:
       "Give engineering teams a fast, unified reliability platform while giving enterprise security teams ISO 27001, SOC 2 Type II, self-hosting, and air-gapped control.",
     price: "",
@@ -2045,23 +2046,23 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         title: "Full Reliability & Observability—Not Just Notifications",
         description:
-          "Replace alert dispatchers plus separate uptime monitors, APM tools, and status page portals with one unified platform that detects, diagnoses, and resolves outages.",
+          "Replace alert dispatchers plus separate uptime monitors and APM tools with one unified platform that detects, diagnoses, and resolves outages.",
         icon: "unified",
       },
       {
         title: "AI Root-Cause Diagnosis & Pull Request Fixes",
         description:
-          "Move past static escalation trees. OneUptime AI investigates correlated traces, logs, metrics, and recent releases to explain what broke and open a reviewed fix PR.",
+          "xMatters' AI offers root-cause suggestions but opens no pull requests. OneUptime AI investigates the correlated traces, logs, metrics, and recent releases OneUptime stores to explain what broke and open a reviewed fix PR.",
         icon: "ai",
       },
       {
         title: "Clean Visual Workflows & Automated Runbooks",
         description:
-          "Build conditional triage, ChatOps, Jira/ServiceNow sync, and automated diagnostics visually across 5,000+ integrations without maintaining brittle legacy scripts.",
+          "Build conditional triage, ChatOps, Jira/ServiceNow sync, and automated diagnostics visually across 5,000+ integrations, triggered directly by native monitors and telemetry events.",
         icon: "automation",
       },
       {
-        title: "Native Public & Private Status Pages",
+        title: "Status Pages Synced to Live Monitors",
         description:
           "Publish unlimited public customer portals and SSO-protected internal stakeholder pages that stay synchronized automatically with live monitors and incidents.",
         icon: "status-page",
@@ -2081,12 +2082,12 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     ],
     workflowScenarios: [
       {
-        tag: "01 · Modernizing Legacy Alert Pipelines",
+        tag: "01 · Standardizing Alert Pipelines",
         scenario:
-          "Enterprise IT and SRE teams retire brittle Flow Designer scripts",
+          "Enterprise IT and SRE teams onboard new services and alert sources",
         competitorExperience:
-          "Every new service requires custom Flow Designer integrations to translate alerts from external monitoring tools into notifications, with no unified telemetry view for responders.",
-        competitorOutcome: "High maintenance, disconnected context",
+          "Alert sources connect via prebuilt or custom Flow Designer integrations that turn alerts from external monitoring tools into notifications, but responders get no unified telemetry view.",
+        competitorOutcome: "Alerts arrive without telemetry context",
         oneuptimeExperience:
           "Services send standard OpenTelemetry signals and attach directly to OneUptime monitors, on-call policies, visual workflows, and live topology maps automatically.",
         oneuptimeOutcome: "Standardized OTel onboarding in minutes",
@@ -2096,8 +2097,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Multi-region service disruption requires internal executive briefings and public updates",
         competitorExperience:
-          "xMatters blasts stakeholder emails, but there is no live self-serve status portal showing real-time component health or incident history.",
-        competitorOutcome: "Email blasts without a live source of truth",
+          "xMatters notifies stakeholders and, on its Advanced plan, can publish internal or public status pages, but with no native monitoring, component health on those pages depends on alerts from external tools.",
+        competitorOutcome: "Page health depends on outside tools",
         oneuptimeExperience:
           "OneUptime pairs instant multi-channel notifications with unlimited SSO-protected internal status pages and public customer status portals driven straight from live monitors.",
         oneuptimeOutcome: "Always-accurate stakeholder visibility",
@@ -2107,8 +2108,8 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         scenario:
           "Regulated enterprise requires zero external SaaS dependency for critical infrastructure",
         competitorExperience:
-          "xMatters operates as a proprietary external cloud service that cannot run inside isolated or air-gapped networks.",
-        competitorOutcome: "Locked out of air-gapped environments",
+          "xMatters is vendor-hosted SaaS on Google Cloud; no self-hosted or air-gapped edition is offered.",
+        competitorOutcome: "No air-gapped edition offered",
         oneuptimeExperience:
           "Deploy OneUptime behind your firewall or air gap via our signed Kubernetes Helm chart, private image registry, internal identity provider, and local AI models.",
         oneuptimeOutcome: "Full sovereignty on your own clusters",
@@ -2129,7 +2130,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Live Incoming Call Routing",
             description:
               "Route inbound support and emergency calls straight to on-call teams",
-            productColumn: "Basic",
+            productColumn: "Base & Advanced plans",
             oneuptimeColumn: "Built-in",
           },
           {
@@ -2176,7 +2177,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "AI Root-Cause Analysis & Fix PRs",
             description:
               "Diagnoses live telemetry + deploys and opens GitHub/GitLab fix PRs",
-            productColumn: "",
+            productColumn: "AI cause hints; no fix PRs",
             oneuptimeColumn: "Built-in",
           },
         ],
@@ -2188,7 +2189,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
             title: "Public & Private Status Pages",
             description:
               "Unlimited custom-domain pages and subscribers synced to live monitors",
-            productColumn: "",
+            productColumn: "Advanced plan only",
             oneuptimeColumn: "Built-in & Unlimited",
           },
           {
@@ -2217,7 +2218,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
     ],
     migrationBenefits: [
       "Run OneUptime alongside xMatters via webhooks and APIs while migrating schedules and workflows team by team.",
-      "Replace complex Flow Designer webhook scripts with clean visual workflows and native monitoring triggers.",
+      "Rebuild Flow Designer integrations as visual workflows with native monitoring triggers.",
       "Unify internal stakeholder updates and external customer transparency with built-in unlimited status pages.",
       "Bring existing OpenTelemetry instrumentation directly into OneUptime for instant trace, log, and metric correlation.",
       "Preserve enterprise governance with SAML/OIDC SSO, SCIM provisioning, RBAC, audit logs, and custom data residency.",
@@ -2227,7 +2228,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "Why switch from xMatters to OneUptime?",
         answer:
-          "xMatters focuses on routing alerts from external monitoring tools through legacy enterprise flows. OneUptime gives you modern on-call scheduling, live call routing, visual workflows, and ChatOps inside a complete open-source observability platform—adding native monitoring, OpenTelemetry logs, metrics, traces, infrastructure visibility, unlimited status pages, and AI root-cause fix PRs.",
+          "xMatters focuses on routing alerts from external monitoring tools through enterprise flows. OneUptime gives you on-call scheduling, live call routing, visual workflows, and ChatOps inside a complete open-source observability platform—adding native monitoring, OpenTelemetry logs, metrics, traces, infrastructure visibility, unlimited status pages, and AI root-cause fix PRs.",
       },
       {
         question: "Can OneUptime replace xMatters Flow Designer?",
@@ -2249,12 +2250,12 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       {
         question: "Does OneUptime include customer and internal status pages?",
         answer:
-          "Yes. OneUptime includes unlimited public and SSO-protected private status pages with unlimited subscribers that update automatically from your monitors and incidents—something xMatters does not provide.",
+          "Yes. OneUptime includes unlimited public and SSO-protected private status pages with unlimited subscribers that update automatically from your monitors and incidents. xMatters offers internal and public status pages on its Advanced plan, with no native monitoring behind them.",
       },
       {
         question: "How do teams migrate off xMatters safely?",
         answer:
-          "Import schedules and escalation policies through OneUptime's API or Terraform provider, dual-route alerts via webhooks during verification, and cut over smoothly without risking a single missed notification.",
+          "Recreate schedules and escalation policies through OneUptime's API or Terraform provider, dual-route alerts via webhooks during verification, and cut over once every escalation is verified.",
       },
     ],
   },
