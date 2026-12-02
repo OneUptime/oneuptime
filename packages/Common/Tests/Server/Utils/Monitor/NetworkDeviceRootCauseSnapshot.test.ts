@@ -74,6 +74,7 @@ function makeSnmpResponse(
   return {
     isOnline: true,
     responseTimeInMs: 2429,
+    failureCause: "",
     oidResponses: [],
     ...overrides,
   };
