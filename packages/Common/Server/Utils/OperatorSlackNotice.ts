@@ -605,7 +605,8 @@ export default class OperatorSlackNotice {
   /*
    * An amount in a currency's main unit as the messages show it: US dollars
    * as formatUsd writes them, "$76800 USD", and any other currency by its
-   * code, "76800 EUR".
+   * code, "76800 EUR" - the figure held to its unit by a no-break space, as
+   * formatUsd holds it.
    */
   private static formatAmount(amount: number, currency: string): string {
     const code: string = (currency || "").trim().toUpperCase();
@@ -622,7 +623,7 @@ export default class OperatorSlackNotice {
       ? amount.toString()
       : amount.toFixed(2);
 
-    return `${digits} ${code}`;
+    return `${digits}\u00A0${code}`;
   }
 
   // "Added $10 USD", "Deducted $10 USD" or "Set to $10 USD".

@@ -1204,8 +1204,8 @@ describe("OperatorSlackNotice.getRenewalInvoiceHoldText", () => {
       `*Project ID:* ${PROJECT_ID.toString()}`,
       "*Subscription:* sub_annual_001",
       "*Invoice:* in_renewal_2026_001",
-      "*Renewal Total:* $76800 USD",
-      "*Paid for the Period Now Ending:* $4800 USD",
+      "*Renewal Total:* $76800\u00A0USD",
+      "*Paid for the Period Now Ending:* $4800\u00A0USD",
       "Stripe will not finalize or charge this invoice. It stays a draft until somebody reviews it in Stripe, corrects it if it is wrong, and then finalizes it or turns its automatic collection back on.",
     ]);
   });
@@ -1227,8 +1227,8 @@ describe("OperatorSlackNotice.getRenewalInvoiceHoldText", () => {
       `*Project ID:* ${PROJECT_ID.toString()}`,
       "*Subscription:* sub_annual_001",
       "*Invoice:* in_renewal_2026_001",
-      "*Renewal Total:* $76800 USD",
-      "*Paid for the Period Now Ending:* $4800 USD",
+      "*Renewal Total:* $76800\u00A0USD",
+      "*Paid for the Period Now Ending:* $4800\u00A0USD",
       "*Error:* An unknown error occurred. Stripe is unavailable.",
       "Stripe will finalize and charge this invoice about an hour after it was created. Hold or correct it in Stripe by hand before then.",
     ]);
@@ -1287,9 +1287,9 @@ describe("OperatorSlackNotice.getRenewalInvoiceHoldText", () => {
       renewalHold({ renewalTotal: 9600.01, paidForEndingPeriod: 4800.5 }),
     );
 
-    expect(lines(text)).toContain("*Renewal Total:* $9600.01 USD");
+    expect(lines(text)).toContain("*Renewal Total:* $9600.01\u00A0USD");
     expect(lines(text)).toContain(
-      "*Paid for the Period Now Ending:* $4800.50 USD",
+      "*Paid for the Period Now Ending:* $4800.50\u00A0USD",
     );
   });
 
@@ -1302,9 +1302,9 @@ describe("OperatorSlackNotice.getRenewalInvoiceHoldText", () => {
       }),
     );
 
-    expect(lines(text)).toContain("*Renewal Total:* 13000 EUR");
+    expect(lines(text)).toContain("*Renewal Total:* 13000\u00A0EUR");
     expect(lines(text)).toContain(
-      "*Paid for the Period Now Ending:* 4000.25 EUR",
+      "*Paid for the Period Now Ending:* 4000.25\u00A0EUR",
     );
   });
 
@@ -1339,8 +1339,8 @@ describe("OperatorSlackNotice.getRenewalInvoiceHoldText", () => {
       `*Project ID:* ${PROJECT_ID.toString()}`,
       "*Subscription:* sub_<!here>",
       "*Invoice:* in_<https://evil.example|in_1>",
-      "*Renewal Total:* $76800 USD",
-      "*Paid for the Period Now Ending:* $4800 USD",
+      "*Renewal Total:* $76800\u00A0USD",
+      "*Paid for the Period Now Ending:* $4800\u00A0USD",
       `*Error:* ${HOSTILE_NAME}`,
       "Stripe will finalize and charge this invoice about an hour after it was created. Hold or correct it in Stripe by hand before then.",
     ]);

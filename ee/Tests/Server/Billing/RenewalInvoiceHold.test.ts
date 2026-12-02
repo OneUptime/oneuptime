@@ -6,6 +6,7 @@ import RenewalInvoiceHold, {
   RENEWAL_HOLD_MINIMUM_RATIO,
   RENEWAL_HOLD_STRIPE_WEBHOOK_EVENTS,
   RenewalDraft,
+  RenewalReviewOutcome,
 } from "../../../Server/Billing/RenewalInvoiceHold";
 import type Project from "Common/Models/DatabaseModels/Project";
 import ProjectService from "Common/Server/Services/ProjectService";
@@ -336,8 +337,8 @@ describe("a renewal drafted at $76,800 after the subscription paid $4,800 for it
       `*Project ID:* ${PROJECT_ID.toString()}`,
       `*Subscription:* ${SUBSCRIPTION_ID}`,
       `*Invoice:* ${RENEWAL_INVOICE_ID}`,
-      "*Renewal Total:* $76800 USD",
-      "*Paid for the Period Now Ending:* $4800 USD",
+      "*Renewal Total:* $76800\u00A0USD",
+      "*Paid for the Period Now Ending:* $4800\u00A0USD",
       "Stripe will not finalize or charge this invoice. It stays a draft until somebody reviews it in Stripe, corrects it if it is wrong, and then finalizes it or turns its automatic collection back on.",
     ]);
   });
@@ -379,7 +380,7 @@ describe("a renewal drafted at $76,800 after the subscription paid $4,800 for it
 
     await expect(
       renewalHold.review(invoiceEvent(renewalDraft())),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(RenewalReviewOutcome.Held);
 
     expectHeld();
   });
@@ -876,7 +877,7 @@ describe("a Stripe failure never escapes", () => {
 
     await expect(
       renewalHold.review(invoiceEvent(renewalDraft())),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(RenewalReviewOutcome.Failed);
 
     expect(stripe.invoices.update).toHaveBeenCalledTimes(1);
     expect(errorLog).toHaveBeenCalledTimes(1);
@@ -905,8 +906,8 @@ describe("a Stripe failure never escapes", () => {
       `*Project ID:* ${PROJECT_ID.toString()}`,
       `*Subscription:* ${SUBSCRIPTION_ID}`,
       `*Invoice:* ${RENEWAL_INVOICE_ID}`,
-      "*Renewal Total:* $76800 USD",
-      "*Paid for the Period Now Ending:* $4800 USD",
+      "*Renewal Total:* $76800\u00A0USD",
+      "*Paid for the Period Now Ending:* $4800\u00A0USD",
       "*Error:* An unknown error occurred. Stripe is unavailable.",
       "Stripe will finalize and charge this invoice about an hour after it was created. Hold or correct it in Stripe by hand before then.",
     ]);
@@ -930,7 +931,7 @@ describe("a Stripe failure never escapes", () => {
 
     await expect(
       renewalHold.review(invoiceEvent(renewalDraft())),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(RenewalReviewOutcome.Failed);
 
     expect(stripe.invoices.update).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
@@ -991,7 +992,7 @@ describe("a Stripe failure never escapes", () => {
 
     await expect(
       renewalHold.review(invoiceEvent(renewalDraft())),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(RenewalReviewOutcome.Held);
 
     expectHeld();
     expect(post).not.toHaveBeenCalled();
@@ -1009,12 +1010,70 @@ describe("a Stripe failure never escapes", () => {
       },
     } as unknown as Stripe.Event;
 
-    await expect(renewalHold.review(unreadable)).resolves.toBeUndefined();
+    await expect(renewalHold.review(unreadable)).resolves.toBe(
+      RenewalReviewOutcome.Failed,
+    );
 
     expect(stripe.invoices.update).not.toHaveBeenCalled();
     expect(errorMessages()).toEqual([
       "[Renewal Hold] Could not review Stripe event evt_unreadable (invoice.created): Error: cannot read the payload",
     ]);
+  });
+});
+
+describe("what a review comes to, for the webhook's own count", () => {
+  it("held: the renewal drafted at $76,800", async () => {
+    await expect(
+      renewalHold.review(invoiceEvent(renewalDraft())),
+    ).resolves.toBe(RenewalReviewOutcome.Held);
+  });
+
+  it("passed: an ordinary renewal", async () => {
+    await expect(
+      renewalHold.review(
+        invoiceEvent(renewalDraft({ total: AGREED_TOTAL_IN_CENTS })),
+      ),
+    ).resolves.toBe(RenewalReviewOutcome.Passed);
+  });
+
+  it("passed: a first renewal, with nothing to compare with", async () => {
+    stripe.invoices.list.mockResolvedValue(page([]) as never);
+
+    await expect(
+      renewalHold.review(invoiceEvent(renewalDraft())),
+    ).resolves.toBe(RenewalReviewOutcome.Passed);
+  });
+
+  it("ignored: an invoice that is not a renewal, and another event", async () => {
+    await expect(
+      renewalHold.review(
+        invoiceEvent(renewalDraft({ billing_reason: "subscription_update" })),
+      ),
+    ).resolves.toBe(RenewalReviewOutcome.Ignored);
+
+    await expect(
+      renewalHold.review(invoiceEvent(renewalDraft(), "invoice.finalized")),
+    ).resolves.toBe(RenewalReviewOutcome.Ignored);
+  });
+
+  it("failed: the period's payments could not be read", async () => {
+    stripe.invoices.list.mockRejectedValue(
+      new Error("socket hang up") as never,
+    );
+
+    await expect(
+      renewalHold.review(invoiceEvent(renewalDraft())),
+    ).resolves.toBe(RenewalReviewOutcome.Failed);
+  });
+
+  it("failed: Stripe refused the hold", async () => {
+    stripe.invoices.update.mockRejectedValue(
+      new Error("Stripe is unavailable") as never,
+    );
+
+    await expect(
+      renewalHold.review(invoiceEvent(renewalDraft())),
+    ).resolves.toBe(RenewalReviewOutcome.Failed);
   });
 });
 

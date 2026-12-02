@@ -41,7 +41,7 @@ import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "Common/Server/Services/PayAsYouGoBillingService";
 import BillingMarketingEvents from "./BillingMarketingEvents";
-import RenewalInvoiceHold from "./RenewalInvoiceHold";
+import RenewalInvoiceHold, { RenewalReviewOutcome } from "./RenewalInvoiceHold";
 
 /*
  * OneUptime Cloud's payment provider: Stripe. Core's BillingService hands it
@@ -3160,13 +3160,24 @@ export class StripeBillingProvider implements BillingProvider {
      * the webhook is still answered.
      */
     if (event.type === "invoice.created") {
+      let outcome: RenewalReviewOutcome = RenewalReviewOutcome.Failed;
+
       try {
-        await this.renewalInvoiceHold.review(event);
+        outcome = await this.renewalInvoiceHold.review(event);
       } catch (err) {
         logger.error(
           `[Renewal Hold] Could not review Stripe event ${event.id} (${event.type}): ${err}`,
         );
       }
+
+      this.recordBillingWebhookMetric(
+        event.type,
+        outcome === RenewalReviewOutcome.Failed
+          ? "error"
+          : outcome === RenewalReviewOutcome.Ignored
+            ? "ignored"
+            : "processed",
+      );
 
       return;
     }

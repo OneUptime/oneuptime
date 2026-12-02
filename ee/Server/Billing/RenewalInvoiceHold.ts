@@ -46,6 +46,22 @@ const INVOICE_PAGE_SIZE: number = 100;
 // Bounds the listing: 1,000 paid invoices of one subscription in one period.
 const MAX_LIST_PAGES: number = 10;
 
+// What reviewing an event came to.
+export enum RenewalReviewOutcome {
+  // Not a renewal draft the hold looks at: Stripe was asked nothing.
+  Ignored = "ignored",
+  // A renewal inside the rule, or with nothing to compare it with: left to Stripe.
+  Passed = "passed",
+  // Held for review.
+  Held = "held",
+  /*
+   * Something failed: the period's payments could not be read, Stripe
+   * refused the hold, or the event could not be read. Logged, and told to
+   * the team when the hold itself was refused.
+   */
+  Failed = "failed",
+}
+
 // A renewal draft an invoice.created event is about, as the hold reads it.
 export interface RenewalDraft {
   invoiceId: string;
@@ -120,22 +136,25 @@ export default class RenewalInvoiceHold {
   }
 
   // Never throws.
-  public async review(event: Stripe.Event): Promise<void> {
+  public async review(event: Stripe.Event): Promise<RenewalReviewOutcome> {
     try {
-      await this.reviewEvent(event);
+      return await this.reviewEvent(event);
     } catch (err) {
       logger.error(
         `[Renewal Hold] Could not review Stripe event ${event?.id} (${event?.type}): ${err}`,
       );
+      return RenewalReviewOutcome.Failed;
     }
   }
 
-  private async reviewEvent(event: Stripe.Event): Promise<void> {
+  private async reviewEvent(
+    event: Stripe.Event,
+  ): Promise<RenewalReviewOutcome> {
     const renewal: RenewalDraft | null =
       RenewalInvoiceHold.getRenewalDraft(event);
 
     if (!renewal) {
-      return;
+      return RenewalReviewOutcome.Ignored;
     }
 
     let paidForEndingPeriod: number;
@@ -150,7 +169,7 @@ export default class RenewalInvoiceHold {
           paidForEndingPeriod: null,
         }),
       );
-      return;
+      return RenewalReviewOutcome.Failed;
     }
 
     if (
@@ -169,10 +188,10 @@ export default class RenewalInvoiceHold {
           renewal.currency,
         )} paid for the period now ending: not held`,
       );
-      return;
+      return RenewalReviewOutcome.Passed;
     }
 
-    await this.hold({
+    return await this.hold({
       renewal: renewal,
       paidForEndingPeriod: paidForEndingPeriod,
     });
@@ -185,7 +204,7 @@ export default class RenewalInvoiceHold {
   private async hold(data: {
     renewal: RenewalDraft;
     paidForEndingPeriod: number;
-  }): Promise<void> {
+  }): Promise<RenewalReviewOutcome> {
     const renewal: RenewalDraft = data.renewal;
     const customer: string = renewal.customerId || "unknown";
     const currency: string = renewal.currency.toUpperCase();
@@ -234,42 +253,68 @@ export default class RenewalInvoiceHold {
       );
     }
 
+    this.tellOperator({
+      renewal: renewal,
+      project: project,
+      renewalTotal: renewalTotal,
+      paidForEndingPeriod: paidForEndingPeriod,
+      holdError: holdError,
+      logAttributes: logAttributes,
+    });
+
+    return holdError === null
+      ? RenewalReviewOutcome.Held
+      : RenewalReviewOutcome.Failed;
+  }
+
+  /*
+   * The message to the operator's subscription-update Slack channel, when
+   * one is set. Not waited for: SlackUtil retries with backoff and sets no
+   * timeout, and a webhook Stripe sees no answer to is sent again.
+   * Everything the message says is in the error log already. Posting never
+   * throws (OperatorSlackNotice.post); writing the message is kept from
+   * throwing here too.
+   */
+  private tellOperator(data: {
+    renewal: RenewalDraft;
+    project: Project | null;
+    // In the currency's main unit.
+    renewalTotal: number;
+    paidForEndingPeriod: number;
+    holdError: string | null;
+    logAttributes: LogAttributes;
+  }): void {
     if (!NotificationSlackWebhookOnSubscriptionUpdate) {
       return;
     }
 
-    /*
-     * Not waited for: SlackUtil retries with backoff and sets no timeout,
-     * and a webhook Stripe sees no answer to is sent again. Everything the
-     * message says is in the error log above. Posting never throws
-     * (OperatorSlackNotice.post); writing the message is kept from throwing
-     * here too.
-     */
+    const renewal: RenewalDraft = data.renewal;
+
     try {
       void OperatorSlackNotice.post({
         webhookUrl: NotificationSlackWebhookOnSubscriptionUpdate,
         text: OperatorSlackNotice.getRenewalInvoiceHoldText({
-          isHeld: holdError === null,
+          isHeld: data.holdError === null,
           customerId: renewal.customerId || "N/A",
           customerName: renewal.customerName,
-          project: project,
+          project: data.project,
           subscriptionId: renewal.subscriptionId,
           invoiceId: renewal.invoiceId,
           currency: renewal.currency,
-          renewalTotal: renewalTotal,
-          paidForEndingPeriod: paidForEndingPeriod,
-          ...(holdError === null ? {} : { holdError: holdError }),
+          renewalTotal: data.renewalTotal,
+          paidForEndingPeriod: data.paidForEndingPeriod,
+          ...(data.holdError === null ? {} : { holdError: data.holdError }),
         }),
         about:
-          holdError === null
+          data.holdError === null
             ? "a renewal invoice held for review"
             : "a renewal invoice that could not be held for review",
-        projectId: project?.id || null,
+        projectId: data.project?.id || null,
       });
     } catch (err) {
       logger.error(
         `[Renewal Hold] Could not write the Slack message for renewal invoice ${renewal.invoiceId}: ${err}`,
-        logAttributes,
+        data.logAttributes,
       );
     }
   }

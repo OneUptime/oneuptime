@@ -2,7 +2,9 @@
 import { mockStripe } from "./Helpers/Stripe.mock";
 import { mockIsBillingEnabled } from "./Helpers/StripeBillingProviderHelper";
 import type StripeBillingProvider from "../../../Server/Billing/StripeBillingProvider";
-import type RenewalInvoiceHold from "../../../Server/Billing/RenewalInvoiceHold";
+import RenewalInvoiceHold, {
+  RenewalReviewOutcome,
+} from "../../../Server/Billing/RenewalInvoiceHold";
 import type BillingMarketingEvents from "../../../Server/Billing/BillingMarketingEvents";
 import type Stripe from "stripe";
 import { afterEach, describe, expect, it } from "@jest/globals";
@@ -150,6 +152,16 @@ async function loadProvider(): Promise<{
   return { provider, core };
 }
 
+// The provider's count of the webhooks it handled, by event type and outcome.
+function webhookCountOf(provider: StripeBillingProvider): jest.SpyInstance {
+  return jest.spyOn(
+    provider as unknown as {
+      recordBillingWebhookMetric: (eventType: string, outcome: string) => void;
+    },
+    "recordBillingWebhookMetric",
+  );
+}
+
 function errorMessages(core: LoadedCore): Array<string> {
   return core.errorLog.mock.calls.map((call: Array<unknown>): string => {
     return String(call[0]);
@@ -166,7 +178,7 @@ describe("StripeBillingProvider.handleWebhookEvent - renewal hold", () => {
     const renewalHold: RenewalInvoiceHold = renewalHoldOf(provider);
     const review: jest.SpyInstance = jest
       .spyOn(renewalHold, "review")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(RenewalReviewOutcome.Passed);
     const created: Stripe.Event = event(renewalDraft());
 
     await provider.handleWebhookEvent(created);
@@ -365,6 +377,61 @@ describe("StripeBillingProvider.handleWebhookEvent - renewal hold", () => {
     expect(review).not.toHaveBeenCalled();
     expect(shouldSend).toHaveBeenCalledWith(CUSTOMER_ID);
     expect(mockStripe.invoices.update).not.toHaveBeenCalled();
+  });
+
+  it("counts a renewal it held as processed", async () => {
+    const { provider } = await loadProvider();
+    const count: jest.SpyInstance = webhookCountOf(provider);
+
+    await provider.handleWebhookEvent(event(renewalDraft()));
+
+    expect(count.mock.calls).toEqual([["invoice.created", "processed"]]);
+  });
+
+  it("counts a renewal it checked and left to Stripe as processed", async () => {
+    const { provider } = await loadProvider();
+    const count: jest.SpyInstance = webhookCountOf(provider);
+
+    await provider.handleWebhookEvent(event(renewalDraft({ total: 480000 })));
+
+    expect(count.mock.calls).toEqual([["invoice.created", "processed"]]);
+  });
+
+  it("counts an invoice that is not a renewal as ignored", async () => {
+    const { provider } = await loadProvider();
+    const count: jest.SpyInstance = webhookCountOf(provider);
+
+    await provider.handleWebhookEvent(
+      event(renewalDraft({ billing_reason: "manual" })),
+    );
+
+    expect(count.mock.calls).toEqual([["invoice.created", "ignored"]]);
+  });
+
+  it("counts a hold Stripe refused as an error", async () => {
+    const { provider } = await loadProvider();
+    const count: jest.SpyInstance = webhookCountOf(provider);
+
+    (mockStripe.invoices.update as unknown as jest.Mock).mockRejectedValue(
+      new Error("Stripe is unavailable") as never,
+    );
+
+    await provider.handleWebhookEvent(event(renewalDraft()));
+
+    expect(count.mock.calls).toEqual([["invoice.created", "error"]]);
+  });
+
+  it("counts a hold that threw as an error", async () => {
+    const { provider } = await loadProvider();
+    const count: jest.SpyInstance = webhookCountOf(provider);
+
+    jest
+      .spyOn(renewalHoldOf(provider), "review")
+      .mockRejectedValue(new Error("the hold broke") as never);
+
+    await provider.handleWebhookEvent(event(renewalDraft()));
+
+    expect(count.mock.calls).toEqual([["invoice.created", "error"]]);
   });
 
   /*
