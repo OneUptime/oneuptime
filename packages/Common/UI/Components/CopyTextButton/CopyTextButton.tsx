@@ -24,6 +24,7 @@ export interface ComponentProps {
   copiedLabel?: string; // default: "Copied!"
   title?: string; // tooltip
   dataTestId?: string | undefined;
+  onCopied?: (() => void) | undefined;
 }
 
 // How long "Copied!" stays on the button.
@@ -111,7 +112,10 @@ const CopyTextButton: FunctionComponent<ComponentProps> = (
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    await clipboard.copy(props.textToBeCopied);
+    const didCopy: boolean = await clipboard.copy(props.textToBeCopied);
+    if (didCopy) {
+      props.onCopied?.();
+    }
   };
 
   const iconSize: string = COPY_TEXT_BUTTON_ICON_SIZES[size];
