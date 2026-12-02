@@ -52,6 +52,9 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { loadAlertSeverityOptions } from "../EventView/EventSeverityLoader";
+import { EventSeverityOption } from "../EventView/EventSeverityPicker";
+import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
 import AIRunHumanVerdict from "Common/Types/AI/AIRunHumanVerdict";
 import AIRunStatus from "Common/Types/AI/AIRunStatus";
 import AIInvestigationHeaderStatus, {
@@ -80,7 +83,9 @@ export interface ComponentProps {
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
-  severity?: { name: string; color: Color } | undefined;
+  severity?:
+    | { id?: string | undefined; name: string; color: Color }
+    | undefined;
   isPrivate?: boolean | undefined;
   /*
    * Lifted from the page's InvestigationPanel, exactly like the incident
@@ -144,6 +149,8 @@ export const AlertStatePlaceholder: FunctionComponent = (): ReactElement => {
 // What the state buttons' gate asks about: a row of the state timeline.
 const PRIVATE_RECORD_STATE_TIMELINE: AlertStateTimeline =
   new AlertStateTimeline();
+// What the inline severity picker's gate asks about: the alert itself.
+const PRIVATE_RECORD_ALERT_MODEL: Alert = new Alert();
 
 const ChangeAlertState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -158,6 +165,8 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
+  const alertUpdatePrivateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(PRIVATE_RECORD_ALERT_MODEL);
   const [showModal, setShowModal] = useState<boolean>(false);
   const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
@@ -320,48 +329,6 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     });
   }, [props.refreshToken]);
 
-  /*
-   * The live region is mounted in every branch, so a status change that lands
-   * while the header is still loading (or showing an error) is announced.
-   */
-  const liveRegion: ReactElement = (
-    <AIInvestigationStatusLiveRegion
-      status={props.aiInvestigationStatus}
-      summary={props.aiInvestigationSummary}
-    />
-  );
-
-  if (isLoading) {
-    return (
-      <Fragment>
-        {liveRegion}
-        <AlertStatePlaceholder />
-      </Fragment>
-    );
-  }
-
-  if (error) {
-    return (
-      <Fragment>
-        {liveRegion}
-        <ErrorMessage
-          message={error}
-          onRefreshClick={() => {
-            loadPage().catch((err: unknown) => {
-              setError(API.getFriendlyMessage(err as Exception));
-            });
-          }}
-        />
-      </Fragment>
-    );
-  }
-
-  /*
-   * The current state is the latest timeline entry's state. Derived during
-   * render rather than copied into state by an effect, which left one painted
-   * frame with no current state - and the wrong action buttons - after every
-   * load.
-   */
   const currentAlertStateTimeline: AlertStateTimeline | undefined =
     alertStateTimelines[alertStateTimelines.length - 1];
 
@@ -374,13 +341,6 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
       })
     : undefined;
 
-  /*
-   * The project's acknowledged state - where Acknowledge moves the alert: the
-   * first from the top flagged acknowledged - and whether a state counts as
-   * acknowledged: it, any state placed after it, or a resolved one
-   * (Common/Utils/AcknowledgedState). Acknowledge is offered only while the
-   * alert is not.
-   */
   const acknowledgedState: AlertState | undefined =
     AcknowledgedStateUtil.getAcknowledgedState({
       list: StateListType.AlertState,
@@ -397,11 +357,6 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  /*
-   * The project's resolved state - where Resolve moves the alert - and every
-   * state that counts as resolved: it and any state placed after it
-   * (Common/Utils/ResolvedState).
-   */
   const resolvedState: AlertState | undefined =
     ResolvedStateUtil.getResolvedState({
       list: StateListType.AlertState,
@@ -426,74 +381,17 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
       resolvedStateIds.includes(currentAlertState.id.toString()),
   );
 
-  const getActions: () => Array<EventStateAction> =
-    (): Array<EventStateAction> => {
-      if (isResolved) {
-        return [];
-      }
+  const canChangeState: boolean = PermissionGate.check(
+    PRIVATE_RECORD_STATE_TIMELINE,
+    ModelAction.Create,
+    privateRecordOptions,
+  ).isAllowed;
 
-      const actions: Array<EventStateAction> = [];
-
-      if (acknowledgedState && !isAcknowledged) {
-        actions.push({
-          stateId: acknowledgedState.id?.toString() || "",
-          label: "Acknowledge",
-          icon: IconProp.Check,
-          buttonStyle: ButtonStyleType.PRIMARY,
-          id: "alert-acknowledge-btn",
-        });
-
-        if (resolvedState) {
-          actions.push({
-            stateId: resolvedState.id?.toString() || "",
-            label: "Resolve",
-            icon: IconProp.CheckCircle,
-            buttonStyle: ButtonStyleType.OUTLINE,
-            id: "alert-resolve-btn",
-          });
-        }
-      } else if (resolvedState) {
-        actions.push({
-          stateId: resolvedState.id?.toString() || "",
-          label: "Resolve",
-          icon: IconProp.CheckCircle,
-          buttonStyle: ButtonStyleType.PRIMARY,
-          id: "alert-resolve-btn",
-        });
-      }
-
-      return actions;
-    };
-
-  const durationStartsAt: Date | undefined =
-    props.eventStartsAt || alertStateTimelines[0]?.startsAt;
-
-  let durationPrefix: string = translationKey("Ongoing for");
-  let durationEndsAt: Date | undefined = undefined;
-
-  /*
-   * Resolved now - in the resolved state, or a state placed after it: the
-   * duration runs to when it was resolved this time.
-   */
-  const resolvedAt: Date | undefined = getEventEndDateForCurrentState(
-    alertStateTimelines.map((timeline: AlertStateTimeline) => {
-      return {
-        stateId: timeline.alertStateId?.toString(),
-        startsAt: timeline.startsAt,
-      };
-    }),
-    resolvedStateIds,
-  );
-
-  if (isResolved && resolvedAt) {
-    /*
-     * "Lasted", not "Resolved in": this runs to the CURRENT resolution,
-     * while the stat bar's "Resolved in" counts to the FIRST one, so a
-     * reopened alert would show one label with two different numbers.
-     */
-    durationPrefix = translationKey("Lasted");
-    durationEndsAt = resolvedAt;
-  }
+  const canUpdateSeverity: boolean = PermissionGate.check(
+    PRIVATE_RECORD_ALERT_MODEL,
+    ModelAction.Update,
+    alertUpdatePrivateOptions,
+  ).isAllowed;
 
   /*
    * Instant 1-click Acknowledge (#11674): at 3am, acknowledging an alert stops
@@ -599,6 +497,131 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     setSelectedAlertState(alertState);
     setShowModal(true);
   };
+
+  useEventTriageShortcuts({
+    isEnabled: !isLoading && !error && !showModal && !isAcknowledging,
+    onAcknowledge:
+      canChangeState && acknowledgedState?.id && !isAcknowledged
+        ? () => {
+            openModalForState(acknowledgedState.id!.toString());
+          }
+        : undefined,
+    onResolve:
+      canChangeState && resolvedState?.id && !isResolved
+        ? () => {
+            openModalForState(resolvedState.id!.toString());
+          }
+        : undefined,
+    onPostUpdate: props.onPostUpdate,
+  });
+
+  /*
+   * The live region is mounted in every branch, so a status change that lands
+   * while the header is still loading (or showing an error) is announced.
+   */
+  const liveRegion: ReactElement = (
+    <AIInvestigationStatusLiveRegion
+      status={props.aiInvestigationStatus}
+      summary={props.aiInvestigationSummary}
+    />
+  );
+
+  if (isLoading) {
+    return (
+      <Fragment>
+        {liveRegion}
+        <AlertStatePlaceholder />
+      </Fragment>
+    );
+  }
+
+  if (error) {
+    return (
+      <Fragment>
+        {liveRegion}
+        <ErrorMessage
+          message={error}
+          onRefreshClick={() => {
+            loadPage().catch((err: unknown) => {
+              setError(API.getFriendlyMessage(err as Exception));
+            });
+          }}
+        />
+      </Fragment>
+    );
+  }
+
+  const getActions: () => Array<EventStateAction> =
+    (): Array<EventStateAction> => {
+      if (isResolved) {
+        return [];
+      }
+
+      const actions: Array<EventStateAction> = [];
+
+      if (acknowledgedState && !isAcknowledged) {
+        actions.push({
+          stateId: acknowledgedState.id?.toString() || "",
+          label: "Acknowledge",
+          icon: IconProp.Check,
+          buttonStyle: ButtonStyleType.PRIMARY,
+          id: "alert-acknowledge-btn",
+          shortcutKey: "A",
+        });
+
+        if (resolvedState) {
+          actions.push({
+            stateId: resolvedState.id?.toString() || "",
+            label: "Resolve",
+            icon: IconProp.CheckCircle,
+            buttonStyle: ButtonStyleType.OUTLINE,
+            id: "alert-resolve-btn",
+            shortcutKey: "R",
+          });
+        }
+      } else if (resolvedState) {
+        actions.push({
+          stateId: resolvedState.id?.toString() || "",
+          label: "Resolve",
+          icon: IconProp.CheckCircle,
+          buttonStyle: ButtonStyleType.PRIMARY,
+          id: "alert-resolve-btn",
+          shortcutKey: "R",
+        });
+      }
+
+      return actions;
+    };
+
+  const durationStartsAt: Date | undefined =
+    props.eventStartsAt || alertStateTimelines[0]?.startsAt;
+
+  let durationPrefix: string = translationKey("Ongoing for");
+  let durationEndsAt: Date | undefined = undefined;
+
+  /*
+   * Resolved now - in the resolved state, or a state placed after it: the
+   * duration runs to when it was resolved this time.
+   */
+  const resolvedAt: Date | undefined = getEventEndDateForCurrentState(
+    alertStateTimelines.map((timeline: AlertStateTimeline) => {
+      return {
+        stateId: timeline.alertStateId?.toString(),
+        startsAt: timeline.startsAt,
+      };
+    }),
+    resolvedStateIds,
+  );
+
+  if (isResolved && resolvedAt) {
+    /*
+     * "Lasted", not "Resolved in": this runs to the CURRENT resolution,
+     * while the stat bar's "Resolved in" counts to the FIRST one, so a
+     * reopened alert would show one label with two different numbers.
+     */
+    durationPrefix = translationKey("Lasted");
+    durationEndsAt = resolvedAt;
+  }
 
   /*
    * Declaring an incident from the alert sits beside Acknowledge / Resolve,
@@ -711,6 +734,32 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
         title={props.title}
         currentStateId={currentAlertState?.id?.toString()}
         severity={props.severity}
+        severityPicker={
+          props.severity && canUpdateSeverity
+            ? {
+                currentSeverityId: props.severity.id,
+                severityList: StateListType.AlertSeverity,
+                loadSeverities: loadAlertSeverityOptions,
+                isDisabled: isAcknowledging,
+                onSelect: async (
+                  nextSeverity: EventSeverityOption,
+                ): Promise<void> => {
+                  await ModelAPI.updateById<Alert>({
+                    modelType: Alert,
+                    id: props.alertId,
+                    data: {
+                      alertSeverityId: new ObjectID(nextSeverity.id),
+                    },
+                  });
+                  Toast.success(
+                    (translator.translateText("Severity updated") as string) ||
+                      "Severity updated",
+                  );
+                  props.onActionComplete();
+                },
+              }
+            : undefined
+        }
         isPrivate={props.isPrivate}
         durationPrefix={durationPrefix}
         durationStartsAt={durationStartsAt}

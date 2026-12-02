@@ -393,7 +393,7 @@ const IncidentView: FunctionComponent<
     Date | undefined
   >(undefined);
   const [severity, setSeverity] = useState<
-    { name: string; color: Color } | undefined
+    { id?: string | undefined; name: string; color: Color } | undefined
   >(undefined);
   const [hasPostmortemNote, setHasPostmortemNote] = useState<boolean>(false);
   const [postmortemStatus, setPostmortemStatus] = useState<
@@ -782,6 +782,7 @@ const IncidentView: FunctionComponent<
             incidentNumber: true,
             incidentNumberWithPrefix: true,
             incidentSeverity: {
+              _id: true,
               name: true,
               color: true,
             },
@@ -878,6 +879,7 @@ const IncidentView: FunctionComponent<
 
       if (incident?.incidentSeverity) {
         setSeverity({
+          id: incident.incidentSeverity.id?.toString(),
           name: incident.incidentSeverity.name || "Unknown",
           color: incident.incidentSeverity.color || Black,
         });
@@ -1408,6 +1410,9 @@ const IncidentView: FunctionComponent<
           onViewAIInvestigation={handleViewAIInvestigation}
           onActionComplete={() => {
             refreshData();
+            setDetailsRefresher((current: boolean): boolean => {
+              return !current;
+            });
             // The state change is a new feed entry.
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.

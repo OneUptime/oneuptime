@@ -46,6 +46,9 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
+import { EventSeverityOption } from "../EventView/EventSeverityPicker";
+import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
 import {
   getStateChangeFormFields,
   getStateChangeRootCauseFields,
@@ -89,7 +92,9 @@ export interface ComponentProps {
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
-  severity?: { name: string; color: Color } | undefined;
+  severity?:
+    | { id?: string | undefined; name: string; color: Color }
+    | undefined;
   isPrivate?: boolean | undefined;
   /*
    * Where "Notify Status Page Subscribers" starts in the state change form,
@@ -154,6 +159,8 @@ export const IncidentStatePlaceholder: FunctionComponent = (): ReactElement => {
 // What the state buttons' gate asks about: a row of the state timeline.
 const PRIVATE_RECORD_STATE_TIMELINE: IncidentStateTimeline =
   new IncidentStateTimeline();
+// What the inline severity picker's gate asks about: the incident itself.
+const PRIVATE_RECORD_INCIDENT_MODEL: Incident = new Incident();
 
 const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -168,6 +175,8 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
+  const incidentUpdatePrivateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(PRIVATE_RECORD_INCIDENT_MODEL);
   const [showModal, setShowModal] = useState<boolean>(false);
   const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
@@ -341,48 +350,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     });
   }, [props.refreshToken]);
 
-  /*
-   * The live region is mounted in every branch, so a status change that lands
-   * while the header is still loading (or showing an error) is announced.
-   */
-  const liveRegion: ReactElement = (
-    <AIInvestigationStatusLiveRegion
-      status={props.aiInvestigationStatus}
-      summary={props.aiInvestigationSummary}
-    />
-  );
-
-  if (isLoading) {
-    return (
-      <>
-        {liveRegion}
-        <IncidentStatePlaceholder />
-      </>
-    );
-  }
-
-  if (error) {
-    return (
-      <>
-        {liveRegion}
-        <ErrorMessage
-          message={error}
-          onRefreshClick={() => {
-            loadPage().catch((err: unknown) => {
-              setError(API.getFriendlyMessage(err as Exception));
-            });
-          }}
-        />
-      </>
-    );
-  }
-
-  /*
-   * The current state is the latest timeline entry's state. Derived during
-   * render rather than copied into state by an effect, which left one painted
-   * frame with no current state - and the wrong action buttons - after every
-   * load.
-   */
   const currentIncidentStateTimeline: IncidentStateTimeline | undefined =
     incidentStateTimelines[incidentStateTimelines.length - 1];
 
@@ -396,13 +363,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         })
       : undefined;
 
-  /*
-   * The project's acknowledged state - where Acknowledge moves the incident:
-   * the first from the top flagged acknowledged - and whether a state counts
-   * as acknowledged: it, any state placed after it, or a resolved one
-   * (Common/Utils/AcknowledgedState). Acknowledge is offered only while the
-   * incident is not.
-   */
   const ackState: IncidentState | undefined =
     AcknowledgedStateUtil.getAcknowledgedState({
       list: StateListType.IncidentState,
@@ -419,11 +379,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  /*
-   * The project's resolved state - where Resolve moves the incident - and
-   * every state that counts as resolved: it and any state placed after it
-   * (Common/Utils/ResolvedState).
-   */
   const resolvedState: IncidentState | undefined =
     ResolvedStateUtil.getResolvedState({
       list: StateListType.IncidentState,
@@ -448,65 +403,31 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   const currentStateId: string | undefined =
     currentIncidentState?.id?.toString();
 
-  const actions: Array<EventStateAction> = [];
+  const canChangeState: boolean = PermissionGate.check(
+    PRIVATE_RECORD_STATE_TIMELINE,
+    ModelAction.Create,
+    privateRecordOptions,
+  ).isAllowed;
 
-  if (ackState && !isAcknowledgedStateId(currentStateId)) {
-    actions.push({
-      stateId: ackState.id?.toString() || "",
-      label: "Acknowledge",
-      icon: IconProp.Check,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "incident-acknowledge-btn",
-    });
+  const canUpdateSeverity: boolean = PermissionGate.check(
+    PRIVATE_RECORD_INCIDENT_MODEL,
+    ModelAction.Update,
+    incidentUpdatePrivateOptions,
+  ).isAllowed;
 
-    if (resolvedState) {
-      actions.push({
-        stateId: resolvedState.id?.toString() || "",
-        label: "Resolve",
-        icon: IconProp.CheckCircle,
-        buttonStyle: ButtonStyleType.OUTLINE,
-        id: "incident-resolve-btn",
-      });
-    }
-  } else if (resolvedState && !isResolvedStateId(currentStateId)) {
-    actions.push({
-      stateId: resolvedState.id?.toString() || "",
-      label: "Resolve",
-      icon: IconProp.CheckCircle,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "incident-resolve-btn",
-    });
-  }
+  const loadNoteTemplateVariables: PromiseVoidFunction =
+    async (): Promise<void> => {
+      // Never the values of an earlier opening: the incident may have moved on.
+      setNoteTemplateVariables({});
 
-  const durationStartsAt: Date | undefined =
-    props.eventStartsAt || incidentStateTimelines[0]?.startsAt;
-
-  let durationEndsAt: Date | undefined = undefined;
-  let durationPrefix: string = translationKey("Ongoing for");
-
-  /*
-   * Resolved now - in the resolved state, or a state placed after it: the
-   * duration runs to when it was resolved this time.
-   */
-  const resolvedAt: Date | undefined = getEventEndDateForCurrentState(
-    incidentStateTimelines.map((timeline: IncidentStateTimeline) => {
-      return {
-        stateId: timeline.incidentStateId?.toString(),
-        startsAt: timeline.startsAt,
-      };
-    }),
-    resolvedStateIds,
-  );
-
-  if (resolvedAt) {
-    durationEndsAt = resolvedAt;
-    /*
-     * "Lasted", not "Resolved in": this runs to the CURRENT resolution,
-     * while the stat bar's "Resolved in" counts to the FIRST one, so a
-     * reopened incident would show one label with two different numbers.
-     */
-    durationPrefix = translationKey("Lasted");
-  }
+      try {
+        setNoteTemplateVariables(
+          await fetchIncidentNoteTemplateVariables(props.incidentId),
+        );
+      } catch {
+        // The template goes in as written.
+      }
+    };
 
   /*
    * Instant 1-click Acknowledge (#11674): at 3am, acknowledging an incident
@@ -623,19 +544,121 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     }
   };
 
-  const loadNoteTemplateVariables: PromiseVoidFunction =
-    async (): Promise<void> => {
-      // Never the values of an earlier opening: the incident may have moved on.
-      setNoteTemplateVariables({});
+  useEventTriageShortcuts({
+    isEnabled: !isLoading && !error && !showModal && !isAcknowledging,
+    onAcknowledge:
+      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
+        ? () => {
+            openModalForState(ackState.id!.toString());
+          }
+        : undefined,
+    onResolve:
+      canChangeState && resolvedState?.id && !isResolvedStateId(currentStateId)
+        ? () => {
+            openModalForState(resolvedState.id!.toString());
+          }
+        : undefined,
+    onPostUpdate: props.onPostUpdate,
+  });
 
-      try {
-        setNoteTemplateVariables(
-          await fetchIncidentNoteTemplateVariables(props.incidentId),
-        );
-      } catch {
-        // The template goes in as written.
-      }
-    };
+  /*
+   * The live region is mounted in every branch, so a status change that lands
+   * while the header is still loading (or showing an error) is announced.
+   */
+  const liveRegion: ReactElement = (
+    <AIInvestigationStatusLiveRegion
+      status={props.aiInvestigationStatus}
+      summary={props.aiInvestigationSummary}
+    />
+  );
+
+  if (isLoading) {
+    return (
+      <>
+        {liveRegion}
+        <IncidentStatePlaceholder />
+      </>
+    );
+  }
+
+  if (error) {
+    return (
+      <>
+        {liveRegion}
+        <ErrorMessage
+          message={error}
+          onRefreshClick={() => {
+            loadPage().catch((err: unknown) => {
+              setError(API.getFriendlyMessage(err as Exception));
+            });
+          }}
+        />
+      </>
+    );
+  }
+
+  const actions: Array<EventStateAction> = [];
+
+  if (ackState && !isAcknowledgedStateId(currentStateId)) {
+    actions.push({
+      stateId: ackState.id?.toString() || "",
+      label: "Acknowledge",
+      icon: IconProp.Check,
+      buttonStyle: ButtonStyleType.PRIMARY,
+      id: "incident-acknowledge-btn",
+      shortcutKey: "A",
+    });
+
+    if (resolvedState) {
+      actions.push({
+        stateId: resolvedState.id?.toString() || "",
+        label: "Resolve",
+        icon: IconProp.CheckCircle,
+        buttonStyle: ButtonStyleType.OUTLINE,
+        id: "incident-resolve-btn",
+        shortcutKey: "R",
+      });
+    }
+  } else if (resolvedState && !isResolvedStateId(currentStateId)) {
+    actions.push({
+      stateId: resolvedState.id?.toString() || "",
+      label: "Resolve",
+      icon: IconProp.CheckCircle,
+      buttonStyle: ButtonStyleType.PRIMARY,
+      id: "incident-resolve-btn",
+      shortcutKey: "R",
+    });
+  }
+
+  const durationStartsAt: Date | undefined =
+    props.eventStartsAt || incidentStateTimelines[0]?.startsAt;
+
+  let durationEndsAt: Date | undefined = undefined;
+  let durationPrefix: string = translationKey("Ongoing for");
+
+  /*
+   * Resolved now - in the resolved state, or a state placed after it: the
+   * duration runs to when it was resolved this time.
+   */
+  const resolvedAt: Date | undefined = getEventEndDateForCurrentState(
+    incidentStateTimelines.map((timeline: IncidentStateTimeline) => {
+      return {
+        stateId: timeline.incidentStateId?.toString(),
+        startsAt: timeline.startsAt,
+      };
+    }),
+    resolvedStateIds,
+  );
+
+  if (resolvedAt) {
+    durationEndsAt = resolvedAt;
+    /*
+     * "Lasted", not "Resolved in": this runs to the CURRENT resolution,
+     * while the stat bar's "Resolved in" counts to the FIRST one, so a
+     * reopened incident would show one label with two different numbers.
+     */
+    durationPrefix = translationKey("Lasted");
+  }
 
   /*
    * The modal looks its title, description and button text up; the ones
@@ -734,6 +757,32 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         title={props.title}
         currentStateId={currentIncidentState?.id?.toString()}
         severity={props.severity}
+        severityPicker={
+          props.severity && canUpdateSeverity
+            ? {
+                currentSeverityId: props.severity.id,
+                severityList: StateListType.IncidentSeverity,
+                loadSeverities: loadIncidentSeverityOptions,
+                isDisabled: isAcknowledging,
+                onSelect: async (
+                  nextSeverity: EventSeverityOption,
+                ): Promise<void> => {
+                  await ModelAPI.updateById<Incident>({
+                    modelType: Incident,
+                    id: props.incidentId,
+                    data: {
+                      incidentSeverityId: new ObjectID(nextSeverity.id),
+                    },
+                  });
+                  Toast.success(
+                    (translator.translateText("Severity updated") as string) ||
+                      "Severity updated",
+                  );
+                  props.onActionComplete();
+                },
+              }
+            : undefined
+        }
         isPrivate={props.isPrivate}
         durationPrefix={durationStartsAt ? durationPrefix : undefined}
         durationStartsAt={durationStartsAt}
