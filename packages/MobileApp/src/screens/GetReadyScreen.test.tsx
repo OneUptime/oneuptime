@@ -479,10 +479,13 @@ describe("the test page", () => {
     expect(textOf("get-ready-step-test_page-detail")).toBe(
       "Test page acknowledged by Ana Lopez by push notification after 9 seconds.",
     );
-    // No step has anything left to press.
-    for (const step of ["notifications", "critical_alerts", "test_page"]) {
+    // Completed setup steps have no action, while Test Page stays repeatable.
+    for (const step of ["notifications", "critical_alerts"]) {
       expect(screen.queryByTestId(`get-ready-step-${step}-action`)).toBeNull();
     }
+    expect(
+      screen.getByTestId("get-ready-step-test_page-action"),
+    ).toHaveTextContent(GET_READY_TEXT.sendAnother);
 
     await act(async () => {
       fireEvent.press(screen.getByTestId("get-ready-close"));

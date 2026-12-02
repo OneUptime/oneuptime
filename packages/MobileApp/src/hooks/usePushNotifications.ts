@@ -59,7 +59,20 @@ type RegistrationListener = () => void;
 const registrationListeners: Set<RegistrationListener> =
   new Set<RegistrationListener>();
 
+/*
+ * While the first-run Get Ready onboarding flow is opening or active, avoid
+ * popping the raw OS notification permission dialog over the explanation screen;
+ * tapping "Allow notifications" calls requestPushRegistration() which clears
+ * this deferral immediately.
+ */
+let firstRunPushPromptDeferred: boolean = false;
+
+export function setFirstRunPushPromptDeferred(deferred: boolean): void {
+  firstRunPushPromptDeferred = deferred;
+}
+
 export function requestPushRegistration(): void {
+  firstRunPushPromptDeferred = false;
   for (const listener of Array.from(registrationListeners)) {
     listener();
   }
@@ -211,7 +224,8 @@ export function usePushNotifications(navigationRef: unknown): void {
      * (requestPermissionsAndGetToken): a switch back must never bring the
      * prompt back, and the next return tries again.
      */
-    const askForPermission: boolean = !isReturnToForeground;
+    const askForPermission: boolean =
+      !isReturnToForeground && !firstRunPushPromptDeferred;
     const maxAttempts: number = isReturnToForeground ? 1 : MAX_RETRIES;
 
     const register: () => Promise<void> = async (): Promise<void> => {
