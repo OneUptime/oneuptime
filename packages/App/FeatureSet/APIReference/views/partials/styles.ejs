@@ -1123,6 +1123,23 @@
       line-height: 1.55;
    }
 
+   .try-it-code-editor {
+      display: block;
+      width: 100%;
+      border: 0;
+      background-color: transparent;
+      padding: 0.875rem 1rem;
+      color: rgb(var(--ou-code-ink));
+      line-height: 1.6;
+      resize: vertical;
+      outline: none;
+      tab-size: 2;
+   }
+
+   .try-it-code-editor:focus {
+      box-shadow: inset 0 0 0 1px rgb(var(--ou-code-accent) / 0.5);
+   }
+
    .try-it-json-badge {
       display: inline-flex;
       align-items: center;
@@ -1134,13 +1151,13 @@
    }
 
    .try-it-json-badge--ok {
-      background-color: rgb(var(--ou-success-soft));
-      color: rgb(var(--ou-success));
+      background-color: rgb(52 211 153 / 0.16);
+      color: rgb(52 211 153);
    }
 
    .try-it-json-badge--err {
-      background-color: rgb(var(--ou-danger-soft));
-      color: rgb(var(--ou-danger));
+      background-color: rgb(251 113 133 / 0.16);
+      color: rgb(251 113 133);
    }
 
    .try-it-status-pill {
