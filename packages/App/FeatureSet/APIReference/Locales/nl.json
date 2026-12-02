@@ -374,7 +374,18 @@
       "cannotUpdateResource": "Deze resource kan niet via de API worden bijgewerkt",
       "cannotDeleteResource": "Deze resource kan niet via de API worden verwijderd",
       "masterAdminOnlyTitle": "Alleen Master Admin API",
-      "masterAdminOnlyBody": "Deze API is alleen toegankelijk via een Master API-token. U kunt er een aanmaken in het Admin Dashboard. Voeg het token toe aan de <code>ApiKey</code>-header om het verzoek te doen."
+      "masterAdminOnlyBody": "Deze API is alleen toegankelijk via een Master API-token. U kunt er een aanmaken in het Admin Dashboard. Voeg het token toe aan de <code>ApiKey</code>-header om het verzoek te doen.",
+      "endpointsOverviewTitle": "Eindpunten",
+      "schemaFilterPlaceholder": "Filter eigenschappen op naam, type of beschrijving...",
+      "schemaFilterClear": "Eigenschappenfilter wissen",
+      "schemaFilterAll": "Alle",
+      "schemaFilterRequired": "Verplicht",
+      "schemaFilterWritable": "Schrijfbaar",
+      "schemaFilterReadOnly": "Alleen-lezen",
+      "schemaFilterEmpty": "Geen eigenschappen komen overeen met je filter.",
+      "aggregateFieldsHeading": "aggregateBy-velden",
+      "responseStatusLabel": "Antwoordstatus",
+      "codeLanguageSelectAria": "Selecteer codetaal"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Lagen lezen",

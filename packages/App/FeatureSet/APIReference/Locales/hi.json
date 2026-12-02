@@ -374,7 +374,18 @@
       "cannotUpdateResource": "इस संसाधन को API के माध्यम से अपडेट नहीं किया जा सकता",
       "cannotDeleteResource": "इस संसाधन को API के माध्यम से हटाया नहीं जा सकता",
       "masterAdminOnlyTitle": "केवल Master Admin API",
-      "masterAdminOnlyBody": "इस API को केवल एक Master API Token के माध्यम से एक्सेस किया जा सकता है। आप इसे Admin Dashboard पर बना सकते हैं। अनुरोध करने के लिए कृपया <code>ApiKey</code> हेडर में टोकन जोड़ें।"
+      "masterAdminOnlyBody": "इस API को केवल एक Master API Token के माध्यम से एक्सेस किया जा सकता है। आप इसे Admin Dashboard पर बना सकते हैं। अनुरोध करने के लिए कृपया <code>ApiKey</code> हेडर में टोकन जोड़ें।",
+      "endpointsOverviewTitle": "एंडपॉइंट्स",
+      "schemaFilterPlaceholder": "नाम, प्रकार या विवरण के आधार पर गुण फ़िल्टर करें...",
+      "schemaFilterClear": "गुण फ़िल्टर साफ़ करें",
+      "schemaFilterAll": "सभी",
+      "schemaFilterRequired": "आवश्यक",
+      "schemaFilterWritable": "लिखने योग्य",
+      "schemaFilterReadOnly": "केवल पढ़ने योग्य",
+      "schemaFilterEmpty": "आपके फ़िल्टर से कोई गुण मेल नहीं खाता।",
+      "aggregateFieldsHeading": "aggregateBy फ़ील्ड",
+      "responseStatusLabel": "प्रतिक्रिया स्थिति",
+      "codeLanguageSelectAria": "कोड भाषा चुनें"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "परतें पढ़ें",

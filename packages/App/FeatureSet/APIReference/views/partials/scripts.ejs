@@ -744,6 +744,13 @@
          return null;
       }
 
+      if (scope.hasAttribute('data-response-studio')) {
+         var visiblePanel = scope.querySelector('[data-response-panel]:not([hidden]) code');
+         if (visiblePanel) {
+            return visiblePanel;
+         }
+      }
+
       return scope.querySelector('[data-copy-body]') ||
          scope.querySelector('[data-copy-headers]') ||
          scope.querySelector('code');
@@ -754,6 +761,11 @@
 
       if (!scope) {
          return '';
+      }
+
+      if (scope.hasAttribute('data-response-studio')) {
+         var activeCode = scope.querySelector('[data-response-panel]:not([hidden]) code');
+         return activeCode ? activeCode.textContent : '';
       }
 
       /* The request preview is two blocks - headers, then body. */
@@ -871,6 +883,11 @@
                highlightWithin(panel);
             }
          });
+
+         var langSelect = container.querySelector('[data-code-lang-select]');
+         if (langSelect && langSelect.value !== tabId) {
+            langSelect.value = tabId;
+         }
       });
 
       if (options && options.remember && tabId !== 'preview') {
@@ -889,6 +906,16 @@
          }
 
          selectCodeTab(tab.dataset.tabId, { remember: true });
+      });
+
+      document.addEventListener('change', function (event) {
+         var select = event.target && event.target.matches && event.target.matches('[data-code-lang-select]')
+            ? event.target
+            : null;
+         if (!select) {
+            return;
+         }
+         selectCodeTab(select.value, { remember: true });
       });
 
       /*
@@ -947,7 +974,118 @@
       }
 
       /* Highlight whatever is on screen at load; hidden panels wait their turn. */
-      Array.prototype.forEach.call(document.querySelectorAll('.code-panel:not(.hidden), .code-block-wrapper'), highlightWithin);
+      Array.prototype.forEach.call(document.querySelectorAll('.code-panel:not(.hidden), .code-block-wrapper:not([data-response-studio]), [data-response-panel]:not([hidden])'), highlightWithin);
+   }
+
+   /* --------------------------------------------- response status studio -- */
+
+   function setUpResponseStatusTabs() {
+      document.addEventListener('click', function (event) {
+         var btn = event.target && event.target.closest ? event.target.closest('[data-response-status]') : null;
+         if (!btn) {
+            return;
+         }
+         var studio = btn.closest('[data-response-studio]');
+         if (!studio) {
+            return;
+         }
+         var targetCode = btn.getAttribute('data-response-status');
+         Array.prototype.forEach.call(studio.querySelectorAll('[data-response-status]'), function (candidate) {
+            var isActive = candidate === btn;
+            candidate.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+            candidate.classList.toggle('is-active', isActive);
+         });
+         Array.prototype.forEach.call(studio.querySelectorAll('[data-response-panel]'), function (panel) {
+            var isActive = panel.getAttribute('data-response-panel') === targetCode;
+            panel.hidden = !isActive;
+            if (isActive) {
+               highlightWithin(panel);
+            }
+         });
+      });
+   }
+
+   /* -------------------------------------------------- schema explorer -- */
+
+   function setUpSchemaExplorer() {
+      var explorer = document.querySelector('[data-schema-explorer]');
+      if (!explorer) {
+         return;
+      }
+
+      var input = explorer.querySelector('[data-schema-filter]');
+      var clearBtn = explorer.querySelector('[data-schema-filter-clear]');
+      var modeButtons = explorer.querySelectorAll('[data-schema-filter-mode]');
+      var rows = explorer.querySelectorAll('[data-schema-row]');
+      var emptyMsg = explorer.querySelector('[data-schema-filter-empty]');
+      var activeMode = 'all';
+
+      function applySchemaFilter() {
+         var query = input ? input.value.trim().toLowerCase() : '';
+         if (clearBtn) {
+            clearBtn.hidden = query.length === 0;
+         }
+
+         var visibleCount = 0;
+         Array.prototype.forEach.call(rows, function (row) {
+            var isRequired = row.getAttribute('data-schema-required') === 'true';
+            var isReadOnly = row.getAttribute('data-schema-readonly') === 'true';
+            var modeMatch = activeMode === 'all'
+               || (activeMode === 'required' && isRequired)
+               || (activeMode === 'readonly' && isReadOnly)
+               || (activeMode === 'writable' && !isReadOnly);
+
+            var textMatch = true;
+            if (query) {
+               var hay = (row.getAttribute('data-schema-name') || '') + ' '
+                  + (row.getAttribute('data-schema-type') || '') + ' '
+                  + (row.getAttribute('data-schema-desc') || '');
+               textMatch = hay.indexOf(query) !== -1;
+            }
+
+            var show = modeMatch && textMatch;
+            row.hidden = !show;
+            if (show) {
+               visibleCount++;
+            }
+         });
+
+         if (emptyMsg) {
+            emptyMsg.hidden = visibleCount > 0;
+         }
+      }
+
+      if (input) {
+         input.addEventListener('input', applySchemaFilter);
+         input.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && input.value) {
+               event.preventDefault();
+               event.stopPropagation();
+               input.value = '';
+               applySchemaFilter();
+            }
+         });
+      }
+
+      if (clearBtn && input) {
+         clearBtn.addEventListener('click', function () {
+            input.value = '';
+            applySchemaFilter();
+            input.focus();
+         });
+      }
+
+      Array.prototype.forEach.call(modeButtons, function (btn) {
+         btn.addEventListener('click', function () {
+            activeMode = btn.getAttribute('data-schema-filter-mode') || 'all';
+            Array.prototype.forEach.call(modeButtons, function (candidate) {
+               var selected = candidate === btn;
+               candidate.setAttribute('aria-pressed', selected ? 'true' : 'false');
+               candidate.classList.toggle('is-active', selected);
+            });
+            applySchemaFilter();
+         });
+      });
    }
 
    /* ------------------------------------------------- column permissions -- */
@@ -1595,6 +1733,8 @@
       setUpTableOfContents();
       setUpCopyButtons();
       setUpCodeTabs();
+      setUpResponseStatusTabs();
+      setUpSchemaExplorer();
       setUpPermissionToggles();
       setUpSearch();
    });

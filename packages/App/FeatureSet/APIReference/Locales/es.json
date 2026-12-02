@@ -374,7 +374,18 @@
       "cannotUpdateResource": "Este recurso no se puede actualizar a través de la API",
       "cannotDeleteResource": "Este recurso no se puede eliminar a través de la API",
       "masterAdminOnlyTitle": "Solo API de administrador maestro",
-      "masterAdminOnlyBody": "A esta API solo se puede acceder mediante un token de API maestro. Puedes crear uno en el panel de administración. Añade el token a la cabecera <code>ApiKey</code> para realizar la solicitud."
+      "masterAdminOnlyBody": "A esta API solo se puede acceder mediante un token de API maestro. Puedes crear uno en el panel de administración. Añade el token a la cabecera <code>ApiKey</code> para realizar la solicitud.",
+      "endpointsOverviewTitle": "Endpoints",
+      "schemaFilterPlaceholder": "Filtrar propiedades por nombre, tipo o descripción...",
+      "schemaFilterClear": "Borrar filtro de propiedades",
+      "schemaFilterAll": "Todas",
+      "schemaFilterRequired": "Requeridas",
+      "schemaFilterWritable": "Editables",
+      "schemaFilterReadOnly": "Solo lectura",
+      "schemaFilterEmpty": "Ninguna propiedad coincide con tu filtro.",
+      "aggregateFieldsHeading": "Campos de aggregateBy",
+      "responseStatusLabel": "Estado de respuesta",
+      "codeLanguageSelectAria": "Seleccionar lenguaje de código"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Leer capas",

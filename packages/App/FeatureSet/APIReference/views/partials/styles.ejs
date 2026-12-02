@@ -636,6 +636,151 @@
       font-weight: 600;
    }
 
+   /* Code Studio language selector & Response Status Studio. */
+   .code-lang-select {
+      border-radius: 0.375rem;
+      border: 1px solid rgb(var(--ou-code-line));
+      background-color: rgb(var(--ou-code-bg-raised));
+      padding-block: 0.2rem;
+      padding-inline: 0.5rem 1.5rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: rgb(var(--ou-code-ink));
+      cursor: pointer;
+   }
+
+   .code-lang-select:hover {
+      border-color: rgb(var(--ou-code-accent) / 0.6);
+   }
+
+   .response-status-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      border-radius: 9999px;
+      border: 1px solid rgb(var(--ou-code-line));
+      background-color: transparent;
+      padding-block: 0.15rem;
+      padding-inline: 0.55rem;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      color: rgb(var(--ou-code-ink-muted));
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+   }
+
+   .response-status-btn:hover {
+      color: rgb(var(--ou-code-ink));
+      border-color: rgb(var(--ou-code-ink-muted) / 0.5);
+   }
+
+   .response-status-btn.is-active {
+      background-color: rgb(var(--ou-code-bg-raised));
+      border-color: rgb(var(--ou-code-accent) / 0.65);
+      color: rgb(var(--ou-code-ink));
+   }
+
+   .response-dot {
+      width: 0.4rem;
+      height: 0.4rem;
+      border-radius: 9999px;
+   }
+
+   .response-dot--success {
+      background-color: rgb(52 211 153);
+   }
+
+   .response-dot--warn {
+      background-color: rgb(251 191 36);
+   }
+
+   .response-dot--danger {
+      background-color: rgb(251 113 133);
+   }
+
+   /* Interactive Schema Explorer toolbar. */
+   .schema-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.625rem;
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface-soft) / 0.75);
+   }
+
+   .schema-filter-box {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex: 1 1 14rem;
+      min-width: 0;
+      padding-block: 0.35rem;
+      padding-inline: 0.625rem;
+      border-radius: 0.5rem;
+      border: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface));
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+   }
+
+   .schema-filter-box:focus-within {
+      border-color: rgb(var(--ou-accent));
+      box-shadow: 0 0 0 3px rgb(var(--ou-accent) / 0.14);
+   }
+
+   .schema-filter-box__input {
+      width: 100%;
+      min-width: 0;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: rgb(var(--ou-ink));
+      font-size: 0.8125rem;
+      outline: none;
+   }
+
+   .schema-filter-box__input::placeholder {
+      color: rgb(var(--ou-ink-faint));
+   }
+
+   .schema-filter-box__input::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+   }
+
+   .schema-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      border-radius: 9999px;
+      border: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface));
+      padding-block: 0.2rem;
+      padding-inline: 0.625rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: rgb(var(--ou-ink-subtle));
+      cursor: pointer;
+      transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+   }
+
+   .schema-pill:hover {
+      color: rgb(var(--ou-ink));
+      border-color: rgb(var(--ou-accent) / 0.45);
+   }
+
+   .schema-pill.is-active {
+      border-color: rgb(var(--ou-accent) / 0.45);
+      background-color: rgb(var(--ou-accent-soft));
+      color: rgb(var(--ou-accent));
+      font-weight: 600;
+   }
+
+   .schema-pill__count {
+      font-size: 0.6875rem;
+      font-weight: 600;
+   }
+
    /* Code blocks. Deliberately dark in both themes. */
    .code-surface {
       background-color: rgb(var(--ou-code-bg));

@@ -374,7 +374,18 @@
       "cannotUpdateResource": "此资源无法通过 API 更新",
       "cannotDeleteResource": "此资源无法通过 API 删除",
       "masterAdminOnlyTitle": "仅限主管理员 API",
-      "masterAdminOnlyBody": "此 API 只能通过主 API 令牌访问。您可以在管理员仪表板上创建一个。请将令牌添加到 <code>ApiKey</code> 标头以发起请求。"
+      "masterAdminOnlyBody": "此 API 只能通过主 API 令牌访问。您可以在管理员仪表板上创建一个。请将令牌添加到 <code>ApiKey</code> 标头以发起请求。",
+      "endpointsOverviewTitle": "端点列表",
+      "schemaFilterPlaceholder": "按名称、类型或说明筛选属性...",
+      "schemaFilterClear": "清除属性筛选",
+      "schemaFilterAll": "全部",
+      "schemaFilterRequired": "必填",
+      "schemaFilterWritable": "可写",
+      "schemaFilterReadOnly": "只读",
+      "schemaFilterEmpty": "没有符合筛选条件的属性。",
+      "aggregateFieldsHeading": "aggregateBy 字段",
+      "responseStatusLabel": "响应状态",
+      "codeLanguageSelectAria": "选择代码语言"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "读取层",

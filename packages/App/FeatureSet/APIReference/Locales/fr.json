@@ -374,7 +374,18 @@
       "cannotUpdateResource": "Cette ressource ne peut pas être mise à jour via l'API",
       "cannotDeleteResource": "Cette ressource ne peut pas être supprimée via l'API",
       "masterAdminOnlyTitle": "API réservée à l'administrateur principal",
-      "masterAdminOnlyBody": "Cette API n'est accessible qu'à l'aide d'un jeton API principal. Vous pouvez en créer un dans le tableau de bord d'administration. Veuillez ajouter le jeton à l'en-tête <code>ApiKey</code> pour effectuer la requête."
+      "masterAdminOnlyBody": "Cette API n'est accessible qu'à l'aide d'un jeton API principal. Vous pouvez en créer un dans le tableau de bord d'administration. Veuillez ajouter le jeton à l'en-tête <code>ApiKey</code> pour effectuer la requête.",
+      "endpointsOverviewTitle": "Points d’accès",
+      "schemaFilterPlaceholder": "Filtrer les propriétés par nom, type ou description...",
+      "schemaFilterClear": "Effacer le filtre des propriétés",
+      "schemaFilterAll": "Toutes",
+      "schemaFilterRequired": "Requises",
+      "schemaFilterWritable": "Modifiables",
+      "schemaFilterReadOnly": "Lecture seule",
+      "schemaFilterEmpty": "Aucune propriété ne correspond à votre filtre.",
+      "aggregateFieldsHeading": "Champs aggregateBy",
+      "responseStatusLabel": "Statut de la réponse",
+      "codeLanguageSelectAria": "Choisir le langage de code"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Lire les couches",

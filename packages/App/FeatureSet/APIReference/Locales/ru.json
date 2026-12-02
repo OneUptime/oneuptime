@@ -374,7 +374,18 @@
       "cannotUpdateResource": "Этот ресурс нельзя обновить через API",
       "cannotDeleteResource": "Этот ресурс нельзя удалить через API",
       "masterAdminOnlyTitle": "Только Master Admin API",
-      "masterAdminOnlyBody": "Доступ к этому API возможен только через Master API Token. Вы можете создать его в панели администратора. Пожалуйста, добавьте токен в заголовок <code>ApiKey</code>, чтобы выполнить запрос."
+      "masterAdminOnlyBody": "Доступ к этому API возможен только через Master API Token. Вы можете создать его в панели администратора. Пожалуйста, добавьте токен в заголовок <code>ApiKey</code>, чтобы выполнить запрос.",
+      "endpointsOverviewTitle": "Эндпоинты",
+      "schemaFilterPlaceholder": "Фильтр свойств по имени, типу или описанию...",
+      "schemaFilterClear": "Сбросить фильтр свойств",
+      "schemaFilterAll": "Все",
+      "schemaFilterRequired": "Обязательные",
+      "schemaFilterWritable": "Изменяемые",
+      "schemaFilterReadOnly": "Только чтение",
+      "schemaFilterEmpty": "Нет свойств, соответствующих фильтру.",
+      "aggregateFieldsHeading": "Поля aggregateBy",
+      "responseStatusLabel": "Статус ответа",
+      "codeLanguageSelectAria": "Выберите язык кода"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Чтение слоёв",
