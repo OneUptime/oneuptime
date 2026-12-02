@@ -6124,10 +6124,12 @@ test.describe("one AI card: the investigation and the conversation", () => {
         answer.getByRole("group", { name: "Actions waiting for approval" }),
       ).toHaveCount(0);
 
-      await answer.getByRole("button", { name: "Copy" }).click();
-      await expect(
-        answer.getByRole("button", { name: "Copied" }),
-      ).toBeVisible();
+      const copyAnswer: Locator = answer.getByTestId(
+        "investigation-conversation-copy-answer",
+      );
+      await expect(copyAnswer).toHaveText("Copy");
+      await copyAnswer.click();
+      await expect(copyAnswer).toHaveText("Copied");
       expect(
         await page.evaluate((): string => {
           return (
@@ -17197,9 +17199,16 @@ async function openFeedActions(page: Page, feed: string): Promise<Locator> {
   return menu;
 }
 
-// The tooltip a locked menu item shows on hover, saying why it is locked.
+/*
+ * The tooltip a locked menu item shows on hover, saying why it is locked.
+ * Exclude `.layered-popover` roots: MoreMenu itself opens on LayeredPopover
+ * (which also carries `[data-tippy-root]`) and holds the same reason in an
+ * `sr-only` description beside the disabled item.
+ */
 function tooltipSaying(page: Page, text: string): Locator {
-  return page.locator("[data-tippy-root]").filter({ hasText: text });
+  return page
+    .locator("[data-tippy-root]:not(.layered-popover)")
+    .filter({ hasText: text });
 }
 
 test.describe("a private incident or episode (?private=1)", () => {
