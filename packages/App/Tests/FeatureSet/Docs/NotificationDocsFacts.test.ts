@@ -2355,9 +2355,9 @@ describe("notification settings", () => {
 
     /*
      * The two shift reminders, the six security case events (a step that
-     * stopped holding since #10340), a hunt's finds and a public note
-     * waiting for the person's approval start on by push too, and they
-     * alone.
+     * stopped holding since #10340), a hunt's finds, a public note waiting
+     * for the person's approval, and a postmortem @mention (#12074) start on
+     * by push too, and they alone.
      */
     const byPush: Array<string> = Array.from(push).map(
       (type: string): string => {
@@ -2367,6 +2367,7 @@ describe("notification settings", () => {
 
     expect(byPush.sort()).toEqual(
       [
+        "Mentioned in a postmortem",
         "Before my on-call shift starts",
         "My upcoming on-call shift is reassigned",
         "New security case",
@@ -2379,6 +2380,9 @@ describe("notification settings", () => {
         "Hunt found security events",
         "Public note waiting for my approval",
       ].sort(),
+    );
+    expect(settings).toContain(
+      "and by push too: **Mentioned in a postmortem**",
     );
     expect(settings).toContain(
       "and by push too: **Before my on-call shift starts**, **My upcoming on-call shift is reassigned**",
