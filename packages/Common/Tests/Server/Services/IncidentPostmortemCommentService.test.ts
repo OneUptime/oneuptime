@@ -847,6 +847,33 @@ describe("deleting a comment", () => {
     expect(heldReads).toBe(0);
   });
 
+  test("a blocked project admin is not treated as a moderator", async () => {
+    const blockedAdminProps: DatabaseCommonInteractionProps = {
+      userId: new ObjectID(ANA),
+      tenantId: PROJECT_ID,
+      userTenantAccessPermission: {
+        [PROJECT_ID.toString()]: {
+          _type: "UserTenantAccessPermission",
+          projectId: PROJECT_ID,
+          permissions: [
+            permissionRow(Permission.ProjectAdmin),
+            {
+              _type: "UserPermission",
+              permission: Permission.ProjectAdmin,
+              labelIds: [],
+              isBlockPermission: true,
+            },
+          ],
+          isBlockPermission: false,
+        },
+      },
+    } as unknown as DatabaseCommonInteractionProps;
+
+    await expect(remove(blockedAdminProps)).rejects.toThrow(
+      NotAuthorizedException,
+    );
+  });
+
   test("OneUptime deletes anyone's", async () => {
     await expect(
       remove({ isRoot: true, tenantId: PROJECT_ID }),

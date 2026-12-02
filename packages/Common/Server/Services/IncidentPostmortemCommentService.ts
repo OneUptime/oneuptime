@@ -10,19 +10,14 @@ import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import CallerPermission from "../Utils/Permission/CallerPermission";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import DatabaseCommonInteractionPropsUtil, {
-  PermissionType,
-} from "../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../Types/Permission";
+import Permission from "../../Types/Permission";
 import PositiveNumber from "../../Types/PositiveNumber";
 
 /*
@@ -323,18 +318,7 @@ export class Service extends ProjectReferencesService<Model> {
       return true;
     }
 
-    const permissions: Array<Permission> =
-      DatabaseCommonInteractionPropsUtil.getUserPermissions(
-        props,
-        PermissionType.Allow,
-      ).map((permission: UserPermission): Permission => {
-        return permission.permission;
-      });
-
-    return PermissionHelper.doesPermissionsIntersect(
-      permissions,
-      MODERATOR_PERMISSIONS,
-    );
+    return CallerPermission.holdsAnyOf(props, MODERATOR_PERMISSIONS);
   }
 
   @CaptureSpan()
