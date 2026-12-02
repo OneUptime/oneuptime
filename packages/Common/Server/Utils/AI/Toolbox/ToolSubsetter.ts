@@ -498,6 +498,10 @@ export function getDomainsForPageContext(
   };
 
   switch (pageContext.type) {
+    case AIChatPageContextType.AIInsight:
+    case AIChatPageContextType.AIInsightsList:
+      add(ToolDomain.AiInsights);
+      break;
     case AIChatPageContextType.Incident:
     case AIChatPageContextType.IncidentsList:
       add(ToolDomain.Incidents);

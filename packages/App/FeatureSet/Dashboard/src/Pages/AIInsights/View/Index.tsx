@@ -35,6 +35,7 @@ import { doesInsightOfferTelemetryAiFix } from "../../../Components/TelemetryAi/
 import SpanMetricsStepPanel from "../../../Components/TelemetryAi/SpanMetricsStepPanel";
 import { doesInsightOfferSpanMetricsStep } from "../../../Components/TelemetryAi/SpanMetricsStepCopy";
 import ChatActivityFeed from "../../../Components/AIChat/ChatActivityFeed";
+import { openAskAi } from "../../../Components/AIChat/AskAiEvents";
 import { toActivityFeedRun } from "../../../Components/AIChat/ActivityFeedRun";
 import AiRunFailureNotice from "../../../Components/AI/AiRunFailureNotice";
 import { formatAiRunTime } from "../../../Components/AI/AiRunFailureWords";
@@ -1038,6 +1039,17 @@ const AIInsightViewPage: FunctionComponent<
               ) : (
                 <></>
               )}
+              <Button
+                title="Ask AI"
+                icon={IconProp.Sparkles}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                dataTestId="ai-insight-ask-ai"
+                tooltip="Ask OneUptime AI about this insight in context."
+                onClick={() => {
+                  openAskAi();
+                }}
+              />
               <Button
                 title="Confirm"
                 icon={IconProp.Check}
