@@ -1885,6 +1885,59 @@ describe("MonitorOverviewPresentationUtil facts", () => {
     ).toBe("Unavailable");
   });
 
+  /*
+   * A Cron Job has no missing-request window and no heartbeat sweep: the
+   * header said "Missing-request window: Set in Criteria" for it. It says
+   * the job's schedule, in its own timezone, and when the next run is due.
+   */
+  it("a cron job says its schedule and next expected run", () => {
+    const cronJob: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, {
+        monitorSteps: stepsOf({
+          cronJobMonitor: {
+            schedule: "0 2 * * *",
+            timezone: Timezone.EuropeOslo,
+            gracePeriodInMinutes: 15,
+            maxDurationInMinutes: 60,
+          },
+        }),
+      }),
+    );
+
+    expect(factKeys(cronJob)).toEqual([
+      "cron-schedule",
+      "cron-next-run",
+      "owners",
+    ]);
+    expect(fact(cronJob, "cron-schedule")).toEqual({
+      key: "cron-schedule",
+      label: "Schedule",
+      value: "Every day at 02:00 (Europe/Oslo)",
+      linkKey: "criteria",
+    });
+    // 02:00 in Oslo (summer time) on the 22nd is 00:00 UTC.
+    expect(fact(cronJob, "cron-next-run")).toEqual({
+      key: "cron-next-run",
+      label: "Next run expected",
+      value: "",
+      valueDate: new Date("2026-09-22T00:00:00.000Z"),
+    });
+
+    // Without its step's schedule, the header says so.
+    const withoutSchedule: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, { monitorSteps: NO_STEPS }),
+    );
+
+    expect(factKeys(withoutSchedule)).toEqual(["cron-schedule", "owners"]);
+    expect(fact(withoutSchedule, "cron-schedule")).toEqual({
+      key: "cron-schedule",
+      label: "Schedule",
+      value: "Unavailable",
+      isMuted: true,
+      linkKey: "criteria",
+    });
+  });
+
   it('heartbeat missing-window falls back to "Set in Criteria"', () => {
     const withWindow: MonitorOverviewPresentation = build(
       running(MonitorType.IncomingRequest, {
