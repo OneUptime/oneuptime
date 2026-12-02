@@ -241,7 +241,7 @@ describe("CommandPalette craft (#11990)", () => {
 
     const provider: PaletteSearchProvider = {
       id: "monitors",
-      sectionTitle: "Monitors",
+      title: "Monitors",
       search: (): Promise<Array<PaletteSearchResult>> => {
         return new Promise<Array<PaletteSearchResult>>(
           (resolve: (results: Array<PaletteSearchResult>) => void) => {

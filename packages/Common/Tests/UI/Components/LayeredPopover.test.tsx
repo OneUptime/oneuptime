@@ -485,11 +485,11 @@ describe("LayeredPopover - placed against the window", () => {
   }
 
   async function openAt(
-    control: { left: number; top: number },
+    control: { left: number; top: number; width?: number; height?: number },
     props: MenuProps = {},
   ): Promise<Placed> {
     render(<MenuControl {...props} />);
-    placeAt(trigger(), { ...control, width: 120, height: 30 });
+    placeAt(trigger(), { width: 120, height: 30, ...control });
     fireEvent.click(trigger());
     await placed();
 
@@ -708,10 +708,13 @@ describe("LayeredPopover - placed against the window", () => {
   });
 
   test("stays visible when page scroll moves the trigger slightly above the viewport while the menu itself is still in view, and hides once the menu is also off-screen", async () => {
-    const shown: Placed = await openAt(
-      { left: 100, top: 80, width: 40, height: 32 },
-      { menuHeight: 240, menuWidth: 224 },
-    );
+    menuHeight = 240;
+    const shown: Placed = await openAt({
+      left: 100,
+      top: 80,
+      width: 40,
+      height: 32,
+    });
 
     const layer: HTMLElement = layerOf(shown.menu);
 

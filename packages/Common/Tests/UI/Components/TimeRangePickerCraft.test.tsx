@@ -184,6 +184,7 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
       <TimeRangePickerDropdown
         value={{ range: TimeRange.PAST_ONE_HOUR }}
         onChange={onChange}
+        dropdownWidthInPx={288}
         dataTestIdPrefix="craft-time-range"
       />,
     );
@@ -243,6 +244,7 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
       <TimeRangePickerDropdown
         value={{ range: TimeRange.PAST_ONE_HOUR }}
         onChange={onChange}
+        dropdownWidthInPx={288}
         dataTestIdPrefix="dash-time-range"
         defaultRange={TimeRange.PAST_ONE_DAY}
         isOnDefaultRange={false}
@@ -279,6 +281,7 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
       <TimeRangePickerDropdown
         value={pannedBack}
         onChange={onChange}
+        dropdownWidthInPx={288}
         dataTestIdPrefix="dash-time-range"
         defaultRange={TimeRange.PAST_ONE_DAY}
         isOnDefaultRange={false}

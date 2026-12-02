@@ -72,7 +72,7 @@ const videoFile: (
   type: string = "video/mp4",
   sizeInBytes: number = 2048,
 ): File => {
-  const bytes: Uint8Array = new Uint8Array([
+  const bytes: Uint8Array<ArrayBuffer> = new Uint8Array([
     0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70,
   ]);
   const file: File = new File([bytes], name, { type: type });
@@ -88,7 +88,9 @@ const videoFile: (
 const imageFile: (name?: string) => File = (
   name: string = "shot.png",
 ): File => {
-  const bytes: Uint8Array = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const bytes: Uint8Array<ArrayBuffer> = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47,
+  ]);
   const file: File = new File([bytes], name, { type: "image/png" });
   Object.defineProperty(file, "arrayBuffer", {
     value: async (): Promise<ArrayBuffer> => {
