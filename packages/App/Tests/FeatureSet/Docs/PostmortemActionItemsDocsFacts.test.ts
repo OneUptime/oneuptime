@@ -93,7 +93,14 @@ describe("the postmortem page's action items", () => {
   it("are a card under the Postmortem card, called Action Items", () => {
     expect(POSTMORTEM_ACTION_ITEMS_COPY.title).toBe("Action Items");
     expect(POSTMORTEM_PAGE).toContain("<PostmortemActionItems");
-    // Under the postmortem's own card: drawn after it.
+    /*
+     * Under the postmortem's own card - the one it is written in together
+     * (PostmortemWorkspace) - and its Publishing card: drawn after both.
+     */
+    expect(POSTMORTEM_PAGE.indexOf("<PostmortemWorkspace")).toBeGreaterThan(-1);
+    expect(POSTMORTEM_PAGE.indexOf("<PostmortemActionItems")).toBeGreaterThan(
+      POSTMORTEM_PAGE.indexOf("<PostmortemWorkspace"),
+    );
     expect(POSTMORTEM_PAGE.indexOf("<PostmortemActionItems")).toBeGreaterThan(
       POSTMORTEM_PAGE.indexOf("<CardModelDetail<Incident>"),
     );

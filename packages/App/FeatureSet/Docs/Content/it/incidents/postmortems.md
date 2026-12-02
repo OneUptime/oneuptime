@@ -1,9 +1,11 @@
 # Post-mortem
 
-Un post-mortem è il resoconto dopo un incidente: cosa è successo, perché, quanto è costato ai vostri utenti e cosa cambia ora. In OneUptime lo scrivete sull'incidente stesso. Può partire da un vostro modello o da una bozza di OneUptime AI, e può essere pubblicato sulla vostra pagina di stato come aggiornamento finale dell'incidente. Ogni post-mortem ha anche uno stato, e **Incidenti → Post-mortem** elenca il post-mortem di ogni incidente, così vedete quali sono ancora da fare.
+Un post-mortem è il resoconto dopo un incidente: cosa è successo, perché, quanto è costato ai vostri utenti e cosa cambia ora. In OneUptime lo scrivete sull'incidente stesso. Il vostro team lo scrive insieme: chiunque lo abbia aperto vede ogni modifica mentre viene digitata, e può commentarne le parole e menzionare le persone di cui ha bisogno. Può partire da un vostro modello o da una bozza di OneUptime AI, e può essere pubblicato sulla vostra pagina di stato come aggiornamento finale dell'incidente. Ogni post-mortem ha anche uno stato, e **Incidenti → Post-mortem** elenca il post-mortem di ogni incidente, così vedete quali sono ancora da fare.
 
 :::cards
-- [Scrivere un post-mortem](#scrivere-un-post-mortem): Nella pagina Post-mortem dell'incidente, in cinque passaggi.
+- [Scrivere un post-mortem](#scrivere-un-post-mortem): Nella pagina Post-mortem dell'incidente, insieme e in tempo reale.
+- [Commentare e menzionare le persone](#commentare-e-menzionare-le-persone): Discuterne le parole e coinvolgere le persone di cui ha bisogno.
+- [Cronologia delle versioni](#cronologia-delle-versioni): Ogni versione precedente, da confrontare e ripristinare.
 - [Partire da un modello o da una bozza dell'IA](#partire-da-un-modello-o-da-una-bozza-dellia): La vostra traccia, o una che OneUptime AI compila.
 - [Pubblicarlo sulla vostra pagina di stato](#pubblicarlo-sulla-vostra-pagina-di-stato): Mostrarlo ai clienti e avvisare gli iscritti una sola volta.
 - [Seguire a che punto è ogni post-mortem](#seguire-a-che-punto-è-ogni-post-mortem): Non iniziato, Bozza, Completato o uno stato vostro.
@@ -14,13 +16,13 @@ Un post-mortem è il resoconto dopo un incidente: cosa è successo, perché, qua
 
 ## Come nasce un post-mortem
 
-Un post-mortem ha tre parti, tutte sull'incidente: la nota, scritta in Markdown; i suoi allegati, come screenshot e report; e se compare sulla vostra pagina di stato. Si trovano nella pagina **Post-mortem** dell'incidente, sotto **Indagine** nel suo menu laterale. Un post-mortem ha anche uno stato, che dice a che punto è, e dei proprietari: quelli dell'incidente.
+Un post-mortem ha tre parti, tutte sull'incidente: ciò che dice, che il vostro team scrive insieme e che OneUptime conserva come nota del post-mortem dell'incidente, in Markdown; i suoi allegati, come screenshot e report; e se compare sulla vostra pagina di stato. Si trovano nella pagina **Post-mortem** dell'incidente, sotto **Indagine** nel suo menu laterale. Ciò che dice si trova nella scheda **Post-mortem**, con i suoi commenti e le sue versioni precedenti; gli allegati e la pagina di stato si trovano nella scheda **Pubblicazione**, sotto di essa. Un post-mortem ha anche uno stato, che dice a che punto è, e dei proprietari: quelli dell'incidente.
 
 ```mermaid title="Da un incidente risolto a un post-mortem pubblicato"
 flowchart TB
     R["L'incidente è risolto"] --> A["OneUptime AI lo scrive,<br/>se le bozze sono attive"]
     R --> W["Oppure lo iniziate voi:<br/>vuoto, modello o IA"]
-    A --> E["Il team lo modifica"]
+    A --> E["Il team lo scrive<br/>insieme"]
     W --> E
     E --> P{"Pubblicarlo sulla<br/>pagina di stato?"}
     P -->|"Sì"| S["La pagina di stato<br/>lo mostra"]
@@ -33,44 +35,73 @@ flowchart TB
 :::steps
 ### Aprire il post-mortem
 
-Aprite l'incidente, poi fate clic su **Post-mortem** sotto **Indagine** nel suo menu laterale. La scheda **Post-mortem** mostra lo **Stato** e i **Proprietari** del post-mortem, la nota, gli allegati e se il post-mortem è sulla pagina di stato. **Aggiungi proprietari**, accanto ai proprietari, rende una persona o un team del vostro progetto proprietario dell'incidente direttamente lì.
+Aprite l'incidente, poi fate clic su **Post-mortem** sotto **Indagine** nel suo menu laterale. La scheda **Post-mortem** mostra lo **Stato** e i **Proprietari** del post-mortem, poi i fatti da cui viene scritto, ricavati dall'incidente: la sua **Gravità**, quando è iniziato (**Iniziata**), il suo **Tempo di riconoscimento** e **Tempo di risoluzione**, e quanto è durato (**Durata**). **Aggiungi proprietari**, accanto ai proprietari, rende una persona o un team del vostro progetto proprietario dell'incidente direttamente lì.
 
-### Fare clic su Scrivi il post-mortem
+### Iniziare a scrivere
 
-Il dialogo **Scrivi il post-mortem** si apre sul suo primo passaggio, **Post-mortem**. Una volta scritto il post-mortem, il pulsante della scheda è **Modifica nota post mortem**, che apre gli stessi passaggi.
+Fate clic nel post-mortem, sotto i fatti, e scrivete. La barra degli strumenti sopra di esso formatta le vostre parole: titoli, grassetto e corsivo, elenchi ed elenchi di attività, link, codice, tabelle e citazioni. Digitate `/` per aggiungere un blocco: **Cronologia dell'incidente** inserisce i cambi di stato e le note dell'incidente come tabella, dal più vecchio, e **Sezioni del post-mortem** le sezioni a cui risponde un post-mortem, dal riepilogo alle lezioni apprese, ciascuna con una riga che dice cosa ci va. Finché il post-mortem è vuoto, **Inizia con**, sotto di esso, offre le stesse cose, più un modello o una bozza di OneUptime AI: vedere [Partire da un modello o da una bozza dell'IA](#partire-da-un-modello-o-da-una-bozza-dellia).
 
-### Scrivere la nota e allegare i file
+### Scriverlo insieme
 
-Scrivete la **Nota del postmortem** in Markdown: cosa è successo, l'impatto, come è stato risolto e le azioni successive. Aggiungete screenshot, report o cronologie in **Allegati del postmortem**.
+Chiunque abbia il post-mortem aperto può scriverlo nello stesso momento: ogni modifica compare agli altri mentre viene digitata, con il cursore e il nome di chi scrive. L'intestazione della scheda mostra chi altro lo ha aperto, e se le vostre modifiche vengono conservate: **Salvataggio…**, poi **Salvato**.
 
-### Scegliere se pubblicarlo
+### Allegare i file
 
-Fate clic su **Avanti**. Nel passaggio **Pagina di stato**, **Pubblica nella pagina di stato** è disattivato, quindi il post-mortem resta nel vostro team. Per mostrarlo ai clienti, vedere [Pubblicarlo sulla vostra pagina di stato](#pubblicarlo-sulla-vostra-pagina-di-stato).
-
-### Salvare il post-mortem
-
-Fate clic su **Salva modifiche**. La scheda mostra la nota e gli allegati. Lo stato del post-mortem passa da **Non iniziato** a **Bozza**: vedere [Come avanza un post-mortem](#come-avanza-un-post-mortem).
+Screenshot, report e cronologie vanno nella scheda **Pubblicazione**, sotto il post-mortem: fate clic su **Modifica pubblicazione**, aggiungeteli in **Allegati del postmortem** e fate clic su **Salva modifiche**.
 :::
 
-Ogni modifica della nota viene registrata nel feed dell'incidente, e pubblicata nel canale Slack o Microsoft Teams dell'incidente se ne ha uno. Finché il post-mortem non è pubblicato, nessun iscritto della pagina di stato ne viene a conoscenza.
+Non c'è un pulsante Salva: ogni modifica viene conservata mentre viene digitata. La nota del post-mortem dell'incidente segue tre secondi dopo una pausa nella digitazione, e almeno ogni 20 secondi mentre si continua a scrivere, così la pagina di stato, OneUptime AI e l'API leggono ciò che il vostro team ha scritto. Le prime parole spostano lo stato del post-mortem da **Non iniziato** a **Bozza**: vedere [Come avanza un post-mortem](#come-avanza-un-post-mortem).
 
-Scrivere un post-mortem richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso Edit Incident. Chi può leggere l'incidente può leggerne il post-mortem.
+Una sessione di modifica termina quando nessuno ha modificato il post-mortem per due minuti. Una sessione che lo ha cambiato viene registrata una volta nel feed dell'incidente, con il post-mortem com'è in quel momento, e pubblicata nel canale Slack o Microsoft Teams dell'incidente se ne ha uno. Viene conservata anche come versione: vedere [Cronologia delle versioni](#cronologia-delle-versioni). Finché il post-mortem non è pubblicato, nessun iscritto della pagina di stato ne viene a conoscenza.
+
+Scrivere un post-mortem richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso Edit Incident. Chi può leggere l'incidente può leggerne il post-mortem. Chi non può scriverlo vede **Sola lettura** nell'intestazione della scheda, e il post-mortem così com'è scritto.
+
+## Commentare e menzionare le persone
+
+Discutete il post-mortem dove viene scritto. **Commenti**, accanto al post-mortem su uno schermo ampio e sotto di esso altrimenti, elenca i thread aperti: quelli sulle parole del post-mortem, nell'ordine in cui compaiono le parole, poi quelli sull'intero post-mortem.
+
+- Per commentare alcune parole, selezionatele e fate clic su **Commento** nella barra degli strumenti. Le parole restano evidenziate finché il thread è aperto: fate clic su di esse per aprire il thread, oppure fate clic sulla loro citazione nel thread per trovarle.
+- Per commentare l'intero post-mortem, fate clic su **Commenta il post-mortem**.
+- Con **Risposta** si risponde a un thread, e **Risolvi** lo chiude. **Mostra thread risolti** elenca quelli chiusi, ciascuno con chi lo ha risolto, e **Riapri** ne riapre uno.
+- Nel menu **⋯** di un commento, il suo autore può cambiarlo con **Modifica**, e il suo autore, un Proprietario del progetto o un Amministratore del progetto possono eliminarlo con **Elimina**. Eliminare il commento che apre un thread elimina anche le sue risposte.
+
+Per menzionare qualcuno, digitate `@` e parte del suo nome, nel post-mortem o in un commento, e sceglietelo tra le persone del progetto. Viene avvisato via email e notifica push, con le parole intorno alla menzione e un link al post-mortem, a meno che non cambi la sua impostazione **Menzionato in un post-mortem** in **Impostazioni utente → Impostazioni notifiche**, nella scheda **Incidenti**.
+
+- Un commento avvisa le persone che menziona entro un minuto, ciascuna una sola volta, anche se viene modificato in seguito.
+- Il post-mortem le avvisa quando termina la sua sessione di modifica, quindi un nome digitato e poi cancellato non avvisa nessuno, e chi era già menzionato prima non viene avvisato di nuovo.
+- Vengono avvisati solo i membri del progetto che possono leggere l'incidente, mai la persona che li ha menzionati.
+
+Commentare richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso corrispondente sui commenti del post-mortem: Create Postmortem Comment per commentare e rispondere, Edit Postmortem Comment per modificare i vostri commenti e per risolvere o riaprire i thread, e Delete Postmortem Comment per eliminare i vostri. Per leggere i commenti serve ciò che serve per leggere l'incidente. Come l'incidente, i commenti di un incidente privato sono visibili solo ai suoi utenti proprietari, ai membri dei suoi team proprietari, agli Amministratori del progetto e ai Proprietari del progetto.
+
+## Cronologia delle versioni
+
+**Cronologia versioni**, nell'intestazione della scheda **Post-mortem**, elenca le versioni precedenti del post-mortem, dalla più recente:
+
+- una ogni volta che termina una sessione di modifica che lo ha cambiato, con l'ora in cui è terminata e chi lo ha modificato per ultimo;
+- una contrassegnata con **Prima della sostituzione** ogni volta che un modello, una bozza dell'IA o un ripristino ha sostituito ciò che diceva;
+- quelle salvate dal vostro team. Per salvarne una, digitate un nome sopra **Salva versione**, come **Inviato al cliente**, e fate clic sul pulsante: la versione conserva il post-mortem com'è adesso.
+
+Fate clic su una versione per leggerla: **Modifiche da allora** mostra le righe aggiunte e rimosse da allora, e **Com'era** mostra la versione così com'era. **Ripristina questa versione** riporta il post-mortem a com'era, per tutti quelli che lo scrivono. Ciò che diceva subito prima viene prima conservato come versione, così anche un ripristino si può annullare.
+
+Per portare il post-mortem altrove, aprite il menu **⋯** accanto a **Cronologia versioni**: **Copia come Markdown** lo copia com'è adesso, e **Scarica Markdown** lo salva in un file con il nome dell'incidente, come `incident-42-postmortem.md`. Chiunque possa leggere il post-mortem può fare entrambe le cose.
+
+Salvare una versione richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso Create Postmortem Version, e ripristinarne una richiede anche di poter scrivere il post-mortem. Per leggere le versioni serve ciò che serve per leggere l'incidente. Una versione non cambia mai, e solo i Proprietari del progetto e gli Amministratori del progetto possono eliminarne una, tramite l'API.
 
 ## Partire da un modello o da una bozza dell'IA
 
-Due pulsanti compilano la nota al posto vostro. Finché non c'è nulla di scritto, sono accanto a **Scrivi il post-mortem**: **Inizia da un modello**, non appena il progetto ha un modello di post-mortem, e **Generate with AI**. Una volta scritto il post-mortem, sono nel menu **⋯** accanto a **Modifica nota post mortem**, come **Applica modello** e **Generate with AI**. Entrambi aprono lo stesso editor, con la nota compilata e il resto del post-mortem com'era. Nulla viene salvato finché non fate clic su **Salva modifiche**, quindi rileggete la nota e correggetela prima.
+**Applica modello** e **Generate with AI** compilano il post-mortem al posto vostro. Si trovano nel menu **⋯** della scheda **Post-mortem**, e in **Inizia con**, sotto il post-mortem, finché è vuoto: **Applica modello** non appena il progetto ha un modello di post-mortem, e **Generate with AI** finché l'IA è attiva per il progetto. Un post-mortem vuoto riceve subito il modello o la bozza, per tutti quelli che lo scrivono: leggetelo e modificatelo come fareste con le vostre parole. Uno già scritto chiede prima conferma, con **Sostituire il post-mortem?**: **Sostituisci** sostituisce ciò che dice per tutti quelli che lo scrivono, e conserva ciò che diceva nella sua cronologia delle versioni, contrassegnato con **Prima della sostituzione**, così potete ripristinarlo. Vedere [Cronologia delle versioni](#cronologia-delle-versioni).
 
 ### Applicare un modello
 
 **Applica modello** compare non appena il progetto ha un modello di post-mortem. I modelli si creano in **Incidenti → Impostazioni → Modelli post-mortem**: vedere [Modelli di post-mortem](/docs/incidents/settings#modelli-post-mortem). Su OneUptime Cloud, i modelli richiedono il piano Growth.
 
-Fate clic su **Inizia da un modello**, oppure su **Applica modello** nel menu **⋯**, sceglietene uno in **Seleziona modello** nel dialogo **Applica modello di analisi post-incidente** e fate clic su **Applica modello**. Se il progetto ha un solo modello, è già selezionato.
+Fate clic su **Applica modello**, sceglietene uno in **Seleziona modello** nel dialogo **Applica modello di analisi post-incidente** e fate clic su **Applica modello**. Se il progetto ha un solo modello, è già selezionato.
 
 ### Generarlo con l'IA
 
 Fate clic su **Generate with AI**. Il dialogo **Genera post-mortem con l'IA** propone una traccia in **Seleziona modello**: **Standard Postmortem**, **Detailed Technical Postmortem** o **Brief Postmortem**, poi i vostri modelli di post-mortem. **Template Preview** mostra la traccia, e potete modificarla prima di generare.
 
-Fate clic su **Generate with AI** in fondo al dialogo. OneUptime AI legge l'incidente (la sua descrizione, la causa principale e la correzione, la cronologia degli stati, le note pubbliche e private, i messaggi del suo canale Slack o Microsoft Teams, e ciò che si è detto nelle [sue chiamate](/docs/workspace-connections/video-calls#trascrizioni-delle-chiamate)) e scrive il post-mortem secondo la vostra traccia. Poi l'editor si apre con il risultato.
+Fate clic su **Generate with AI** in fondo al dialogo. OneUptime AI legge l'incidente (la sua descrizione, la causa principale e la correzione, la cronologia degli stati, le note pubbliche e private, i messaggi del suo canale Slack o Microsoft Teams, e ciò che si è detto nelle [sue chiamate](/docs/workspace-connections/video-calls#trascrizioni-delle-chiamate)) e scrive il post-mortem secondo la vostra traccia. Viene inserito come un modello.
 
 La generazione richiede che l'IA sia attiva per il progetto, in **Impostazioni del progetto → IA → Funzionalità IA**, e un provider LLM: vedere [Provider LLM](/docs/ai/llm-provider). Richiede anche il ruolo Proprietario del progetto o Amministratore del progetto, oppure un ruolo personalizzato con il permesso Edit Incident: gli altri ruoli possono scrivere il post-mortem, ma non generarlo.
 
@@ -96,12 +127,12 @@ Senza regole, ogni incidente risolto riceve una bozza, secondo lo schema standar
 
 ## Pubblicarlo sulla vostra pagina di stato
 
-Un post-mortem pubblicato è l'aggiornamento finale dell'incidente per i vostri clienti: la pagina di stato mostra la nota, evidenziata nella cronologia dell'incidente, con i suoi allegati da scaricare.
+Un post-mortem pubblicato è l'aggiornamento finale dell'incidente per i vostri clienti: la pagina di stato mostra la nota, evidenziata nella cronologia dell'incidente, con i suoi allegati da scaricare. Finché è pubblicato, anche ciò che il vostro team scrive arriva sulla pagina di stato, pochi secondi dopo una pausa nella digitazione.
 
 :::steps
-### Aprire il passaggio Pagina di stato
+### Fare clic su Modifica pubblicazione
 
-Fate clic su **Modifica nota post mortem**, poi su **Avanti** per arrivare al passaggio **Pagina di stato**.
+Nella scheda **Pubblicazione**, sotto il post-mortem, fate clic su **Modifica pubblicazione**. Il dialogo chiede tutto in un'unica pagina: **Allegati del postmortem**, poi **Pubblica nella pagina di stato**, che parte disattivato, quindi il post-mortem resta nel vostro team.
 
 ### Attivare Pubblica nella pagina di stato
 
@@ -215,7 +246,7 @@ Per leggere le azioni da intraprendere serve ciò che serve per leggere l'incide
 
 ## Post-mortem degli episodi
 
-Anche un episodio di incidenti ha una pagina **Post-mortem**, sotto **Indagine**: un unico resoconto per tutti gli incidenti dell'episodio. Fate clic su **Modifica post mortem** per scriverlo. **Applica modello** e **Generate with AI** funzionano come su un incidente, e l'IA legge l'episodio e i suoi incidenti membri.
+Anche un episodio di incidenti ha una pagina **Post-mortem**, sotto **Indagine**: un unico resoconto per tutti gli incidenti dell'episodio. Fate clic su **Modifica post mortem** per scriverlo, e su **Salva modifiche** per salvarlo: il post-mortem di un episodio si scrive in un dialogo, non insieme, e non ha commenti né cronologia delle versioni. **Applica modello** e **Generate with AI**, nella sua scheda, aprono quel dialogo con il post-mortem già compilato, da leggere e modificare prima di salvarlo, e l'IA legge l'episodio e i suoi incidenti membri.
 
 Il post-mortem di un episodio è solo la nota: non ha allegati, e nessuna pagina di stato lo mostra. OneUptime AI non ne scrive uno da solo quando un episodio viene risolto. Generarlo richiede il ruolo Proprietario del progetto o Amministratore del progetto, oppure un ruolo personalizzato con il permesso Edit Incident Episode. Non ha nemmeno uno stato, e l'elenco dei post-mortem non lo include.
 
@@ -227,17 +258,25 @@ Un post-mortem è un insieme di campi dell'incidente, letti e scritti tramite `/
 
 | Campo | Cos'è |
 | --- | --- |
-| `postmortemNote` | La nota, in Markdown. |
+| `postmortemNote` | Ciò che dice il post-mortem, in Markdown, come il vostro team l'ha scritto per ultimo. |
 | `showPostmortemOnStatusPage` | Se il post-mortem è pubblicato sulle vostre pagine di stato. Parte da `false`. |
 | `notifySubscribersOnPostmortemPublished` | Se gli iscritti vengono avvisati quando viene pubblicato. Parte da `true`. |
 | `postmortemPostedAt` | L'ora che la pagina di stato mostra accanto. |
 | `postmortemStatusId` | Lo stato del post-mortem: uno degli stati del progetto, in `/api/incident-postmortem-status`. |
 
-Scrivere `showPostmortemOnStatusPage` come `true` su una `postmortemNote` già scritta pubblica il post-mortem, come fa il dialogo. Sposta anche il post-mortem in **Completato**, a meno che la stessa scrittura non imposti `postmortemStatusId`.
+Una `postmortemNote` scritta tramite l'API viene unita al post-mortem che il vostro team sta scrivendo: ogni editor aperto la mostra subito, e le modifiche non ancora nella nota vengono conservate. Il feed dell'incidente la registra subito.
+
+Scrivere `showPostmortemOnStatusPage` come `true` su una `postmortemNote` già scritta pubblica il post-mortem, come fa **Modifica pubblicazione**. Sposta anche il post-mortem in **Completato**, a meno che la stessa scrittura non imposti `postmortemStatusId`.
+
+I commenti di un post-mortem sono record a sé, in `/api/incident-postmortem-comment`: ciascuno con il suo `incidentId`, la sua `note`, il `threadId` del commento a cui risponde, il `quotedText` su cui è stato lasciato, i `mentionedUserIds` che avvisa e, sul commento che apre un thread, `isResolved`. Le sue versioni sono in `/api/incident-postmortem-version`: ciascuna con i suoi `incidentId`, `markdown`, `name` e `kind` (`Saved`, `EditingSession` o `BeforeReplace`). Una versione che create conserva il post-mortem com'è in quel momento, qualunque `markdown` inviate.
 
 Le azioni da intraprendere di un post-mortem sono record a sé, in `/api/incident-postmortem-action-item`: ciascuna con i suoi `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` e `status` (`Open`, `Done` o `WontDo`). I flussi di lavoro possono partire quando una di esse viene creata, modificata o eliminata.
 
 ## Risoluzione dei problemi
+
+:::details Il post-mortem indica Offline o Non salvata
+**Offline** significa che la pagina ha perso la connessione a OneUptime. Continuate a scrivere: le vostre modifiche restano sulla pagina e vengono inviate quando la connessione torna: a quel punto la pagina indica di nuovo **Salvato**. **Non salvata** significa che OneUptime non ha conservato le vostre ultime modifiche: non potete più modificare il post-mortem, oppure è troppo grande per essere conservato, e il suo tooltip indica quale dei due casi. Prima di lasciare la pagina, copiate ciò che avete scritto con **Copia come Markdown**. Un post-mortem troppo grande per essere conservato si salva di nuovo non appena ne rimuovete una parte.
+:::
 
 :::details Applica modello non compare nella scheda
 Il progetto non ha ancora un modello di post-mortem, oppure il vostro ruolo non può leggerli. Createne uno in **Incidenti → Impostazioni → Modelli post-mortem**. Su OneUptime Cloud, i modelli richiedono il piano Growth.

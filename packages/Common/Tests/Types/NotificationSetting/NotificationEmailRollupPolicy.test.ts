@@ -36,7 +36,7 @@ import {
  * No mocks: both modules under test are pure and import nothing but the enum.
  */
 describe("NotificationEmailRollupPolicy - the two sets partition the enum", () => {
-  test("the enum still has exactly 76 members, split 11 / 65", () => {
+  test("the enum still has exactly 77 members, split 11 / 66", () => {
     const allEventTypes: Array<NotificationSettingEventType> = Object.values(
       NotificationSettingEventType,
     );
@@ -77,13 +77,15 @@ describe("NotificationEmailRollupPolicy - the two sets partition the enum", () =
      * goes out once a week or month. 76 with an XCP-ng connection's API
      * token about to expire (#11316), which rolls up with the pools' other
      * notices: it is told days ahead, so a few minutes' wait costs nothing.
+     * 77 with being mentioned in a postmortem (#12074), which rolls up with
+     * the incident's emails: the postmortem is written after the incident.
      */
-    expect(allEventTypes.length).toBe(76);
+    expect(allEventTypes.length).toBe(77);
     expect(NEVER_ROLLED_UP_EVENT_TYPES.size).toBe(11);
-    expect(ROLLUP_ELIGIBLE_EVENT_TYPES.size).toBe(65);
+    expect(ROLLUP_ELIGIBLE_EVENT_TYPES.size).toBe(66);
   });
 
-  test("their union is exactly the enum, so a 76th member fails CI until classified", () => {
+  test("their union is exactly the enum, so a 78th member fails CI until classified", () => {
     const allEventTypes: Array<NotificationSettingEventType> = Object.values(
       NotificationSettingEventType,
     );

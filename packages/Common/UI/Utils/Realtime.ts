@@ -13,6 +13,86 @@ import SocketIO, { Socket } from "socket.io-client";
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import ListenToModelEventJSON from "../../Types/Realtime/ListenToModelEventJSON";
 import EventName from "../../Types/Realtime/EventName";
+import {
+  parsePostmortemDocumentEvent,
+  PostmortemDocumentEvent,
+  PostmortemDocumentJoinAnswer,
+  PostmortemDocumentRefusal,
+  PostmortemDocumentUpdateAnswer,
+} from "../../Types/Realtime/PostmortemDocumentMessages";
+
+/*
+ * What a page holding a postmortem's document is told on its channel
+ * (Realtime.openPostmortemDocument, #12071).
+ */
+export interface PostmortemDocumentChannelHandlers {
+  // The page's Yjs state vector of the document, as base64: asked at every join.
+  getStateVector: () => string;
+  // A join answered: joined, with what the page is missing, or refused.
+  onJoined: (answer: PostmortemDocumentJoinAnswer) => void;
+  // Someone else's edit or cursor.
+  onEvent: (event: PostmortemDocumentEvent) => void;
+  // The connection dropped: the channel joins again once it is back.
+  onDisconnected: () => void;
+}
+
+// A page's way to a postmortem's document, over the realtime connection.
+export interface PostmortemDocumentChannel {
+  // An edit, as a Yjs update in base64; answered once the server kept it.
+  sendUpdate: (update: string) => Promise<PostmortemDocumentUpdateAnswer>;
+  // Who is here and where their cursor is, as an awareness update in base64.
+  sendAwareness: (update: string) => void;
+  // Joins again, with the page's state vector as it is now.
+  rejoin: () => void;
+  close: () => void;
+}
+
+const isJoinAnswer: (
+  value: unknown,
+) => value is PostmortemDocumentJoinAnswer = (
+  value: unknown,
+): value is PostmortemDocumentJoinAnswer => {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+
+  if (record["isJoined"] === true) {
+    return (
+      typeof record["canEdit"] === "boolean" &&
+      typeof record["update"] === "string" &&
+      typeof record["stateVector"] === "string"
+    );
+  }
+
+  return (
+    record["isJoined"] === false &&
+    Object.values(PostmortemDocumentRefusal).includes(
+      record["refusal"] as PostmortemDocumentRefusal,
+    )
+  );
+};
+
+const isUpdateAnswer: (
+  value: unknown,
+) => value is PostmortemDocumentUpdateAnswer = (
+  value: unknown,
+): value is PostmortemDocumentUpdateAnswer => {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+
+  return (
+    record["isSaved"] === true ||
+    (record["isSaved"] === false &&
+      Object.values(PostmortemDocumentRefusal).includes(
+        record["refusal"] as PostmortemDocumentRefusal,
+      ))
+  );
+};
 
 export interface ListenToModelEvent<
   Model extends AnalyticsBaseModel | BaseModel,
@@ -296,6 +376,170 @@ export default abstract class Realtime {
       listenToModelEvent.modelType.name,
       listenToModelEvent.eventType,
     );
+  }
+
+  // How long a join or an edit waits for the server's answer.
+  public static readonly POSTMORTEM_DOCUMENT_ANSWER_TIMEOUT_IN_MS: number =
+    15 * 1000;
+
+  /*
+   * Opens an incident's postmortem document to write it together (#12071):
+   * joins its room - again after every reconnect, with the page's state
+   * vector as it is then, so the server sends what the page missed and the
+   * page sends what the server missed - and hears the others' edits and
+   * cursors there. A join refused for an expired session refreshes it and
+   * reconnects, as a model event's refused join does; one refused for SSO
+   * tells the page's SSO listeners. Close it when the page is done.
+   */
+  public static openPostmortemDocument(data: {
+    tenantId: ObjectID;
+    incidentId: ObjectID;
+    handlers: PostmortemDocumentChannelHandlers;
+  }): PostmortemDocumentChannel {
+    if (!this.socket) {
+      this.init();
+    }
+
+    const socket: Socket = this.socket;
+    const tenantId: string = data.tenantId.toString().toLowerCase();
+    const incidentId: string = data.incidentId.toString().toLowerCase();
+    const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+      tenantId,
+      incidentId,
+    );
+    let isClosed: boolean = false;
+
+    const onRoomEvent: (payload: unknown) => void = (
+      payload: unknown,
+    ): void => {
+      const event: PostmortemDocumentEvent | null =
+        parsePostmortemDocumentEvent(payload);
+
+      if (event && !isClosed) {
+        data.handlers.onEvent(event);
+      }
+    };
+
+    const join: () => void = (): void => {
+      if (isClosed || !socket.connected) {
+        return;
+      }
+
+      socket.timeout(this.POSTMORTEM_DOCUMENT_ANSWER_TIMEOUT_IN_MS).emit(
+        EventName.JoinPostmortemDocument,
+        {
+          tenantId: tenantId,
+          incidentId: incidentId,
+          stateVector: data.handlers.getStateVector(),
+        },
+        (error: Error | null, answer: unknown): void => {
+          if (isClosed) {
+            return;
+          }
+
+          const reply: PostmortemDocumentJoinAnswer =
+            !error && isJoinAnswer(answer)
+              ? answer
+              : { isJoined: false, refusal: PostmortemDocumentRefusal.Failed };
+
+          if (!reply.isJoined) {
+            if (
+              reply.refusal === PostmortemDocumentRefusal.AuthenticationRequired
+            ) {
+              this.requestAuthenticationRecovery({
+                mayLetGo: false,
+                isUrgent: true,
+              });
+            }
+
+            if (reply.refusal === PostmortemDocumentRefusal.SsoRequired) {
+              this.onSsoAuthorizationRequired({ tenantId: tenantId });
+            }
+          }
+
+          data.handlers.onJoined(reply);
+        },
+      );
+    };
+
+    const onConnect: () => void = (): void => {
+      join();
+    };
+
+    const onDisconnect: () => void = (): void => {
+      if (!isClosed) {
+        data.handlers.onDisconnected();
+      }
+    };
+
+    socket.on(roomId, onRoomEvent);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+
+    join();
+
+    return {
+      sendUpdate: (update: string): Promise<PostmortemDocumentUpdateAnswer> => {
+        return new Promise<PostmortemDocumentUpdateAnswer>(
+          (resolve: (answer: PostmortemDocumentUpdateAnswer) => void): void => {
+            if (isClosed || !socket.connected) {
+              resolve({
+                isSaved: false,
+                refusal: PostmortemDocumentRefusal.Failed,
+              });
+              return;
+            }
+
+            socket
+              .timeout(this.POSTMORTEM_DOCUMENT_ANSWER_TIMEOUT_IN_MS)
+              .emit(
+                EventName.PostmortemDocumentUpdate,
+                { tenantId: tenantId, incidentId: incidentId, update: update },
+                (error: Error | null, answer: unknown): void => {
+                  resolve(
+                    !error && isUpdateAnswer(answer)
+                      ? answer
+                      : {
+                          isSaved: false,
+                          refusal: PostmortemDocumentRefusal.Failed,
+                        },
+                  );
+                },
+              );
+          },
+        );
+      },
+      sendAwareness: (update: string): void => {
+        if (!isClosed && socket.connected) {
+          socket.emit(EventName.PostmortemDocumentAwareness, {
+            tenantId: tenantId,
+            incidentId: incidentId,
+            update: update,
+          });
+        }
+      },
+      rejoin: (): void => {
+        join();
+      },
+      close: (): void => {
+        if (isClosed) {
+          return;
+        }
+
+        isClosed = true;
+
+        if (socket.connected) {
+          socket.emit(EventName.LeavePostmortemDocument, {
+            tenantId: tenantId,
+            incidentId: incidentId,
+          });
+        }
+
+        socket.off(roomId, onRoomEvent);
+        socket.off("connect", onConnect);
+        socket.off("disconnect", onDisconnect);
+      },
+    };
   }
 
   public static emit(eventName: string, data: JSONObject): void {

@@ -1694,6 +1694,16 @@ enum Permission {
   DeleteIncidentPostmortemActionItem = "DeleteIncidentPostmortemActionItem",
   ReadIncidentPostmortemActionItem = "ReadIncidentPostmortemActionItem",
 
+  // Postmortem Comments (a discussion on a postmortem, or on its words)
+  CreateIncidentPostmortemComment = "CreateIncidentPostmortemComment",
+  EditIncidentPostmortemComment = "EditIncidentPostmortemComment",
+  DeleteIncidentPostmortemComment = "DeleteIncidentPostmortemComment",
+  ReadIncidentPostmortemComment = "ReadIncidentPostmortemComment",
+
+  // Postmortem Versions (every earlier version of a postmortem)
+  CreateIncidentPostmortemVersion = "CreateIncidentPostmortemVersion",
+  ReadIncidentPostmortemVersion = "ReadIncidentPostmortemVersion",
+
   CreateAlertInternalNote = "CreateAlertInternalNote",
   EditAlertInternalNote = "EditAlertInternalNote",
   DeleteAlertInternalNote = "DeleteAlertInternalNote",
@@ -7310,6 +7320,70 @@ export class PermissionHelper {
         title: "Read Postmortem Action Item",
         description:
           "This permission can read action items of the postmortems of incidents of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+
+      // Postmortem Comment Permissions
+      {
+        permission: Permission.CreateIncidentPostmortemComment,
+        title: "Create Postmortem Comment",
+        description:
+          "This permission can comment on the postmortems of incidents of this project, and reply to comments.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.DeleteIncidentPostmortemComment,
+        title: "Delete Postmortem Comment",
+        description:
+          "This permission can delete their own comments on the postmortems of incidents of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.EditIncidentPostmortemComment,
+        title: "Edit Postmortem Comment",
+        description:
+          "This permission can edit their own comments on the postmortems of incidents of this project, and resolve and reopen anyone's.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.ReadIncidentPostmortemComment,
+        title: "Read Postmortem Comment",
+        description:
+          "This permission can read the comments on the postmortems of incidents of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+
+      // Postmortem Version Permissions
+      {
+        permission: Permission.CreateIncidentPostmortemVersion,
+        title: "Create Postmortem Version",
+        description:
+          "This permission can save a named version of the postmortems of incidents of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.ReadIncidentPostmortemVersion,
+        title: "Read Postmortem Version",
+        description:
+          "This permission can read every earlier version of the postmortems of incidents of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,

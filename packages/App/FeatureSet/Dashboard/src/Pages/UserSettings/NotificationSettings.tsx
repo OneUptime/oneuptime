@@ -330,6 +330,11 @@ const EVENT_LIBRARY: Record<
     label: "Incident note posted",
     description: "Someone posts a note on an incident you own.",
   },
+  [NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION]: {
+    label: "Mentioned in a postmortem",
+    description:
+      "Someone mentions you in an incident's postmortem, or in a comment on it.",
+  },
   [NotificationSettingEventType.SEND_INCIDENT_OWNER_ADDED_NOTIFICATION]: {
     label: "Added as incident owner",
     description: "You are added as an owner of an incident.",
@@ -843,6 +848,7 @@ const incidents: Array<SectionDef> = [
       NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION,
       NotificationSettingEventType.SEND_INCIDENT_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_INCIDENT_MEMBER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,
     ],
   ),
   buildSection(

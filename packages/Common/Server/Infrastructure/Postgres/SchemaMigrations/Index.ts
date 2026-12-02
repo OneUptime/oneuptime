@@ -1258,6 +1258,7 @@ import { AddMemberOnboardingConfigAndState1809188300000 } from "./1809188300000-
 import { AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488 } from "./1809188311488-AddProjectRequireOnCallPolicyWhenDeclaringIncident";
 import { AddAdminUserProfileAndPhoneVerificationPolicy1809188400000 } from "./1809188400000-AddAdminUserProfileAndPhoneVerificationPolicy";
 import { AddEmailRollupPendingFlushIndex1809188410000 } from "./1809188410000-AddEmailRollupPendingFlushIndex";
+import { AddCollaborativePostmortems1809188420000 } from "./1809188420000-AddCollaborativePostmortems";
 
 export default [
   InitialMigration,
@@ -2520,4 +2521,5 @@ export default [
   AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488,
   AddAdminUserProfileAndPhoneVerificationPolicy1809188400000,
   AddEmailRollupPendingFlushIndex1809188410000,
+  AddCollaborativePostmortems1809188420000,
 ];

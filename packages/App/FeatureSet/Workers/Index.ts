@@ -11,6 +11,8 @@ import "./Jobs/ShownImages/RecordMissedDuringUpgrade";
 // Incidents
 import "./Jobs/Incident/SendNotificationToSubscribers";
 import "./Jobs/Incident/SendPostmortemNotificationToSubscribers";
+import "./Jobs/Incident/SettlePostmortemDocuments";
+import "./Jobs/Incident/SendPostmortemMentionNotifications";
 import "./Jobs/Incident/KeepCurrentStateConsistent";
 import "./Jobs/Incident/DeleteResolvedIncidents";
 

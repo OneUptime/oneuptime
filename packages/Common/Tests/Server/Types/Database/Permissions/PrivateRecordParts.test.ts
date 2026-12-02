@@ -127,6 +127,9 @@ const PARTS: Record<string, { kind: string; key: string }> = {
   IncidentOwnerTeam: { kind: "Incident", key: "incidentId" },
   IncidentOwnerUser: { kind: "Incident", key: "incidentId" },
   IncidentPostmortemActionItem: { kind: "Incident", key: "incidentId" },
+  // A postmortem's comments, versions and live document (#12070).
+  IncidentPostmortemComment: { kind: "Incident", key: "incidentId" },
+  IncidentPostmortemVersion: { kind: "Incident", key: "incidentId" },
   IncidentPublicNote: { kind: "Incident", key: "incidentId" },
   IncidentSla: { kind: "Incident", key: "incidentId" },
   IncidentStateTimeline: { kind: "Incident", key: "incidentId" },
@@ -393,6 +396,8 @@ const NAMES_BUT_IS_NO_PART: Record<string, string> = {
   DataSecurityIssue: "a Data Security issue, which may point at one",
   FormSubmission: "a form's answer, which may have declared one",
   Incident: "a private kind itself; its episode is OneUptime's to write",
+  IncidentPostmortemDocument:
+    "the live document of an incident's postmortem, read and written only by OneUptime, for whoever reads the incident (#12071)",
   RumSessionPin: "a session replay pinned to it, a record of RUM",
   RumSessionReplayView: "a session replay's view, a record of RUM",
   SecurityCase: "a security case, which may point at one",

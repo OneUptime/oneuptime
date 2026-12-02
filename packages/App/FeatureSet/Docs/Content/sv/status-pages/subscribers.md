@@ -249,7 +249,7 @@ En incidents meddelanden — skapad, tillstånd ändrat, offentlig anteckning oc
 
 Prenumeranter får veta om en incidents efteranalys en gång, när den publiceras: första gången statussidan visar den. Statussidan visar en efteranalys när **Publicera på statussidan** är på och efteranalysen har en anteckning; dess bilagor visas med anteckningen, aldrig utan den. Så att slå på publicering över en skriven anteckning publicerar den, och det gör även att skriva anteckningen till en efteranalys som är påslagen. **Avisera prenumeranter**, i samma formulär, avgör om de aviseras alls. Därefter:
 
-- **Att spara den igen aviserar ingen.** Formuläret **Redigera obduktionsanteckning** skickar hela efteranalysen vid varje sparande, och en API-klient, Terraform eller ett arbetsflöde kan skriva tillbaka hela incidenten; det som redan var publicerat är inte nytt.
+- **Att spara den igen aviserar ingen.** Formuläret **Redigera publicering** skickar **Publicera på statussidan** vid varje sparande, och en API-klient, Terraform eller ett arbetsflöde kan skriva tillbaka hela incidenten; det som redan var publicerat är inte nytt.
 - **Att redigera en publicerad efteranalys aviserar inte heller någon.** Statussidan visar den nya anteckningen direkt, och incidentflödet registrerar den en gång, som **Postmortem Note updated**, men prenumeranterna har redan aviserats. Blanksteg runt anteckningen räknas inte som en ändring.
 - **Att ta bort den från statussidan aviserar ingen, och att publicera den igen aviserar dem igen**: de såg den försvinna. Att tömma anteckningen i en publicerad efteranalys tar också bort den från statussidan.
 - **En efteranalys som är påslagen utan anteckning visar ingenting**, så ingen aviseras förrän dess anteckning är skriven.

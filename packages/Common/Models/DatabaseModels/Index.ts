@@ -187,6 +187,9 @@ import IncidentNoteTemplate from "./IncidentNoteTemplate";
 import IncidentPostmortemTemplate from "./IncidentPostmortemTemplate";
 import IncidentPostmortemStatus from "./IncidentPostmortemStatus";
 import IncidentPostmortemActionItem from "./IncidentPostmortemActionItem";
+import IncidentPostmortemDocument from "./IncidentPostmortemDocument";
+import IncidentPostmortemComment from "./IncidentPostmortemComment";
+import IncidentPostmortemVersion from "./IncidentPostmortemVersion";
 import IncidentOwnerTeam from "./IncidentOwnerTeam";
 import IncidentOwnerUser from "./IncidentOwnerUser";
 import IncidentRole from "./IncidentRole";
@@ -908,6 +911,9 @@ const AllModelTypes: Array<{
   IncidentPostmortemTemplate,
   IncidentPostmortemStatus,
   IncidentPostmortemActionItem,
+  IncidentPostmortemDocument,
+  IncidentPostmortemComment,
+  IncidentPostmortemVersion,
   Form,
   FormSubmission,
   FormSubmissionFollower,

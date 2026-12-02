@@ -47,6 +47,9 @@ import IncidentTemplateOwnerTeamService from "./IncidentTemplateOwnerTeamService
 import IncidentTemplateOwnerUserService from "./IncidentTemplateOwnerUserService";
 import IncidentInternalNoteService from "./IncidentInternalNoteService";
 import IncidentPostmortemActionItemService from "./IncidentPostmortemActionItemService";
+import IncidentPostmortemDocumentService from "./IncidentPostmortemDocumentService";
+import IncidentPostmortemCommentService from "./IncidentPostmortemCommentService";
+import IncidentPostmortemVersionService from "./IncidentPostmortemVersionService";
 import IncidentOwnerTeamService from "./IncidentOwnerTeamService";
 import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
 import IncidentOwnerRuleOwningTeamService from "./IncidentOwnerRuleOwningTeamService";
@@ -761,6 +764,9 @@ const services: Array<BaseService> = [
   FormPrivateUserSessionService,
   IncidentInternalNoteService,
   IncidentPostmortemActionItemService,
+  IncidentPostmortemDocumentService,
+  IncidentPostmortemCommentService,
+  IncidentPostmortemVersionService,
   IncidentOwnerTeamService,
   IncidentOwnerRuleService,
   IncidentOwnerRuleOwningTeamService,

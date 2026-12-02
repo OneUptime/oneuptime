@@ -1,0 +1,280 @@
+/*
+ * The collaborative editor's document (#12072): written as the Markdown
+ * viewer reads a note, so what is written looks like what is published.
+ */
+
+.collaborative-editor-content {
+  min-height: 16rem;
+  padding: 0.25rem 0 2rem;
+  color: rgb(31 41 55);
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  outline: none;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.collaborative-editor-content:focus-visible {
+  outline: none;
+}
+
+.collaborative-editor-content > * + * {
+  margin-top: 0.75rem;
+}
+
+.collaborative-editor-content h1 {
+  margin-top: 1.75rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: rgb(17 24 39);
+}
+
+.collaborative-editor-content h2 {
+  margin-top: 1.75rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid rgb(229 231 235);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgb(17 24 39);
+}
+
+.collaborative-editor-content h3 {
+  margin-top: 1.25rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: rgb(17 24 39);
+}
+
+.collaborative-editor-content > :first-child {
+  margin-top: 0;
+}
+
+.collaborative-editor-content ul,
+.collaborative-editor-content ol {
+  padding-left: 1.5rem;
+}
+
+.collaborative-editor-content ul {
+  list-style: disc;
+}
+
+.collaborative-editor-content ol {
+  list-style: decimal;
+}
+
+.collaborative-editor-content li > p {
+  margin: 0.125rem 0;
+}
+
+.collaborative-editor-content ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+
+.collaborative-editor-content ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.collaborative-editor-content ul[data-type="taskList"] li > label {
+  margin-top: 0.3rem;
+  flex-shrink: 0;
+}
+
+.collaborative-editor-content ul[data-type="taskList"] li > label input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: rgb(79 70 229);
+  cursor: pointer;
+}
+
+.collaborative-editor-content ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.collaborative-editor-content ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: rgb(107 114 128);
+  text-decoration: line-through;
+}
+
+.collaborative-editor-content blockquote {
+  border-left: 4px solid rgb(199 210 254);
+  padding-left: 1rem;
+  color: rgb(75 85 99);
+}
+
+.collaborative-editor-content code {
+  border-radius: 0.25rem;
+  background: rgb(243 244 246);
+  padding: 0.1rem 0.35rem;
+  font-size: 0.85em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.collaborative-editor-content pre {
+  overflow-x: auto;
+  border-radius: 0.5rem;
+  background: rgb(17 24 39);
+  padding: 0.75rem 1rem;
+  color: rgb(243 244 246);
+  white-space: pre;
+}
+
+.collaborative-editor-content pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: 0.85rem;
+}
+
+.collaborative-editor-content a {
+  color: rgb(79 70 229);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.collaborative-editor-content hr {
+  margin: 1.5rem 0;
+  border: none;
+  border-top: 1px solid rgb(229 231 235);
+}
+
+.collaborative-editor-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.375rem;
+}
+
+.collaborative-editor-content table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  overflow: hidden;
+  font-size: 0.875rem;
+}
+
+.collaborative-editor-content th,
+.collaborative-editor-content td {
+  border: 1px solid rgb(229 231 235);
+  padding: 0.375rem 0.625rem;
+  vertical-align: top;
+  text-align: left;
+}
+
+.collaborative-editor-content th {
+  background: rgb(249 250 251);
+  font-weight: 600;
+}
+
+.collaborative-editor-content th > p,
+.collaborative-editor-content td > p {
+  margin: 0;
+}
+
+.collaborative-editor-content .selectedCell {
+  background: rgb(238 242 255);
+}
+
+/* A person mentioned: their name, on a quiet chip. */
+.collaborative-editor-mention {
+  border-radius: 0.375rem;
+  background: rgb(238 242 255);
+  padding: 0.05rem 0.3rem;
+  color: rgb(55 48 163);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* An empty document's prompt. */
+.collaborative-editor-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: rgb(107 114 128);
+  pointer-events: none;
+}
+
+/* Another person's caret and selection, in their colour, with their name. */
+.collaboration-carets__caret {
+  position: relative;
+  margin-right: -1px;
+  margin-left: -1px;
+  border-right: 1px solid;
+  border-left: 1px solid;
+  pointer-events: none;
+  word-break: normal;
+}
+
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.45em;
+  left: -1px;
+  border-radius: 0.25rem 0.25rem 0.25rem 0;
+  padding: 0.05rem 0.35rem;
+  color: #fff;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  user-select: none;
+}
+
+/*
+ * A comment thread's words carry its mark always; only the threads still
+ * open are highlighted (the page writes their rules), so a resolved one
+ * reads as plain text.
+ */
+.collaborative-editor-comment {
+  border-radius: 0.125rem;
+}
+
+.dark .collaborative-editor-content {
+  color: rgb(229 231 235);
+}
+
+.dark .collaborative-editor-content h1,
+.dark .collaborative-editor-content h2,
+.dark .collaborative-editor-content h3 {
+  color: rgb(243 244 246);
+}
+
+.dark .collaborative-editor-content h2,
+.dark .collaborative-editor-content hr,
+.dark .collaborative-editor-content th,
+.dark .collaborative-editor-content td {
+  border-color: rgb(55 65 81);
+}
+
+.dark .collaborative-editor-content th {
+  background: rgb(31 41 55);
+}
+
+.dark .collaborative-editor-content code {
+  background: rgb(31 41 55);
+}
+
+.dark .collaborative-editor-content pre {
+  background: rgb(3 7 18);
+}
+
+.dark .collaborative-editor-content blockquote {
+  border-left-color: rgb(67 56 202);
+  color: rgb(156 163 175);
+}
+
+.dark .collaborative-editor-content a {
+  color: rgb(165 180 252);
+}
+
+.dark .collaborative-editor-mention {
+  background: rgb(49 46 129);
+  color: rgb(224 231 255);
+}
+
+.dark .collaborative-editor-content p.is-editor-empty:first-child::before {
+  color: rgb(156 163 175);
+}
