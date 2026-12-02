@@ -1903,6 +1903,10 @@
          return String(value).replace(/'/g, "'\\''");
       }
 
+      function shellEscapeDouble(value) {
+         return String(value).replace(/[\\"$`]/g, '\\$&');
+      }
+
       function validateJsonBody() {
          if (!bodyTextarea || bodySection.hidden) {
             return true;
@@ -1947,9 +1951,9 @@
          }
          var keyVal = apiKeyInput && apiKeyInput.value.trim() ? apiKeyInput.value.trim() : 'YOUR_API_KEY';
          var lines = [
-            'curl -X ' + state.method + ' "' + url.replace(/"/g, '\\"') + '"',
+            'curl -X ' + state.method + ' "' + shellEscapeDouble(url) + '"',
             '  -H "Content-Type: application/json"',
-            '  -H "ApiKey: ' + keyVal.replace(/"/g, '\\"') + '"'
+            '  -H "ApiKey: ' + shellEscapeDouble(keyVal) + '"'
          ];
          if (bodyTextarea && !bodySection.hidden && bodyTextarea.value.trim()) {
             lines.push("  -d '" + shellEscapeSingle(bodyTextarea.value.trim()) + "'");
