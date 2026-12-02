@@ -2644,6 +2644,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         searchInputRef.current?.focus();
       });
     },
+    searchInputRef,
   );
 
   /*
@@ -6272,18 +6273,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         onBulkSelectedItemAdded={(item: TBaseModel) => {
           // The user has moved on from the failed select-all.
           setBulkSelectionError("");
-          setBulkSelectedItems([...bulkSelectedItems, item]);
+          setBulkSelectedItems((current: Array<TBaseModel>) => {
+            const itemId: string | undefined =
+              item[matchBulkSelectedItemByField]?.toString();
+
+            if (
+              itemId !== undefined &&
+              current.some((existing: TBaseModel): boolean => {
+                return (
+                  existing[matchBulkSelectedItemByField]?.toString() === itemId
+                );
+              })
+            ) {
+              return current;
+            }
+
+            return [...current, item];
+          });
         }}
         onBulkSelectedItemRemoved={(item: TBaseModel) => {
           setBulkSelectionError("");
-          setBulkSelectedItems(
-            bulkSelectedItems.filter((i: TBaseModel) => {
+          setBulkSelectedItems((current: Array<TBaseModel>) => {
+            return current.filter((i: TBaseModel) => {
               return (
                 i[matchBulkSelectedItemByField]?.toString() !==
                 item[matchBulkSelectedItemByField]?.toString()
               );
-            }),
-          );
+            });
+          });
         }}
         sortBy={sortBy}
         sortOrder={sortOrder}

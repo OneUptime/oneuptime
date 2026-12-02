@@ -48,9 +48,14 @@ export interface ComponentProps<T extends GenericObject> {
 
   // bulk actions
   isBulkActionsEnabled?: undefined | boolean;
-  onItemSelected?: undefined | ((item: T) => void);
-  onItemDeselected?: undefined | ((item: T) => void);
+  onItemSelected?:
+    | undefined
+    | ((item: T, options?: { shiftKey?: boolean; rowIndex?: number }) => void);
+  onItemDeselected?:
+    | undefined
+    | ((item: T, options?: { shiftKey?: boolean; rowIndex?: number }) => void);
   selectedItems: Array<T>;
+  activeRowIndex?: number | null | undefined;
   matchBulkSelectedItemByField: keyof T | undefined; // which field to use to match selected items. For exmaple this could be '_id'
   /*
    * Which rows may be ticked at all. Absent means every row, so a table that
@@ -271,6 +276,8 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
                   onItemSelected={props.onItemSelected}
                   onItemDeselected={props.onItemDeselected}
                   {...getSelectionProps(item)}
+                  isActiveRow={props.activeRowIndex === i}
+                  rowIndex={i}
                   dragAndDropScope={props.dragAndDropScope}
                   enableDragAndDrop={props.enableDragAndDrop}
                   dragAndDrop={props.dragAndDrop}
@@ -321,6 +328,8 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
                 onItemSelected={props.onItemSelected}
                 onItemDeselected={props.onItemDeselected}
                 {...getSelectionProps(item)}
+                isActiveRow={props.activeRowIndex === i}
+                rowIndex={i}
                 dragAndDropScope={props.dragAndDropScope}
                 enableDragAndDrop={props.enableDragAndDrop}
                 dragAndDrop={props.dragAndDrop}

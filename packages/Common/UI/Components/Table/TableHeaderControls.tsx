@@ -18,6 +18,10 @@ import useTranslator from "../../Utils/UseTranslator";
 import useIsBelowWidth, {
   PHONE_BELOW_WIDTH_IN_PX,
 } from "../../Utils/UseIsBelowWidth";
+import {
+  hasOpenModalDialog,
+  shouldIgnoreGlobalKeyPress,
+} from "../../Utils/GlobalKeyboardShortcut";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -439,14 +443,145 @@ export function getTableHeaderButtons(
   return composed;
 }
 
+interface TableSearchShortcutEntry {
+  openSearchRef: React.MutableRefObject<() => void>;
+  anchorRef?: React.RefObject<HTMLElement | null> | undefined;
+}
+
+const activeTableSearchShortcuts: Array<TableSearchShortcutEntry> = [];
+
+function isSearchAnchorHidden(element: HTMLElement): boolean {
+  if (!element.isConnected) {
+    return true;
+  }
+
+  if (element.closest("[hidden]") !== null) {
+    return true;
+  }
+
+  if (typeof window !== "undefined" && window.getComputedStyle) {
+    const style: CSSStyleDeclaration = window.getComputedStyle(element);
+
+    if (style.display === "none" || style.visibility === "hidden") {
+      return true;
+    }
+  }
+
+  if (
+    typeof element.checkVisibility === "function" &&
+    !element.checkVisibility()
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function pickTableSearchShortcutWinner(): TableSearchShortcutEntry | null {
+  if (activeTableSearchShortcuts.length === 0) {
+    return null;
+  }
+
+  const activeElement: Element | null =
+    typeof document !== "undefined" ? document.activeElement : null;
+  const viewportHeight: number =
+    typeof window !== "undefined"
+      ? window.innerHeight || document.documentElement.clientHeight || 0
+      : 0;
+  const viewportWidth: number =
+    typeof window !== "undefined"
+      ? window.innerWidth || document.documentElement.clientWidth || 0
+      : 0;
+
+  let bestEntry: TableSearchShortcutEntry | null = null;
+  let bestTier: number = Number.POSITIVE_INFINITY;
+  let bestDistance: number = Number.POSITIVE_INFINITY;
+
+  for (const entry of activeTableSearchShortcuts) {
+    const anchor: HTMLElement | null = entry.anchorRef?.current || null;
+
+    if (anchor) {
+      if (isSearchAnchorHidden(anchor)) {
+        continue;
+      }
+
+      if (activeElement && anchor.contains(activeElement)) {
+        return entry;
+      }
+
+      const rect: DOMRect = anchor.getBoundingClientRect();
+      const hasLayout: boolean =
+        rect.width > 0 ||
+        rect.height > 0 ||
+        rect.top !== 0 ||
+        rect.bottom !== 0;
+
+      if (hasLayout && viewportHeight > 0 && viewportWidth > 0) {
+        const isInViewport: boolean =
+          rect.bottom > 0 &&
+          rect.top < viewportHeight &&
+          rect.right > 0 &&
+          rect.left < viewportWidth;
+
+        const tier: number = isInViewport ? 0 : 1;
+        const distance: number = isInViewport
+          ? Math.max(0, rect.top)
+          : rect.bottom <= 0
+            ? -rect.bottom
+            : rect.top - viewportHeight;
+
+        if (tier < bestTier || (tier === bestTier && distance < bestDistance)) {
+          bestEntry = entry;
+          bestTier = tier;
+          bestDistance = distance;
+        }
+
+        continue;
+      }
+    }
+
+    if (2 < bestTier) {
+      bestEntry = entry;
+      bestTier = 2;
+      bestDistance = 0;
+    }
+  }
+
+  return bestEntry;
+}
+
+function handleTableSearchShortcutKeyDown(event: KeyboardEvent): void {
+  if (
+    event.key !== "/" ||
+    event.isComposing ||
+    shouldIgnoreGlobalKeyPress(event) ||
+    hasOpenModalDialog(document)
+  ) {
+    return;
+  }
+
+  const winner: TableSearchShortcutEntry | null =
+    pickTableSearchShortcutWinner();
+
+  if (!winner) {
+    return;
+  }
+
+  event.preventDefault();
+  winner.openSearchRef.current();
+}
+
 /*
  * "/" opens a table's search and focuses it - the same affordance as GitHub
- * and Linear. Not while the reader is typing in another input or textarea,
- * or in an editable region.
+ * and Linear. Not while the reader is typing in another input, textarea,
+ * select, or editable region, nor behind an open modal dialog. When several
+ * tables are mounted on one page, only the first visible in-viewport table
+ * claims the keypress so every table does not expand at once.
  */
 export function useTableHeaderSearchShortcut(
   isEnabled: boolean,
   openSearch: () => void,
+  anchorRef?: React.RefObject<HTMLElement | null> | undefined,
 ): void {
   const openSearchRef: React.MutableRefObject<() => void> =
     useRef<() => void>(openSearch);
@@ -458,34 +593,33 @@ export function useTableHeaderSearchShortcut(
       return undefined;
     }
 
-    const handleKey: (event: KeyboardEvent) => void = (
-      event: KeyboardEvent,
-    ): void => {
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-
-      const target: HTMLElement | null = event.target as HTMLElement | null;
-
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
-      event.preventDefault();
-      openSearchRef.current();
+    const entry: TableSearchShortcutEntry = {
+      openSearchRef: openSearchRef,
+      anchorRef: anchorRef,
     };
 
-    document.addEventListener("keydown", handleKey);
+    const wasEmpty: boolean = activeTableSearchShortcuts.length === 0;
+    activeTableSearchShortcuts.push(entry);
+
+    if (wasEmpty) {
+      document.addEventListener("keydown", handleTableSearchShortcutKeyDown);
+    }
 
     return () => {
-      document.removeEventListener("keydown", handleKey);
+      const index: number = activeTableSearchShortcuts.indexOf(entry);
+
+      if (index !== -1) {
+        activeTableSearchShortcuts.splice(index, 1);
+      }
+
+      if (activeTableSearchShortcuts.length === 0) {
+        document.removeEventListener(
+          "keydown",
+          handleTableSearchShortcutKeyDown,
+        );
+      }
     };
-  }, [isEnabled]);
+  }, [isEnabled, anchorRef]);
 }
 
 export interface TableHeaderSearchSlotProps {
