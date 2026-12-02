@@ -600,20 +600,16 @@ class FileScan {
     propName: string,
     depth: number,
   ): Verdict | null {
-    let componentFn:
+    type ComponentFn =
       | ts.ArrowFunction
       | ts.FunctionExpression
-      | ts.FunctionDeclaration
-      | null = null;
+      | ts.FunctionDeclaration;
 
-    const findComponent: (node: ts.Node) => void = (node: ts.Node): void => {
-      if (componentFn) {
-        return;
-      }
-
+    const findComponent: (node: ts.Node) => ComponentFn | undefined = (
+      node: ts.Node,
+    ): ComponentFn | undefined => {
       if (ts.isFunctionDeclaration(node) && node.name?.text === tag) {
-        componentFn = node;
-        return;
+        return node;
       }
 
       if (
@@ -631,24 +627,18 @@ class FileScan {
           init = init.expression;
         }
         if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-          componentFn = init;
-          return;
+          return init;
         }
       }
 
-      ts.forEachChild(node, findComponent);
+      return ts.forEachChild(node, findComponent);
     };
 
-    findComponent(this.sourceFile);
+    const fn: ComponentFn | undefined = findComponent(this.sourceFile);
 
-    if (!componentFn) {
+    if (!fn) {
       return null;
     }
-
-    const fn:
-      | ts.ArrowFunction
-      | ts.FunctionExpression
-      | ts.FunctionDeclaration = componentFn;
 
     if (!fn.body || fn.parameters.length === 0) {
       return null;
