@@ -15,12 +15,17 @@ import API from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import {
+  getNetworkDevicePollConcurrencyStatus,
+  NetworkDevicePollConcurrencyStatus,
+} from "../Jobs/NetworkDevice/FetchList";
 
 const router: ExpressRouter = Express.getRouter();
 
 /*
- * Metrics endpoint for Keda autoscaling
- * Returns the number of monitors pending to be probed by this probe
+ * Metrics endpoint for KEDA autoscaling.
+ * Returns the combined count of pending monitors and due network-device polls
+ * waiting for this probe (ProbePendingWorkCount on the control plane).
  */
 router.get(
   "/queue-size",
@@ -31,8 +36,8 @@ router.get(
   ): Promise<void> => {
     try {
       /*
-       * Get the pending monitor count for this specific probe from ProbeIngest API
-       * This is the correct metric - the number of monitors waiting to be probed
+       * Get the pending work count (monitors + network devices) for this
+       * specific probe from the ProbeIngest API.
        */
 
       // If the probe hasn't registered yet, return 0 so KEDA doesn't error out
@@ -48,12 +53,12 @@ router.get(
         });
       }
 
-      const pendingMonitorsUrl: URL = URL.fromString(
+      const pendingWorkUrl: URL = URL.fromString(
         PROBE_INGEST_URL.toString(),
       ).addRoute("/monitor/pending-count");
 
       logger.debug(
-        "Fetching pending monitor count from ProbeIngest API for KEDA scaling",
+        "Fetching pending work count (monitors and network devices) from ProbeIngest API for KEDA scaling",
       );
 
       // Use probe authentication (probe key and probe ID)
@@ -62,26 +67,24 @@ router.get(
       const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.fetch<JSONObject>({
           method: HTTPMethod.POST,
-          url: pendingMonitorsUrl,
+          url: pendingWorkUrl,
           data: requestBody,
           headers: {},
-          options: ProbeAPIRequest.getDefaultRequestOptions(pendingMonitorsUrl),
+          options: ProbeAPIRequest.getDefaultRequestOptions(pendingWorkUrl),
         });
 
       if (result instanceof HTTPErrorResponse) {
-        logger.error(
-          "Error fetching pending monitor count from ProbeIngest API",
-        );
+        logger.error("Error fetching pending work count from ProbeIngest API");
         logger.error(result);
         throw result;
       }
 
       logger.debug(
-        "Pending monitor count fetched successfully from ProbeIngest API",
+        "Pending work count fetched successfully from ProbeIngest API",
       );
       logger.debug(result.data);
 
-      // Extract count from the response - this is the number of monitors pending to be probed
+      // Extract combined pending work count (monitors + due network devices)
       let queueSize: number = (result.data["count"] as number) || 0;
 
       // if string then convert to number
@@ -91,19 +94,44 @@ router.get(
           queueSize = parsedQueueSize;
         } else {
           logger.warn(
-            "Pending monitor count is not a valid number, defaulting to 0",
+            "Pending work count is not a valid number, defaulting to 0",
           );
           queueSize = 0;
         }
       }
 
-      logger.debug(`Pending monitor count for KEDA: ${queueSize}`);
+      logger.debug(`Pending work count for KEDA: ${queueSize}`);
 
       return Response.sendJsonObjectResponse(req, res, {
         queueSize: queueSize,
       });
     } catch (err) {
       logger.error("Error in metrics queue-size endpoint");
+      logger.error(err);
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Live network-device polling concurrency snapshot for this probe replica:
+ * lets operators inspect directly whether PROBE_NETWORK_DEVICE_POLL_CONCURRENCY
+ * slots are saturated without waiting for or grepping periodic warn logs.
+ */
+router.get(
+  "/network-device-poll",
+  (req: ExpressRequest, res: ExpressResponse, next: NextFunction): void => {
+    try {
+      const status: NetworkDevicePollConcurrencyStatus =
+        getNetworkDevicePollConcurrencyStatus();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        status as unknown as JSONObject,
+      );
+    } catch (err) {
+      logger.error("Error in metrics network-device-poll endpoint");
       logger.error(err);
       return next(err);
     }

@@ -158,6 +158,10 @@ export default class AppMetrics {
 
   private static probeCheckCounter: TelemetryCounter | null = null;
   private static probeCheckDuration: TelemetryHistogram | null = null;
+  private static probeNetworkDevicePollCounter: TelemetryCounter | null = null;
+  private static probeNetworkDevicePollDuration: TelemetryHistogram | null =
+    null;
+  private static probeNetworkDevicePollSlotsGaugeRegistered: boolean = false;
 
   public static readonly PROBE_CHECK_DURATION_BUCKETS_IN_MS: ReadonlyArray<number> =
     [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000];
@@ -186,6 +190,75 @@ export default class AppMetrics {
     }
 
     return this.probeCheckDuration;
+  }
+
+  public static getProbeNetworkDevicePollCounter(): TelemetryCounter {
+    if (!this.probeNetworkDevicePollCounter) {
+      this.probeNetworkDevicePollCounter = Telemetry.getCounter({
+        name: "probe.network_device.poll.count",
+        description:
+          "Number of network device polls executed by the probe, partitioned by poll mode (ping or snmp) and outcome.",
+        unit: "1",
+      });
+    }
+
+    return this.probeNetworkDevicePollCounter;
+  }
+
+  public static getProbeNetworkDevicePollDuration(): TelemetryHistogram {
+    if (!this.probeNetworkDevicePollDuration) {
+      this.probeNetworkDevicePollDuration = Telemetry.getHistogram({
+        name: "probe.network_device.poll.duration",
+        description: "Duration of network device polls executed by the probe.",
+        unit: "ms",
+        explicitBucketBoundaries: [...this.PROBE_CHECK_DURATION_BUCKETS_IN_MS],
+      });
+    }
+
+    return this.probeNetworkDevicePollDuration;
+  }
+
+  public static registerProbeNetworkDevicePollSlotsGauge(
+    read: () => { inUse: number; capacity: number; waiting: number },
+  ): void {
+    if (
+      this.probeNetworkDevicePollSlotsGaugeRegistered ||
+      !Telemetry.isMetricsEnabled()
+    ) {
+      return;
+    }
+
+    this.probeNetworkDevicePollSlotsGaugeRegistered = true;
+
+    Telemetry.getObservableGauge({
+      name: "probe.network_device.poll.slots.in_use",
+      description:
+        "Number of network device poll concurrency slots currently in use on this probe.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().inUse);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.network_device.poll.slots.capacity",
+      description:
+        "Configured PROBE_NETWORK_DEVICE_POLL_CONCURRENCY capacity on this probe.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().capacity);
+      },
+    });
+
+    Telemetry.getObservableGauge({
+      name: "probe.network_device.poll.slots.waiting",
+      description:
+        "Number of network device poll fetchers or polls waiting for a free concurrency slot on this probe.",
+      unit: "1",
+      callback: (result: TelemetryObservableResult): void => {
+        result.observe(read().waiting);
+      },
+    });
   }
 
   // -- Notification delivery --------------------------------------------

@@ -16,6 +16,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import API from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import PingMonitor, {
   DeviceReachabilityCheck,
 } from "../../../Utils/Monitors/MonitorTypes/PingMonitor";
@@ -32,7 +33,9 @@ import InitJob, {
   DevicePollConfig,
   fetchAndPollWhileDue,
   getDevicePollSlots,
+  getNetworkDevicePollConcurrencyStatus,
   isFetchingDevices,
+  NetworkDevicePollConcurrencyStatus,
   pollDeviceWithDeadline,
   resetDevicePollRunInProgress,
   whenDevicePollsSettle,
@@ -1013,5 +1016,200 @@ describe("the fetching never stacks, and a busy probe says so", () => {
 
     expect(polled).toHaveLength(120);
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Regression (#11880): when healthy SNMP walks take 2-15 s each across 25
+   * slots, half the slots (13) free up every few seconds so no SINGLE reserve()
+   * waits 60 s — yet the probe stays continuously pinned at 25/25 full batches
+   * and falls behind its fleet's intervals. It must still emit a concurrency
+   * saturation warning once continuous full-batch saturation reaches 60 s.
+   */
+  test("sustained full-batch saturation across fast walks warns once continuous duration reaches 60 s", async () => {
+    let now: number = 10_000_000;
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return now;
+    });
+
+    const originalAnswer: typeof server.answer = server.answer.bind(server);
+    let listRequests: number = 0;
+    jest.spyOn(server, "answer").mockImplementation(((options: {
+      data?: JSONObject;
+    }) => {
+      listRequests++;
+      // Each batch takes only 10 s (< 60 s single wait), advancing simulated time.
+      if (listRequests > 1) {
+        now += 10_000;
+      }
+
+      return originalAnswer(options);
+    }) as never);
+
+    /*
+     * 8 full batches of 25 (= 200 devices) + 5 trailing -> 70 s continuous saturation,
+     * while each individual wait is only 10 s (< 60 s single-wait threshold).
+     */
+    server.addDevices(205);
+
+    await runTick();
+
+    const warnings: Array<string> = warnSpy.mock.calls
+      .map((call: Array<unknown>) => {
+        return String(call[0]);
+      })
+      .filter((message: string) => {
+        return message.includes("network devices it may poll at once");
+      });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("continuously for 60 s");
+    expect(warnings[0]).toContain(
+      "PROBE_NETWORK_DEVICE_POLL_CONCURRENCY (now 25)",
+    );
+  });
+
+  test("live concurrency status reflects busy slots, saturation duration, and returns to idle", async () => {
+    let now: number = 20_000_000;
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return now;
+    });
+
+    const idleStatus: NetworkDevicePollConcurrencyStatus =
+      getNetworkDevicePollConcurrencyStatus();
+    expect(idleStatus).toEqual({
+      inUse: 0,
+      capacity: DEVICE_POLLS_AT_ONCE,
+      free: DEVICE_POLLS_AT_ONCE,
+      waiting: 0,
+      utilization: 0,
+      isFetching: false,
+      saturatedForMs: 0,
+    });
+
+    const held: Array<{ promise: Promise<void>; finish: () => void }> = [];
+    pollTakes = (): Promise<void> => {
+      const poll: { promise: Promise<void>; finish: () => void } = heldPoll();
+      held.push(poll);
+      return poll.promise;
+    };
+
+    server.addDevices(40);
+
+    InitJob();
+    const tick: PromiseVoidFunction =
+      mockCapturedCronJobs[mockCapturedCronJobs.length - 1]!.runFunction;
+    const activeTick: Promise<void> = tick();
+
+    await settle(() => {
+      return getDevicePollSlots().getWaiting() === 1;
+    });
+
+    now += 15_000;
+    const busyStatus: NetworkDevicePollConcurrencyStatus =
+      getNetworkDevicePollConcurrencyStatus();
+    expect(busyStatus).toEqual({
+      inUse: DEVICE_POLLS_AT_ONCE,
+      capacity: DEVICE_POLLS_AT_ONCE,
+      free: 0,
+      waiting: 1,
+      utilization: 1,
+      isFetching: true,
+      saturatedForMs: 15_000,
+    });
+
+    pollTakes = (): Promise<void> => {
+      return Promise.resolve();
+    };
+    for (const poll of held.splice(0)) {
+      poll.finish();
+    }
+
+    await activeTick;
+    await whenDevicePollsSettle();
+
+    expect(getNetworkDevicePollConcurrencyStatus()).toEqual({
+      inUse: 0,
+      capacity: DEVICE_POLLS_AT_ONCE,
+      free: DEVICE_POLLS_AT_ONCE,
+      waiting: 0,
+      utilization: 0,
+      isFetching: false,
+      saturatedForMs: 0,
+    });
+  });
+
+  test("registers OTel slot gauges on InitJob and records poll count and duration", async () => {
+    let readGauge:
+      | (() => { inUse: number; capacity: number; waiting: number })
+      | undefined = undefined;
+    let registerCalls: number = 0;
+
+    jest
+      .spyOn(AppMetrics, "registerProbeNetworkDevicePollSlotsGauge")
+      .mockImplementation(
+        (
+          reader: () => { inUse: number; capacity: number; waiting: number },
+        ): void => {
+          registerCalls++;
+          readGauge = reader;
+        },
+      );
+
+    const addedCounts: Array<{
+      value: number;
+      attributes: Record<string, string>;
+    }> = [];
+    const recordedDurations: Array<{
+      value: number;
+      attributes: Record<string, string>;
+    }> = [];
+
+    jest.spyOn(AppMetrics, "getProbeNetworkDevicePollCounter").mockReturnValue({
+      add: (value: number, attributes: Record<string, string>): void => {
+        addedCounts.push({ value, attributes });
+      },
+    } as never);
+    jest
+      .spyOn(AppMetrics, "getProbeNetworkDevicePollDuration")
+      .mockReturnValue({
+        record: (value: number, attributes: Record<string, string>): void => {
+          recordedDurations.push({ value, attributes });
+        },
+      } as never);
+
+    InitJob();
+    expect(registerCalls).toBe(1);
+    expect(readGauge).toBeDefined();
+    expect(readGauge!()).toEqual({
+      inUse: 0,
+      capacity: DEVICE_POLLS_AT_ONCE,
+      waiting: 0,
+    });
+
+    const device: DevicePollConfig = {
+      networkDeviceId: "device-metrics-1",
+      projectId: "project-1",
+      hostname: "10.0.0.10",
+      pollMode: "ping",
+      collectEndpoints: false,
+    };
+
+    await pollDeviceWithDeadline(device, 1000);
+
+    expect(addedCounts).toEqual([
+      {
+        value: 1,
+        attributes: {
+          poll_mode: "ping",
+          outcome: "online",
+        },
+      },
+    ]);
+    expect(recordedDurations).toHaveLength(1);
+    expect(recordedDurations[0]!.attributes).toEqual({
+      poll_mode: "ping",
+      outcome: "online",
+    });
+    expect(recordedDurations[0]!.value).toBeGreaterThanOrEqual(0);
   });
 });

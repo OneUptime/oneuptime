@@ -32,6 +32,7 @@ import API from "Common/Utils/API";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import BasicCron from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 /*
  * The probe's half of device-owned polling: fetch the NetworkDevices
@@ -190,6 +191,16 @@ export interface DevicePollBatch {
   isFullBatch: boolean;
 }
 
+export interface NetworkDevicePollConcurrencyStatus {
+  inUse: number;
+  capacity: number;
+  free: number;
+  waiting: number;
+  utilization: number;
+  isFetching: boolean;
+  saturatedForMs: number;
+}
+
 const devicePollSlots: MonitorCheckSlots = new MonitorCheckSlots(
   DEVICE_POLLS_AT_ONCE,
 );
@@ -198,6 +209,15 @@ const devicePollSlots: MonitorCheckSlots = new MonitorCheckSlots(
 const pollsInProgress: Set<Promise<void>> = new Set<Promise<void>>();
 
 let lastWaitWarningAt: number | null = null;
+
+/*
+ * When the current continuous run of full batches began, or null when the
+ * probe is idle or caught up. Used both for live concurrency diagnostics
+ * (/metrics/network-device-poll) and to emit a saturation warning when fast
+ * walks keep every slot continuously full across many short waits (where no
+ * single reserve() call waits 60 s on its own).
+ */
+let saturatedSince: number | null = null;
 
 /*
  * Single-flight guard for the FETCHING only. node-cron fires every tick
@@ -221,6 +241,7 @@ export function resetDevicePollRunInProgress(): void {
   devicePollSlots.reset();
   pollsInProgress.clear();
   lastWaitWarningAt = null;
+  saturatedSince = null;
 }
 
 // Exported for tests: the probe's device poll slots.
@@ -233,6 +254,74 @@ export function isFetchingDevices(): boolean {
   return isDeviceFetchInProgress;
 }
 
+/*
+ * Live snapshot of this probe's network-device polling concurrency slots,
+ * exposed via GET /metrics/network-device-poll and OpenTelemetry gauges so
+ * operators can tell immediately whether the probe is pinned at
+ * PROBE_NETWORK_DEVICE_POLL_CONCURRENCY.
+ */
+export function getNetworkDevicePollConcurrencyStatus(): NetworkDevicePollConcurrencyStatus {
+  const capacity: number = devicePollSlots.getCapacity();
+  const inUse: number = devicePollSlots.getInUse();
+  const free: number = devicePollSlots.getFree();
+  const waiting: number = devicePollSlots.getWaiting();
+
+  return {
+    inUse,
+    capacity,
+    free,
+    waiting,
+    utilization: capacity > 0 ? Number((inUse / capacity).toFixed(4)) : 0,
+    isFetching: isDeviceFetchInProgress,
+    saturatedForMs:
+      saturatedSince !== null ? Math.max(0, Date.now() - saturatedSince) : 0,
+  };
+}
+
+function registerPollSlotMetrics(): void {
+  try {
+    if (
+      typeof AppMetrics.registerProbeNetworkDevicePollSlotsGauge === "function"
+    ) {
+      AppMetrics.registerProbeNetworkDevicePollSlotsGauge(() => {
+        return {
+          inUse: devicePollSlots.getInUse(),
+          capacity: devicePollSlots.getCapacity(),
+          waiting: devicePollSlots.getWaiting(),
+        };
+      });
+    }
+  } catch {
+    // Metrics must never interrupt device polling.
+  }
+}
+
+function recordDevicePollMetrics(data: {
+  pollMode: NetworkDevicePollMode;
+  outcome: "online" | "offline" | "timeout" | "error";
+  durationMs: number;
+}): void {
+  try {
+    const attributes: Record<string, string> = {
+      poll_mode: data.pollMode,
+      outcome: data.outcome,
+    };
+
+    if (typeof AppMetrics.getProbeNetworkDevicePollCounter === "function") {
+      AppMetrics.getProbeNetworkDevicePollCounter().add(1, attributes);
+    }
+
+    if (typeof AppMetrics.getProbeNetworkDevicePollDuration === "function") {
+      AppMetrics.getProbeNetworkDevicePollDuration().record(
+        Math.max(0, data.durationMs),
+        attributes,
+      );
+    }
+  } catch {
+    // Metrics must never interrupt device polling.
+  }
+}
+
 // Exported for tests: resolves once every poll started so far has settled.
 export async function whenDevicePollsSettle(): Promise<void> {
   while (pollsInProgress.size > 0) {
@@ -241,6 +330,8 @@ export async function whenDevicePollsSettle(): Promise<void> {
 }
 
 const InitJob: VoidFunction = (): void => {
+  registerPollSlotMetrics();
+
   BasicCron({
     jobName: "Probe:NetworkDeviceFetchList",
     options: {
@@ -289,47 +380,62 @@ const InitJob: VoidFunction = (): void => {
 export async function fetchAndPollWhileDue(): Promise<void> {
   let isMoreDue: boolean = false;
 
-  for (;;) {
-    // The server asked this probe to wait (ServerBusy): it asks later.
-    if (ServerBusy.isBackingOff(DEVICE_WORK)) {
-      return;
-    }
-
-    const room: number = await reserveRoom({ isMoreDue });
-
-    if (room <= 0) {
-      return;
-    }
-
-    let batch: DevicePollBatch | null = null;
-
-    try {
-      batch = await fetchDueDevices(room);
-    } finally {
-      if (!batch) {
-        devicePollSlots.release(room);
+  try {
+    for (;;) {
+      // The server asked this probe to wait (ServerBusy): it asks later.
+      if (ServerBusy.isBackingOff(DEVICE_WORK)) {
+        return;
       }
+
+      const room: number = await reserveRoom({ isMoreDue });
+
+      if (room <= 0) {
+        return;
+      }
+
+      let batch: DevicePollBatch | null = null;
+
+      try {
+        batch = await fetchDueDevices(room);
+      } finally {
+        if (!batch) {
+          devicePollSlots.release(room);
+        }
+      }
+
+      if (!batch) {
+        return;
+      }
+
+      startPolls(batch.devices, room);
+
+      /*
+       * Not a full batch: the server handed out every device that was due
+       * for this probe, so nothing waits for it until the next minute.
+       */
+      if (!batch.isFullBatch) {
+        return;
+      }
+
+      isMoreDue = true;
+
+      const now: number = Date.now();
+      if (saturatedSince === null) {
+        saturatedSince = now;
+      } else {
+        const saturatedForMs: number = now - saturatedSince;
+
+        if (saturatedForMs >= DEVICE_WAIT_WARNING_AFTER_MS) {
+          warnAboutSustainedSaturation(saturatedForMs);
+        }
+      }
+
+      logger.debug(
+        `This probe was handed a full batch of ${batch.devices.length} network device(s); more may be due, so it asks again once it has room.`,
+      );
     }
-
-    if (!batch) {
-      return;
-    }
-
-    startPolls(batch.devices, room);
-
-    /*
-     * Not a full batch: the server handed out every device that was due
-     * for this probe, so nothing waits for it until the next minute.
-     */
-    if (!batch.isFullBatch) {
-      return;
-    }
-
-    isMoreDue = true;
-
-    logger.debug(
-      `This probe was handed a full batch of ${batch.devices.length} network device(s); more may be due, so it asks again once it has room.`,
-    );
+  } finally {
+    saturatedSince = null;
   }
 }
 
@@ -355,20 +461,44 @@ async function reserveRoom(data: { isMoreDue: boolean }): Promise<number> {
   return room;
 }
 
-function warnAboutWaiting(waitedInMs: number): void {
+function shouldEmitSaturationWarning(): boolean {
   const now: number = Date.now();
 
   if (
     lastWaitWarningAt !== null &&
     now - lastWaitWarningAt < DEVICE_WAIT_WARNING_EVERY_MS
   ) {
-    return;
+    return false;
   }
 
   lastWaitWarningAt = now;
+  return true;
+}
+
+function warnAboutWaiting(waitedInMs: number): void {
+  if (!shouldEmitSaturationWarning()) {
+    return;
+  }
 
   logger.warn(
     `This probe is polling all ${DEVICE_POLLS_AT_ONCE} network devices it may poll at once, and more devices are due: they waited ${Math.round(waitedInMs / 1000)} s for room, so they are polled later than their interval. Raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY (now ${DEVICE_POLLS_AT_ONCE}) to poll more at once, give the probe more CPU, or move some devices to another probe.`,
+  );
+}
+
+/*
+ * Fires when healthy walks (e.g., 2-15 s each) keep every slot continuously
+ * pinned across consecutive full batches for >= DEVICE_WAIT_WARNING_AFTER_MS:
+ * each individual reserve() only waits a few seconds for half the slots to
+ * free up, so warnAboutWaiting alone would stay silent even while the probe
+ * falls far behind its fleet's intervals.
+ */
+function warnAboutSustainedSaturation(saturatedForMs: number): void {
+  if (!shouldEmitSaturationWarning()) {
+    return;
+  }
+
+  logger.warn(
+    `This probe has been polling all ${DEVICE_POLLS_AT_ONCE} network devices it may poll at once continuously for ${Math.round(saturatedForMs / 1000)} s and more devices are still due, so they are polled later than their interval. Raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY (now ${DEVICE_POLLS_AT_ONCE}) to poll more at once, give the probe more CPU, or move some devices to another probe.`,
   );
 }
 
@@ -438,6 +568,8 @@ export async function pollDeviceWithDeadline(
   device: DevicePollConfig,
   deadlineInMs: number = DEVICE_POLL_DEADLINE_MS,
 ): Promise<void> {
+  const startedAt: number = Date.now();
+  const pollMode: NetworkDevicePollMode = resolvePollMode(device);
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
   const deadline: Promise<never> = new Promise<never>(
@@ -446,6 +578,12 @@ export async function pollDeviceWithDeadline(
         logger.error(
           `Network device ${device.networkDeviceId} did not finish its poll within ${Math.round(deadlineInMs / 1000)} s. This probe stops waiting for it and polls it again at its next interval.`,
         );
+
+        recordDevicePollMetrics({
+          pollMode,
+          outcome: "timeout",
+          durationMs: Date.now() - startedAt,
+        });
 
         reject(
           new Error(
@@ -712,6 +850,7 @@ async function walkDevice(
  * which, for a device that just went dark, means it is never marked down.
  */
 export async function pollDevice(device: DevicePollConfig): Promise<void> {
+  const startedAt: number = Date.now();
   const host: string | undefined = resolvePollHost(device);
 
   if (!device.networkDeviceId || !host) {
@@ -725,6 +864,7 @@ export async function pollDevice(device: DevicePollConfig): Promise<void> {
 
   let pingResponse: DeviceReachabilityCheck;
   let snmpResponse: SnmpMonitorResponse | undefined = undefined;
+  let failedBeforeVerdict: boolean = false;
 
   try {
     const target: Hostname | IPv4 | IPv6 = buildPingTarget(host);
@@ -750,6 +890,7 @@ export async function pollDevice(device: DevicePollConfig): Promise<void> {
     pingResponse = reachability;
     snmpResponse = walkResult;
   } catch (err) {
+    failedBeforeVerdict = true;
     const failureCause: string = (err as Error).message || String(err);
 
     logger.error(
@@ -767,6 +908,12 @@ export async function pollDevice(device: DevicePollConfig): Promise<void> {
   // Reachable by either path is reachable; the server tells them apart.
   const isOnline: boolean =
     pingResponse.isOnline || (snmpResponse?.isOnline ?? false);
+
+  recordDevicePollMetrics({
+    pollMode,
+    outcome: failedBeforeVerdict ? "error" : isOnline ? "online" : "offline",
+    durationMs: Date.now() - startedAt,
+  });
 
   const report: NetworkDevicePollReport = {
     networkDeviceId: device.networkDeviceId,
