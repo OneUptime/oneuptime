@@ -98,10 +98,10 @@ flowchart TB
 Wenn iOS fragt, ob OneUptime On-Call kritische Hinweise senden darf, tippen Sie auf **Erlauben**. iOS fügt dann unter **Einstellungen → Mitteilungen → OneUptime On-Call** einen Schalter **Kritische Hinweise** für die App hinzu, mit dem Sie es sich später anders überlegen können. Die Zeile unter dem Schalter der App sagt, ob Warnungen durchklingeln.
 
 ### Einen Alarmton und seine Lautstärke wählen
-Tippen Sie unter dem Schalter auf **Alarm sound**. Neben dem eigenen Ton des Geräts für kritische Hinweise bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Wählen Sie dann die Lautstärke, mit der ein Alarm spielt: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung.
+Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Geräts für kritische Hinweise bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Wählen Sie dann die Lautstärke, mit der ein Alarm spielt: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung.
 :::
 
-Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Geräts, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Gerät eine **Testbenachrichtigung**, um zu hören, was ein Alarm tun wird. Die Vorschau auf dem Bildschirm **Alarm sound** spielt mit der Klingeltonlautstärke und im Stummmodus gar nicht; ein echter Alarm klingelt trotz Stummmodus in der Lautstärke, die Sie gewählt haben.
+Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Geräts, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Gerät eine **Testbenachrichtigung**, um zu hören, was ein Alarm tun wird. Die Vorschau auf dem Bildschirm **Alarm Sound** spielt mit der Klingeltonlautstärke und im Stummmodus gar nicht; ein echter Alarm klingelt trotz Stummmodus in der Lautstärke, die Sie gewählt haben.
 
 > [!NOTE]
 > Kritische Warnungen brauchen OneUptime On-Call 1.5.0 oder neuer aus dem App Store. Frühere Versionen wurden ohne Apples Erlaubnis für kritische Hinweise gebaut, daher hat iOS ihnen den Schalter nie angeboten.
@@ -143,7 +143,7 @@ Schalten Sie zuerst in der App **Critical On-Call Alerts** ein: iOS fügt seinen
 :::
 
 :::details Kritische Warnungen bleiben still
-Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Prüfen Sie, dass **Kritische Hinweise** unter **Einstellungen → Mitteilungen → OneUptime On-Call** eingeschaltet ist und die Lautstärke auf dem Bildschirm **Alarm sound** der App nicht niedrig steht.
+Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Prüfen Sie, dass **Kritische Hinweise** unter **Einstellungen → Mitteilungen → OneUptime On-Call** eingeschaltet ist und die Lautstärke auf dem Bildschirm **Alarm Sound** der App nicht niedrig steht.
 :::
 
 :::details Kein Schalter Biometric Unlock

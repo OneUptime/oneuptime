@@ -98,10 +98,10 @@ In the app, open **Settings** and turn on **Critical On-Call Alerts** under **No
 When iOS asks whether OneUptime On-Call may send critical alerts, tap **Allow**. iOS then adds a **Critical Alerts** switch for the app under **Settings → Notifications → OneUptime On-Call**, where you can change your mind later. The line under the app's switch says whether pages will ring through.
 
 ### Choose an alarm sound and its volume
-Tap **Alarm sound** under the switch. Besides the device's own critical alert sound, it offers Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and gets louder. Press play beside a sound to hear it. Then pick the volume a page plays at: 25%, 50%, 75% or 100%, the default.
+Tap **Alarm Sound** under the switch. Besides the device's own critical alert sound, it offers Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and gets louder. Press play beside a sound to hear it. Then pick the volume a page plays at: 25%, 50%, 75% or 100%, the default.
 :::
 
-Only on-call pages ring through, and only from steps of How to Reach Me set to **Critical alert**, the default. A step set to **Standard** follows the device's settings whatever the switch says, so you can be woken for a critical incident and paged quietly for a minor one. Send a **Test Notification** with the device on silent to hear what a page will do. The preview on the **Alarm sound** screen plays at the ringer volume, and not at all on silent; a real page rings through silent mode at the volume you chose.
+Only on-call pages ring through, and only from steps of How to Reach Me set to **Critical alert**, the default. A step set to **Standard** follows the device's settings whatever the switch says, so you can be woken for a critical incident and paged quietly for a minor one. Send a **Test Notification** with the device on silent to hear what a page will do. The preview on the **Alarm Sound** screen plays at the ringer volume, and not at all on silent; a real page rings through silent mode at the volume you chose.
 
 > [!NOTE]
 > Critical alerts need OneUptime On-Call 1.5.0 or later from the App Store. Earlier versions were built without Apple's permission for critical alerts, so iOS never offered them the switch.
@@ -143,7 +143,7 @@ Turn on **Critical On-Call Alerts** in the app first: iOS adds its switch only a
 :::
 
 :::details Critical alerts stay quiet
-Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing. Check that **Critical Alerts** is on under **Settings → Notifications → OneUptime On-Call**, and that the volume on the app's **Alarm sound** screen is not set low.
+Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing. Check that **Critical Alerts** is on under **Settings → Notifications → OneUptime On-Call**, and that the volume on the app's **Alarm Sound** screen is not set low.
 :::
 
 :::details No Biometric Unlock switch

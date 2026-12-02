@@ -98,10 +98,10 @@ Open in de app **Settings** en schakel onder **Notifications** de schakelaar **C
 Wanneer iOS vraagt of OneUptime On-Call kritieke meldingen mag sturen, tikt u op **Sta toe**. iOS voegt dan onder **Instellingen → Berichtgeving → OneUptime On-Call** een schakelaar **Kritieke meldingen** voor de app toe, waarmee u later van gedachten kunt veranderen. De regel onder de schakelaar van de app zegt of oproepen zullen klinken.
 
 ### Een alarmgeluid en het volume ervan kiezen
-Tik onder de schakelaar op **Alarm sound**. Naast het eigen geluid van het apparaat voor kritieke meldingen biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Kies daarna het volume waarop een oproep speelt: 25%, 50%, 75% of 100%, de standaard.
+Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van het apparaat voor kritieke meldingen biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Kies daarna het volume waarop een oproep speelt: 25%, 50%, 75% of 100%, de standaard.
 :::
 
-Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van het apparaat, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl het apparaat op stil staat om te horen wat een oproep zal doen. Het voorbeeld op het scherm **Alarm sound** speelt op het belvolume, en helemaal niet op stil; een echte oproep klinkt door de stille modus heen op het volume dat u koos.
+Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van het apparaat, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl het apparaat op stil staat om te horen wat een oproep zal doen. Het voorbeeld op het scherm **Alarm Sound** speelt op het belvolume, en helemaal niet op stil; een echte oproep klinkt door de stille modus heen op het volume dat u koos.
 
 > [!NOTE]
 > Kritieke meldingen vereisen OneUptime On-Call 1.5.0 of nieuwer uit de App Store. Eerdere versies zijn gebouwd zonder Apples toestemming voor kritieke meldingen, dus iOS heeft ze de schakelaar nooit aangeboden.
@@ -143,7 +143,7 @@ Schakel eerst in de app **Critical On-Call Alerts** in: iOS voegt zijn schakelaa
 :::
 
 :::details Kritieke meldingen blijven stil
-Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er ontbreekt. Controleer of **Kritieke meldingen** aanstaat onder **Instellingen → Berichtgeving → OneUptime On-Call**, en of het volume op het scherm **Alarm sound** van de app niet laag staat.
+Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er ontbreekt. Controleer of **Kritieke meldingen** aanstaat onder **Instellingen → Berichtgeving → OneUptime On-Call**, en of het volume op het scherm **Alarm Sound** van de app niet laag staat.
 :::
 
 :::details Geen schakelaar Biometric Unlock

@@ -108,7 +108,7 @@ No aplicativo, abra **Settings** e ative **Critical On-Call Alerts** em **Notifi
 O Android abre a lista **Acesso ao Não perturbe**. Ative o acesso para o OneUptime On-Call e volte ao aplicativo: ele verifica o acesso e diz abaixo da chave se os acionamentos vão tocar.
 
 ### Escolher um som de alarme
-Toque em **Alarm sound** abaixo da chave. Além do som do próprio celular, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Um acionamento crítico toca no volume de alarme do celular, então mantenha-o alto.
+Toque em **Alarm Sound** abaixo da chave. Além do som do próprio celular, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Um acionamento crítico toca no volume de alarme do celular, então mantenha-o alto.
 :::
 
 Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado para ouvir o que um acionamento fará.

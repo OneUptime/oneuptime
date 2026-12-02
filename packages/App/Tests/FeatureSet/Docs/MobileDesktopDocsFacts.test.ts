@@ -702,7 +702,7 @@ describe("ringing through silent mode", () => {
 
     expect(start).toBeGreaterThanOrEqual(0);
     expect(notifications).toContain('title="Critical On-Call Alerts"');
-    expect(notifications).toContain('title="Alarm sound"');
+    expect(notifications).toContain('title="Alarm Sound"');
 
     for (const page of MOBILE_PAGES) {
       expect(
@@ -711,7 +711,7 @@ describe("ringing through silent mode", () => {
         "In the app, open **Settings** and turn on **Critical On-Call Alerts** under **Notifications**.",
       );
       expect(englishPage(page)).toContain(
-        "Tap **Alarm sound** under the switch.",
+        "Tap **Alarm Sound** under the switch.",
       );
     }
   });
@@ -1170,11 +1170,11 @@ describe("what the mobile app keeps and shows", () => {
     const settings: string = flat(mobile("src/screens/SettingsScreen.tsx"));
     const biometric: string = flat(mobile("src/hooks/useBiometric.ts"));
 
-    // Its own group, in the one scroll or below a tabletop fold.
+    // Inside Account, in the one scroll or below a tabletop fold (#12021).
     expect(settings).toMatch(
-      /biometric\.isAvailable \? \( <ListGroup title="Security"[^>]{0,200}> <ListItem title="Biometric Unlock"/,
+      /<ListGroup title="Account"[^>]{0,200}> \{biometric\.isAvailable \? \( <ListItem[^>]{0,200}title="Biometric Unlock"/,
     );
-    expect(settings.split("{security}").length - 1).toBe(2);
+    expect(settings.split("{account}").length - 1).toBe(2);
     expect(biometric).toContain(
       "const compatible: boolean = await LocalAuthentication.hasHardwareAsync(); const enrolled: boolean = await LocalAuthentication.isEnrolledAsync();",
     );
