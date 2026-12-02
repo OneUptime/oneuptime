@@ -47,7 +47,7 @@ Each time telemetry arrives, the service's **Last Seen** moves forward, and its 
 
 ## Find a service
 
-Go to **Products → Resources → Services**. **All Services** lists every service with its **Name**, **Description**, **Technology**, **Last Seen**, **Labels** and **Owners**.
+Go to **Products → Resources → Services**. **All Services** lists every service with its **Name**, **Health**, **Description**, **Technology**, **Last Seen**, **Labels** and **Owners**.
 
 - Search by name or description, and filter by owner or label with the bar above the list.
 - Select several services to add labels or owners to all of them at once, or to archive them.
