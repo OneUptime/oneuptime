@@ -761,7 +761,7 @@ describe.each(RUNTIME_CASES)(
 
       fireEvent.click(screen.getByTestId("telemetry-time-range-picker-button"));
       const asked: number = aggregateRequests.length;
-      fireEvent.click(screen.getByRole("button", { name: "Past 1 Hour" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Past 1 Hour" }));
       await flush();
 
       expect(windowsAskedSince(asked)).toEqual(

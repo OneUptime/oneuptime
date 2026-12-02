@@ -414,7 +414,7 @@ export function presetLabel(range: TimeRange): string {
 // Pick a preset ("Past 1 Hour") in the page's own picker.
 export async function pickPreset(label: string): Promise<void> {
   fireEvent.click(pickerButton());
-  fireEvent.click(screen.getByRole("button", { name: label }));
+  fireEvent.click(screen.getByRole("radio", { name: label }));
   await flush();
 }
 
