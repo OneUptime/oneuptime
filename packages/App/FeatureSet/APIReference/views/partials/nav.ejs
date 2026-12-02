@@ -21,15 +21,15 @@
 
 <%# ---------------------------------------------------------------- top bar -%>
 <header
-   class="fixed start-0 end-0 top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-canvas/85 px-4 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6 lg:start-72 lg:px-6 xl:px-10 no-print">
+   class="fixed start-0 end-0 top-0 z-30 flex h-14 items-center gap-3 border-b border-line-soft bg-canvas/85 px-4 backdrop-blur-md supports-[backdrop-filter]:bg-canvas/75 sm:px-6 lg:start-72 lg:px-6 xl:px-8 no-print">
    <button type="button" id="mobile-menu-toggle"
-      class="-ms-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink lg:hidden"
+      class="-ms-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink lg:hidden"
       aria-label="<%= t('ui.menuAria') %>" aria-expanded="false" aria-controls="mobile-menu-panel">
-      <svg id="menu-open-icon" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+      <svg id="menu-open-icon" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
          aria-hidden="true">
          <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M4 12h16M4 17h16"></path>
       </svg>
-      <svg id="menu-close-icon" class="hidden h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <svg id="menu-close-icon" class="hidden h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
          stroke-width="2" aria-hidden="true">
          <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18"></path>
       </svg>
@@ -39,35 +39,52 @@
       <%- include('logo', { logoClass: 'h-5 w-auto' }) -%>
    </a>
 
+   <%# Unified segmented Docs / API Reference switcher matching Docs header. -%>
+   <div class="ref-switcher max-md:hidden md:inline-flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
+      <a href="<%= referenceDocsUrl %>" data-reference-docs
+         class="ref-switcher__item inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium">
+         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+         </svg>
+         <span><%= t('ui.docs') %></span>
+      </a>
+      <a href="/reference/<%= lang %>/introduction" aria-current="page"
+         class="ref-switcher__item ref-switcher__item--active inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold">
+         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+         </svg>
+         <span><%= t('ui.apiReference') %></span>
+      </a>
+   </div>
+
    <%# The palette trigger. Wide pill on desktop, icon-only where space is tight. -%>
    <button type="button" data-search-open
-      class="max-md:hidden h-9 min-w-[140px] max-w-xs xl:max-w-sm flex-1 items-center gap-2 rounded-lg border border-line bg-surface ps-2.5 pe-2 text-sm text-ink-faint shadow-sm transition-colors hover:border-ink-faint/60 hover:text-ink-subtle md:flex">
-      <svg class="h-4 w-4 shrink-0 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      class="max-md:hidden h-8 min-w-[150px] max-w-xs xl:max-w-sm flex-1 items-center gap-2 rounded-lg border border-line bg-surface-raised ps-2.5 pe-2 text-[13px] text-ink-faint transition-colors hover:border-ink-faint/50 hover:bg-surface hover:text-ink-subtle md:flex">
+      <svg class="h-3.5 w-3.5 shrink-0 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
             d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
       </svg>
       <span class="flex-1 truncate text-start"><%= t('ui.searchPlaceholder') %></span>
       <kbd data-shortcut-kbd
-         class="max-lg:hidden shrink-0 rounded border border-line bg-surface-soft px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-ink-subtle lg:block"><%= t('ui.searchShortcut') %></kbd>
+         class="max-lg:hidden shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 font-sans text-[11px] font-medium text-ink-subtle lg:block"><%= t('ui.searchShortcut') %></kbd>
    </button>
 
-   <div class="ms-auto flex items-center gap-1.5 sm:gap-2.5 xl:gap-3">
+   <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
       <nav class="max-lg:hidden lg:block" data-reference-site-links aria-label="<%= t('ui.siteLinksAria') %>">
-         <ul role="list" class="flex items-center gap-3.5 xl:gap-5">
-            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" href="/"><%= t('ui.home') %></a></li>
-            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" data-reference-docs href="<%= referenceDocsUrl %>"><%= t('ui.docs') %></a></li>
+         <ul role="list" class="flex items-center gap-3.5 xl:gap-4 pe-1">
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink" href="/"><%= t('ui.home') %></a></li>
             <% if (referenceChat) { %>
-            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
                   data-reference-chat="<%= referenceChat.isOneUptime ? 'oneuptime' : 'own' %>"
                   href="<%= referenceChat.url %>"><%= referenceChatTitle %></a></li>
             <% } %>
             <% if (referenceSupportUrl) { %>
-            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink"<% if (isReferenceSupportOwn) { %> target="_blank" rel="noreferrer"<% } %>
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink"<% if (isReferenceSupportOwn) { %> target="_blank" rel="noreferrer"<% } %>
                   data-reference-support
                   href="<%= referenceSupportUrl %>"><%= t('ui.support') %></a></li>
             <% } %>
             <% if (isReferenceGitHubShown) { %>
-            <li><a class="whitespace-nowrap text-sm font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
                   data-reference-github
                   href="https://github.com/oneuptime/oneuptime"><%= t('ui.github') %></a></li>
             <% } %>
@@ -75,17 +92,19 @@
       </nav>
 
       <button type="button" data-search-open
-         class="flex h-9 w-9 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink md:hidden"
+         class="flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink md:hidden"
          aria-label="<%= t('ui.searchAria') %>">
-         <svg class="h-5 w-5 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+         <svg class="h-4 w-4 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
                d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
          </svg>
       </button>
 
+      <%- include('theme-toggle') -%>
+
       <% if (typeof supportedLanguages !== 'undefined' && supportedLanguages && supportedLanguages.length > 1) { %>
-      <div class="max-lg:hidden items-center gap-1.5 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink-subtle transition-colors hover:border-ink-faint/60 lg:flex">
-         <svg class="h-4 w-4 text-ink-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <div class="max-lg:hidden h-8 items-center gap-1.5 rounded-lg border border-line bg-transparent px-2 text-[13px] text-ink-subtle transition-colors hover:border-ink-faint/50 hover:bg-surface-soft hover:text-ink lg:flex">
+         <svg class="h-3.5 w-3.5 text-ink-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
          </svg>
@@ -93,7 +112,7 @@
          <select id="reference-language-switcher" data-language-switcher
             data-current-path="<%= typeof currentPath !== 'undefined' ? currentPath : '' %>"
             aria-label="<%= t('ui.switchLanguage') %>"
-            class="cursor-pointer border-0 bg-transparent p-0 pe-1 text-sm font-medium text-ink-subtle focus:outline-none focus:ring-0">
+            class="cursor-pointer border-0 bg-transparent p-0 pe-1 text-[13px] font-medium text-ink-subtle focus:outline-none focus:ring-0">
             <% supportedLanguages.forEach(function(language){ %>
             <option value="<%= language.code %>" <%= language.code === lang ? 'selected' : '' %>><%= language.nativeName %></option>
             <% }); %>
@@ -101,25 +120,21 @@
       </div>
       <% } %>
 
-      <%- include('theme-toggle') -%>
-
-      <a class="max-sm:hidden rounded-lg bg-accent px-3.5 py-1.5 text-sm font-semibold text-accent-contrast shadow-sm transition-colors hover:bg-accent-strong sm:inline-flex"
+      <a class="ref-btn-primary max-sm:hidden h-8 items-center rounded-lg px-3 text-[13px] font-semibold whitespace-nowrap sm:inline-flex"
          href="/dashboard"><%= t('ui.signIn') %></a>
    </div>
 </header>
 
 <%# --------------------------------------------------------- desktop rail -%>
 <div
-   class="fixed inset-y-0 start-0 z-40 max-lg:hidden w-72 flex-col border-e border-line bg-surface-raised lg:flex no-print">
-   <div class="flex h-14 shrink-0 items-center gap-2.5 border-b border-line px-6">
+   class="fixed inset-y-0 start-0 z-40 max-lg:hidden w-72 flex-col border-e border-line-soft bg-surface-raised lg:flex no-print">
+   <div class="flex h-14 shrink-0 items-center justify-between gap-2.5 border-b border-line-soft px-6">
       <a class="flex items-center text-ink" aria-label="<%= t('ui.homeAria') %>" href="/">
          <%- include('logo', { logoClass: 'h-6 w-auto' }) -%>
       </a>
-      <span
-         class="rounded-md bg-accent-soft px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-accent"><%= t('ui.apiReference') %></span>
    </div>
 
-   <nav id="reference-sidebar" class="flex-1 overflow-y-auto px-4 py-6" aria-label="<%= t('ui.sidebarAria') %>">
+   <nav id="reference-sidebar" class="flex-1 overflow-y-auto px-4 py-5" aria-label="<%= t('ui.sidebarAria') %>">
       <%- include('nav-sections', { navSections: navSections, lang: lang, currentPage: currentPage, idPrefix: 'sidebar' }) -%>
    </nav>
 </div>
