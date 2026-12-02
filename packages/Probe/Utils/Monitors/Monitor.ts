@@ -44,7 +44,9 @@ import MonitorStepDatabaseMonitor from "Common/Types/Monitor/MonitorStepDatabase
 import ExternalStatusPageMonitorUtil from "./MonitorTypes/ExternalStatusPageMonitor";
 import ExternalStatusPageMonitorResponse from "Common/Types/Monitor/ExternalStatusPageMonitor/ExternalStatusPageMonitorResponse";
 import MonitorStepExternalStatusPageMonitor from "Common/Types/Monitor/MonitorStepExternalStatusPageMonitor";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
@@ -86,6 +88,27 @@ import ObjectID from "Common/Types/ObjectID";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 
 export const TRACEROUTE_SATURATED_WARNING_EVERY_MS: number = 60 * 1000;
+
+/*
+ * How a step's result is sent again when the post fails: a 503 from
+ * OneUptime (it could not queue the result; the retry waits out its
+ * Retry-After), or a connection refused while OneUptime restarts. Up to
+ * four more tries, and none is started once a minute has gone by since the
+ * first, waits included. A result recorded twice changes nothing - the
+ * second is the same check, for the same step - so a post that timed out,
+ * which OneUptime may have recorded all the same, may be sent again too.
+ */
+export const REPORT_RESULT_RETRY_OPTIONS: {
+  retries: number;
+  exponentialBackoff: boolean;
+  retryOnlyOnRetryableErrors: boolean;
+  totalTimeoutInMs: number;
+} = {
+  retries: 4,
+  exponentialBackoff: true,
+  retryOnlyOnRetryableErrors: true,
+  totalTimeoutInMs: 60 * 1000,
+};
 
 export default class MonitorUtil {
   private static maxConcurrentTraceroutes: number =
@@ -331,6 +354,12 @@ export default class MonitorUtil {
    * the request it sent, the result itself, which can say a secret's value
    * back, and the probe's key, and the line that logs it would write them
    * all (#10875).
+   *
+   * A post that fails fast is sent again (REPORT_RESULT_RETRY_OPTIONS), and
+   * an error answer counts as a failure: OneUptime answers 503 when it
+   * could not queue the result, and API.fetch returns that answer instead of
+   * throwing it - so it used to pass for a result OneUptime had recorded,
+   * and the result was lost without a word.
    */
   private static async reportResult(data: {
     url: URL;
@@ -338,8 +367,10 @@ export default class MonitorUtil {
     // Whose result: "monitor <id>" or "monitor test <id>".
     what: string;
   }): Promise<void> {
+    let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
     try {
-      await API.fetch<JSONObject>({
+      response = await API.fetch<JSONObject>({
         method: HTTPMethod.POST,
         url: data.url,
         data: {
@@ -347,11 +378,20 @@ export default class MonitorUtil {
           probeMonitorResponse: data.result as any,
         },
         headers: {},
-        options: ProbeAPIRequest.getDefaultRequestOptions(data.url),
+        options: {
+          ...ProbeAPIRequest.getDefaultRequestOptions(data.url),
+          ...REPORT_RESULT_RETRY_OPTIONS,
+        },
       });
     } catch (err) {
       throw new Error(
         `Reporting the check of ${data.what} step ${data.result.monitorStepId?.toString()} to OneUptime failed: ${API.getFriendlyErrorMessage(err as Error)}`,
+      );
+    }
+
+    if (response instanceof HTTPErrorResponse) {
+      throw new Error(
+        `Reporting the check of ${data.what} step ${data.result.monitorStepId?.toString()} to OneUptime failed: OneUptime answered HTTP ${response.statusCode}${response.message ? ` (${response.message})` : ""}, so it did not record the result.`,
       );
     }
   }

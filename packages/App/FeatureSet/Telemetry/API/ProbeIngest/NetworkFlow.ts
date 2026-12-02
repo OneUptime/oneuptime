@@ -7,6 +7,7 @@ import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import NetworkFlowService from "Common/Server/Services/NetworkFlowService";
@@ -18,6 +19,7 @@ import NetworkFlowIngest, {
 } from "Common/Server/Utils/NetworkFlow/NetworkFlowIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import Express, {
+  ExpressRequest,
   ExpressResponse,
   ExpressRouter,
   NextFunction,
@@ -29,6 +31,36 @@ const router: ExpressRouter = Express.getRouter();
 
 // One POST never carries more than this; a probe sends at most 1,500.
 const MAX_RECORDS_PER_REQUEST: number = 10000;
+
+export const PROBE_NETWORK_FLOW_RETRY_AFTER_SECONDS: number = 5;
+export const PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE: string =
+  "OneUptime could not store this batch of flow records right now. Send it again shortly.";
+
+/*
+ * The answer when a batch could not be written: 503 with Retry-After, which
+ * the probe's flow collector retries (Probe/Services/NetFlowReceiver.ts).
+ * Nothing of the batch was written - processFlowRecords writes a batch to
+ * ClickHouse in one insert - so sending it again cannot duplicate any of it.
+ */
+function sendStorageUnavailableResponse(
+  req: ExpressRequest,
+  res: ExpressResponse,
+): void {
+  if (typeof res.setHeader === "function") {
+    res.setHeader(
+      "Retry-After",
+      String(PROBE_NETWORK_FLOW_RETRY_AFTER_SECONDS),
+    );
+  }
+
+  return Response.sendErrorResponse(
+    req,
+    res,
+    new ServiceUnavailableException(
+      PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE,
+    ),
+  );
+}
 
 router.post(
   "/probe/network-flow",
@@ -88,11 +120,13 @@ router.post(
       const addressNames: Map<string, string> =
         NetworkFlowIngest.readAddressNames(req.body["addressNames"]);
 
-      // Return response immediately - matching and inserts happen after.
-      Response.sendJsonObjectResponse(req, res, {
-        result: "processing",
-      });
-
+      /*
+       * Matched and written BEFORE the probe is answered. This answered
+       * first and wrote after, so a batch ClickHouse then refused was lost
+       * with the probe told it had arrived: it never sent it again, and the
+       * Traffic pages were simply missing that traffic. Now a batch that
+       * could not be written is answered 503, and the probe sends it again.
+       */
       try {
         await processFlowRecords(
           probeId,
@@ -100,12 +134,16 @@ router.post(
           addressNames,
         );
       } catch (err) {
-        // The response is already sent - log instead of next(err).
-        logger.error("Probe network flow ingest: error processing batch:");
+        logger.error(
+          `Probe network flow ingest: could not write a batch of ${rawRecords.length} flow record(s) from probe ${probeId.toString()}; answering 503 so the probe sends it again.`,
+        );
         logger.error(err);
+        return sendStorageUnavailableResponse(req, res);
       }
 
-      return;
+      return Response.sendJsonObjectResponse(req, res, {
+        result: "processing",
+      });
     } catch (err) {
       return next(err);
     }

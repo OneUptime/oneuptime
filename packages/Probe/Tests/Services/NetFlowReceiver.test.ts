@@ -14,9 +14,13 @@ import {
   PROBE_INGEST_URL,
   PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE,
 } from "../../Config";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import { JSONObject } from "Common/Types/JSON";
 import NetworkFlowFormat from "Common/Types/NetFlow/NetworkFlowFormat";
 import NetworkFlowRecord from "Common/Types/NetFlow/NetworkFlowRecord";
-import API from "Common/Utils/API";
+import API, { RequestOptions } from "Common/Utils/API";
+import logger from "Common/Server/Utils/Logger";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -637,6 +641,198 @@ describe("NetFlowReceiver flush", () => {
     }
 
     expect(flushSpy).toHaveBeenCalled();
+  });
+});
+
+/*
+ * OneUptime answers a batch only once it has stored it, and answers 503
+ * when it could not. API.fetch returns such an answer rather than throwing
+ * it, so before the collector looked at the answer a 503 passed for a
+ * stored batch, and up to 1500 conversations were lost without a word.
+ */
+describe("NetFlowReceiver: a forward OneUptime does not store", () => {
+  type FetchRequest = Parameters<typeof API.fetch>[0];
+
+  let errorSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    errorSpy = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never);
+  });
+
+  function errorAnswer(
+    statusCode: number,
+    message?: string,
+  ): HTTPErrorResponse {
+    return new HTTPErrorResponse(
+      statusCode,
+      message ? { message: message } : {},
+      {},
+    );
+  }
+
+  function stored(): HTTPResponse<JSONObject> {
+    return new HTTPResponse<JSONObject>(200, {}, {});
+  }
+
+  function addConversations(count: number): void {
+    for (let index: number = 0; index < count; index++) {
+      receiver.aggregator.add({
+        exporterIpAddress: EXPORTER_IP,
+        sourceIpAddress: "10.0.0.5",
+        destinationIpAddress: "10.0.0.6",
+        sourcePort: 0,
+        destinationPort: index + 1,
+        protocolNumber: 17,
+        octets: 100,
+        packets: 1,
+        flowStartAt: new Date(),
+        flowEndAt: new Date(),
+      });
+    }
+  }
+
+  test("is sent with retries for a failure that comes back fast, in a budget of one attempt's time", async () => {
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(stored() as never);
+    receiver.handleDatagram(buildV5Datagram(oneFlow()), EXPORTER_IP);
+
+    await receiver.flush();
+
+    const options: RequestOptions = (fetchSpy.mock.calls[0]![0] as FetchRequest)
+      .options!;
+
+    expect(options).toMatchObject({
+      // The collector's own deadline, on the probe's usual options...
+      timeout: 30000,
+      sameServerRedirectsOnly: true,
+      // ...and two more tries, only after failures that can pass.
+      retries: 2,
+      exponentialBackoff: true,
+      retryOnlyOnRetryableErrors: true,
+      totalTimeoutInMs: 30000,
+    });
+    expect(options.onRequestComplete).toEqual(expect.any(Function));
+    /*
+     * The budget is one attempt's time: an attempt that timed out (and may
+     * have been stored all the same) has spent it, so it is never sent again.
+     */
+    expect(options.totalTimeoutInMs).toBe(options.timeout);
+  });
+
+  test("is logged with the batch's size and OneUptime's answer, and the batch is dropped, not re-queued", async () => {
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue(
+        errorAnswer(503, "The flow queue is not available") as never,
+      );
+    receiver.handleDatagram(
+      buildV5Datagram([...oneFlow(), ...oneFlow({ dstPort: 22 })]),
+      EXPORTER_IP,
+    );
+
+    await expect(receiver.flush()).resolves.toBeUndefined();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Flow collector failed to forward a batch of 2 flow record(s): OneUptime answered HTTP 503 - The flow queue is not available.",
+      ],
+    ]);
+    // Dropped: a re-queue would grow without bound while OneUptime is down.
+    expect(receiver.aggregator.size).toBe(0);
+    expect(receiver.isFlushing).toBe(false);
+  });
+
+  test("an answer with no message of its own still names its status", async () => {
+    jest.spyOn(API, "fetch").mockResolvedValue(errorAnswer(502) as never);
+    receiver.handleDatagram(buildV5Datagram(oneFlow()), EXPORTER_IP);
+
+    await receiver.flush();
+
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Flow collector failed to forward a batch of 1 flow record(s): OneUptime answered HTTP 502.",
+      ],
+    ]);
+  });
+
+  test("a stored batch logs no error", async () => {
+    jest.spyOn(API, "fetch").mockResolvedValue(stored() as never);
+    receiver.handleDatagram(buildV5Datagram(oneFlow()), EXPORTER_IP);
+
+    await receiver.flush();
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(receiver.aggregator.size).toBe(0);
+  });
+
+  test("a forward that got no answer at all is logged and dropped, as it always was", async () => {
+    jest
+      .spyOn(API, "fetch")
+      .mockRejectedValue(
+        new Error(
+          "Request failed to https://oneuptime.com/probe-ingest/probe/network-flow. Connection refused",
+        ) as never,
+      );
+    receiver.handleDatagram(buildV5Datagram(oneFlow()), EXPORTER_IP);
+
+    await expect(receiver.flush()).resolves.toBeUndefined();
+
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Flow collector failed to forward a batch of 1 flow record(s): Error: Request failed to https://oneuptime.com/probe-ingest/probe/network-flow. Connection refused",
+      ],
+    ]);
+    expect(receiver.aggregator.size).toBe(0);
+    expect(receiver.isFlushing).toBe(false);
+  });
+
+  test("the flush goes on to the next batch after one OneUptime did not store, and after one that got no answer", async () => {
+    // Three batches: 1500, 1500 and 1.
+    addConversations(3001);
+
+    const fetchSpy: jest.SpyInstance = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValueOnce(errorAnswer(503) as never)
+      .mockRejectedValueOnce(new Error("Connection refused") as never)
+      .mockResolvedValueOnce(stored() as never);
+
+    await receiver.flush();
+
+    expect(
+      fetchSpy.mock.calls.map((call: Array<unknown>) => {
+        return (
+          ((call[0] as FetchRequest).data as JSONObject)[
+            "flowRecords"
+          ] as Array<unknown>
+        ).length;
+      }),
+    ).toEqual([1500, 1500, 1]);
+    expect(errorSpy.mock.calls).toEqual([
+      [
+        "Flow collector failed to forward a batch of 1500 flow record(s): OneUptime answered HTTP 503.",
+      ],
+      [
+        "Flow collector failed to forward a batch of 1500 flow record(s): Error: Connection refused",
+      ],
+    ]);
+    expect(receiver.aggregator.size).toBe(0);
+    expect(receiver.isFlushing).toBe(false);
+  });
+
+  test("the name lookups still start after a batch OneUptime did not store", async () => {
+    const pump: jest.SpyInstance = jest
+      .spyOn(receiver.namer, "pump")
+      .mockResolvedValue(undefined as never);
+    jest.spyOn(API, "fetch").mockResolvedValue(errorAnswer(503) as never);
+    receiver.handleDatagram(buildV5Datagram(oneFlow()), EXPORTER_IP);
+
+    await receiver.flush();
+
+    expect(pump).toHaveBeenCalledTimes(1);
   });
 });
 
