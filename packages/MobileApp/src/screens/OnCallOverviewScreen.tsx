@@ -1,6 +1,5 @@
 import React, { useRef, useState } from "react";
 import { View, ScrollView, RefreshControl } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -229,19 +228,6 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
         />
       }
     >
-      <LinearGradient
-        pointerEvents="none"
-        colors={[theme.colors.headerGradient, "transparent"]}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 1 }}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 170,
-        }}
-      />
       <ScreenIntro
         title={SCREEN_TITLE}
         description={SCREEN_DESCRIPTION}
@@ -313,7 +299,6 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
       <View style={{ marginTop: spacing.md }}>
         <SectionHeader
           title="Your shifts"
-          iconName="calendar-outline"
           count={shiftCount > 0 ? shiftCount : undefined}
         />
 
@@ -420,7 +405,6 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
         <View style={{ marginTop: spacing.md }}>
           <SectionHeader
             title="Standing assignments"
-            iconName="person-outline"
             count={duty.summary.standingAssignmentCount}
           />
           <Card
@@ -465,7 +449,7 @@ export default function OnCallOverviewScreen(): React.JSX.Element {
       ) : null}
 
       <View style={{ marginTop: spacing.md }}>
-        <SectionHeader title="Manage on-call" iconName="options-outline" />
+        <SectionHeader title="Manage on-call" />
         <ListGroup testID="manage-oncall-group">
           <ListItem
             testID="row-policies"

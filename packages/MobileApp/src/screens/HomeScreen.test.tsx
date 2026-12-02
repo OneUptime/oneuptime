@@ -1110,19 +1110,23 @@ describe("Service health and grouped event rows", () => {
       <HomeScreen />,
     );
 
+    /*
+     * A row's count sits in the quiet grey the system's lists give a value,
+     * so the one that deserves a second look is the only one in colour.
+     */
     expect(
-      flatStyle(screen.getByTestId("home-row-monitor-issues-count")).color,
-    ).toBe(lightColors.statusError);
+      flatStyle(screen.getByTestId("home-row-monitor-issues-count")),
+    ).toMatchObject({ color: lightColors.statusError, fontWeight: "600" });
     expect(
       flatStyle(screen.getByTestId("home-row-all-monitors-count")).color,
-    ).toBe(lightColors.textPrimary);
+    ).toBe(lightColors.textSecondary);
 
     mockCounts.current = countsWith({ inoperationalMonitorCount: 0 });
     await view.rerender(<HomeScreen />);
 
     expect(
       flatStyle(screen.getByTestId("home-row-monitor-issues-count")).color,
-    ).toBe(lightColors.textPrimary);
+    ).toBe(lightColors.textSecondary);
   });
 
   test("unknown counts in rows are muted placeholders", async () => {
@@ -1257,16 +1261,27 @@ describe("Home in light and dark appearance", () => {
     });
   });
 
-  test("an active tile's border is a translucent tint of its accent, not a light hex", async () => {
+  test("an active tile stays an ordinary card: its colour is in the count and the dot", async () => {
+    /*
+     * A tinted wash, a coloured top bar and a coloured border made a busy
+     * night look like an alarm panel. The tile keeps the card's hairline,
+     * and the verdict is carried by the two things that say it.
+     */
     await renderInTheme("dark");
 
-    const border: unknown = flatStyle(
-      screen.getByTestId("home-tile-incidents"),
-    ).borderColor;
-    expect(border).toMatch(/^rgba\(255, 138, 128, 0\.5\)$/);
-    expect(flatStyle(screen.getByTestId("home-tile-alerts")).borderColor).toBe(
-      darkColors.borderSubtle,
-    );
+    for (const tile of ["home-tile-incidents", "home-tile-alerts"]) {
+      expect(screen.getByTestId(tile)).toHaveStyle({
+        backgroundColor: darkColors.backgroundElevated,
+        borderColor: darkColors.borderSubtle,
+      });
+    }
+    expect(
+      flatStyle(screen.getByTestId("home-tile-incidents-count")).color,
+    ).toBe(darkColors.severityCritical);
+    expect(
+      flatStyle(screen.getByTestId("home-tile-incidents-status-dot"))
+        .backgroundColor,
+    ).toBe(darkColors.severityCritical);
   });
 
   test("a light device inside the same provider keeps the light palette", async () => {
@@ -1455,7 +1470,7 @@ describe("Security cases on Home", () => {
       "home-row-security-cases-count",
     );
     expect(count.props.children).toBe("0");
-    expect(flatStyle(count).color).toBe(lightColors.textPrimary);
+    expect(flatStyle(count).color).toBe(lightColors.textSecondary);
   });
 
   test.each([

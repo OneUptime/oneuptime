@@ -1013,19 +1013,6 @@ export default function SettingsScreen(): React.JSX.Element {
           gap: spacing.xxl,
         }}
       >
-        <LinearGradient
-          pointerEvents="none"
-          colors={[theme.colors.headerGradient, "transparent"]}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 170,
-          }}
-        />
         <ScreenIntro
           title="Settings"
           description="Your account, workspace and preferences."
