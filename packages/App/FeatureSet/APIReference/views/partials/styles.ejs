@@ -32,66 +32,75 @@
    :root {
       --ou-canvas: 255 255 255;
       --ou-surface: 255 255 255;
-      --ou-surface-soft: 248 250 252;
-      --ou-surface-raised: 252 252 253;
+      --ou-surface-soft: 244 244 245;
+      --ou-surface-raised: 250 250 250;
 
-      --ou-line: 226 232 240;
-      --ou-line-soft: 241 245 249;
+      --ou-line: 228 228 231;
+      --ou-line-soft: 240 240 242;
 
-      --ou-ink: 15 23 42;
-      --ou-ink-muted: 51 65 85;
-      --ou-ink-subtle: 71 85 105;
-      --ou-ink-faint: 100 116 139;
+      --ou-ink: 9 9 11;
+      --ou-ink-muted: 39 39 42;
+      --ou-ink-subtle: 82 82 91;
+      --ou-ink-faint: 101 101 112;
 
       --ou-accent: 79 70 229;
       --ou-accent-strong: 67 56 202;
       --ou-accent-soft: 238 242 255;
       --ou-accent-contrast: 255 255 255;
 
+      --ou-cta-bg: 9 9 11;
+      --ou-cta-bg-hover: 39 39 42;
+      --ou-cta-text: 255 255 255;
+
       --ou-success: 4 120 87;
       --ou-success-soft: 236 253 245;
-      --ou-warn: 146 64 14;
-      --ou-warn-soft: 255 251 235;
+      --ou-warn: 161 98 7;
+      --ou-warn-soft: 254 252 232;
       --ou-danger: 190 18 60;
       --ou-danger-soft: 255 241 242;
       --ou-info: 3 105 161;
       --ou-info-soft: 240 249 255;
 
-      /* Code surfaces stay dark in both themes, matching Docs github-dark. */
-      --ou-code-bg: 13 17 23;
-      --ou-code-bg-raised: 22 27 34;
-      --ou-code-line: 48 54 61;
-      --ou-code-ink: 230 237 243;
-      --ou-code-ink-muted: 168 181 199;
+      /* Code surfaces stay deep obsidian in both themes, matching Docs. */
+      --ou-code-bg: 11 13 19;
+      --ou-code-bg-raised: 18 21 31;
+      --ou-code-line: 39 43 56;
+      --ou-code-ink: 236 239 244;
+      --ou-code-ink-muted: 161 168 184;
       --ou-code-accent: 165 180 252;
       --ou-code-accent-bar: 129 140 248;
 
-      --ou-shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 3px rgb(15 23 42 / 0.06);
-      --ou-shadow-pop: 0 20px 48px -12px rgb(15 23 42 / 0.22);
+      --ou-shadow-card: 0 1px 2px rgb(9 9 11 / 0.05), 0 0 0 1px rgb(9 9 11 / 0.03);
+      --ou-shadow-code: 0 18px 42px -14px rgb(9 9 11 / 0.28), 0 0 0 1px rgb(9 9 11 / 0.08);
+      --ou-shadow-pop: 0 24px 60px -15px rgb(9 9 11 / 0.24), 0 4px 16px -4px rgb(9 9 11 / 0.08);
    }
 
    .dark {
-      --ou-canvas: 11 15 25;
-      --ou-surface: 17 24 39;
-      --ou-surface-soft: 24 32 50;
-      --ou-surface-raised: 15 20 34;
+      --ou-canvas: 9 9 11;
+      --ou-surface: 17 17 21;
+      --ou-surface-soft: 24 24 29;
+      --ou-surface-raised: 13 13 16;
 
-      --ou-line: 31 42 64;
-      --ou-line-soft: 24 34 53;
+      --ou-line: 39 39 46;
+      --ou-line-soft: 27 27 33;
 
-      --ou-ink: 241 245 249;
-      --ou-ink-muted: 203 213 225;
-      --ou-ink-subtle: 156 172 196;
-      --ou-ink-faint: 136 152 178;
+      --ou-ink: 250 250 250;
+      --ou-ink-muted: 212 212 216;
+      --ou-ink-subtle: 152 152 164;
+      --ou-ink-faint: 133 133 146;
 
       --ou-accent: 129 140 248;
       --ou-accent-strong: 165 180 252;
-      --ou-accent-soft: 30 33 68;
-      --ou-accent-contrast: 11 15 25;
+      --ou-accent-soft: 30 30 54;
+      --ou-accent-contrast: 9 9 11;
 
-      --ou-code-bg: 8 12 20;
-      --ou-code-bg-raised: 17 24 39;
-      --ou-code-line: 31 42 64;
+      --ou-cta-bg: 250 250 250;
+      --ou-cta-bg-hover: 228 228 231;
+      --ou-cta-text: 9 9 11;
+
+      --ou-code-bg: 6 7 10;
+      --ou-code-bg-raised: 14 16 23;
+      --ou-code-line: 39 39 46;
 
       --ou-success: 52 211 153;
       --ou-success-soft: 6 44 36;
@@ -102,8 +111,9 @@
       --ou-info: 56 189 248;
       --ou-info-soft: 8 39 58;
 
-      --ou-shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 1px 3px rgb(0 0 0 / 0.3);
-      --ou-shadow-pop: 0 24px 56px -12px rgb(0 0 0 / 0.7);
+      --ou-shadow-card: 0 1px 2px rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.05);
+      --ou-shadow-code: 0 20px 48px -14px rgb(0 0 0 / 0.72), inset 0 1px 0 rgb(255 255 255 / 0.06);
+      --ou-shadow-pop: 0 28px 68px -16px rgb(0 0 0 / 0.8), 0 0 0 1px rgb(255 255 255 / 0.08);
    }
 
    /*
@@ -265,22 +275,76 @@
       color: rgb(var(--ou-accent));
    }
 
+   /* Unified frosted top-bar switcher & signature obsidian/white buttons. */
+   .ref-switcher {
+      background-color: rgb(var(--ou-surface-soft));
+      border: 1px solid rgb(var(--ou-line));
+   }
+
+   .ref-switcher__item {
+      color: rgb(var(--ou-ink-subtle));
+      transition: color 0.15s ease, background-color 0.15s ease;
+   }
+
+   .ref-switcher__item:hover {
+      color: rgb(var(--ou-ink));
+   }
+
+   .ref-switcher__item--active {
+      background-color: rgb(var(--ou-surface));
+      color: rgb(var(--ou-ink));
+      box-shadow: var(--ou-shadow-card);
+   }
+
+   .dark .ref-switcher__item--active {
+      background-color: rgb(34 34 42);
+      color: rgb(250 250 250);
+   }
+
+   .ref-btn-primary {
+      background-color: rgb(var(--ou-cta-bg));
+      color: rgb(var(--ou-cta-text));
+      box-shadow: 0 1px 2px rgb(9 9 11 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.16);
+      transition: background-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+   }
+
+   .ref-btn-primary:hover {
+      background-color: rgb(var(--ou-cta-bg-hover));
+   }
+
+   .dark .ref-btn-primary {
+      box-shadow: 0 1px 3px rgb(0 0 0 / 0.45);
+   }
+
+   .ref-btn-secondary {
+      border: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface));
+      color: rgb(var(--ou-ink));
+      box-shadow: var(--ou-shadow-card);
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+   }
+
+   .ref-btn-secondary:hover {
+      background-color: rgb(var(--ou-surface-soft));
+      border-color: rgb(var(--ou-ink-faint) / 0.5);
+   }
+
    /* Sidebar link states. Driven by aria-current so the server can set them. */
    .nav-link {
       border-inline-start: 2px solid transparent;
-      color: rgb(var(--ou-ink-muted));
+      color: rgb(var(--ou-ink-subtle));
    }
 
    .nav-link:hover {
       color: rgb(var(--ou-ink));
       border-inline-start-color: rgb(var(--ou-line));
-      background-color: rgb(var(--ou-surface-soft) / 0.7);
+      background-color: rgb(var(--ou-surface-soft) / 0.85);
    }
 
    .nav-link[aria-current="page"] {
       color: rgb(var(--ou-accent));
       border-inline-start-color: rgb(var(--ou-accent));
-      background-color: rgb(var(--ou-accent-soft) / 0.7);
+      background-color: rgb(var(--ou-accent-soft) / 0.85);
       font-weight: 600;
    }
 
@@ -572,14 +636,15 @@
       justify-content: center;
       flex: none;
       min-width: 2.35rem;
-      border-radius: 0.25rem;
+      border-radius: 0.3rem;
+      border: 1px solid transparent;
       padding-block: 0.0625rem;
       padding-inline: 0.25rem;
       font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 0.625rem;
       font-weight: 700;
       line-height: 1.25;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
       direction: ltr;
       unicode-bidi: isolate;
@@ -587,21 +652,25 @@
 
    .ref-method-mini--get {
       background-color: rgb(var(--ou-success-soft));
+      border-color: rgb(var(--ou-success) / 0.22);
       color: rgb(var(--ou-success));
    }
 
    .ref-method-mini--post {
       background-color: rgb(var(--ou-info-soft));
+      border-color: rgb(var(--ou-info) / 0.22);
       color: rgb(var(--ou-info));
    }
 
    .ref-method-mini--put {
       background-color: rgb(var(--ou-warn-soft));
+      border-color: rgb(var(--ou-warn) / 0.24);
       color: rgb(var(--ou-warn));
    }
 
    .ref-method-mini--delete {
       background-color: rgb(var(--ou-danger-soft));
+      border-color: rgb(var(--ou-danger) / 0.24);
       color: rgb(var(--ou-danger));
    }
 
@@ -873,14 +942,15 @@
       color: rgb(251 113 133);
    }
 
-   /* Code blocks. Deliberately dark in both themes. */
+   /* Code blocks. Deliberately deep obsidian in both themes with specular elevation. */
    .code-surface {
       background-color: rgb(var(--ou-code-bg));
-      border: 1px solid rgb(var(--ou-code-line) / 0.6);
+      border: 1px solid rgb(var(--ou-code-line) / 0.85);
+      box-shadow: var(--ou-shadow-code);
    }
 
    .code-surface-raised {
-      background-color: rgb(var(--ou-code-bg-raised) / 0.5);
+      background-color: rgb(var(--ou-code-bg-raised) / 0.8);
    }
 
    .code-divider {
