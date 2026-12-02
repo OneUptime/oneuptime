@@ -337,6 +337,31 @@ export async function fetchSSOProvidersForProject(
   });
 }
 
+/**
+ * Enabled Project OIDC providers configured for `projectId`.
+ */
+export async function fetchProjectOIDCProvidersForProject(
+  projectId: string,
+): Promise<Array<SSOProvider>> {
+  const serverUrl: string = await getServerUrl();
+
+  const response: AxiosResponse = await axios.post(
+    `${serverUrl}/api/project-oidc/${projectId}/oidc-list`,
+    {},
+    {
+      timeout: 15000,
+    },
+  );
+
+  const items: Array<RawSSOItem> = response.data?.data || [];
+
+  return items.map((item: RawSSOItem) => {
+    const parsed: SSOProvider = parseSSOProvider(item, "project-oidc");
+    parsed.projectId = projectId;
+    return parsed;
+  });
+}
+
 /*
  * ---------------------------------------------------------------------------
  * The hand-off that ends an SSO sign-in (#9989, ../sso/handOff).

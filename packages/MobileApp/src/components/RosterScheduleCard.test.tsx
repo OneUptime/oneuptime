@@ -133,15 +133,80 @@ describe("Roster coverage cards", () => {
       />,
     );
     expect(screen.getByTestId("roster-share-schedule")).toBeDisabled();
-    expect(screen.getByRole("button").props.accessibilityState.disabled).toBe(
-      true,
-    );
-    expect(screen.getByRole("button").props.accessibilityState.busy).toBe(true);
+    expect(
+      screen.getByRole("button", {
+        name: "Share team calendar link for Primary response",
+      }).props.accessibilityState.disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", {
+        name: "Share team calendar link for Primary response",
+      }).props.accessibilityState.busy,
+    ).toBe(true);
     expect(
       screen.getByTestId("roster-share-schedule").props.accessibilityState.busy,
     ).toBe(true);
     await fireEvent.press(screen.getByTestId("roster-share-schedule"));
     expect(onShare).not.toHaveBeenCalled();
+  });
+
+  test("expands schedule details on tap and offers Cover for me / Take over / Cover gap shortcuts", async (): Promise<void> => {
+    const onArrangeCover: jest.Mock = jest.fn();
+    const myEntry: ProjectOnCallScheduleItem = roster(true);
+    myEntry.item.currentUserOnRoster = {
+      _id: "me",
+      name: "Sam",
+      email: "sam@example.com",
+    };
+
+    const view: Awaited<ReturnType<typeof render>> = await render(
+      <RosterScheduleCard
+        entry={myEntry}
+        currentUserId="me"
+        now={NOW}
+        onArrangeCover={onArrangeCover}
+      />,
+    );
+
+    expect(screen.queryByTestId("roster-details-schedule")).toBeNull();
+    await fireEvent.press(screen.getByTestId("roster-details-toggle-schedule"));
+    expect(screen.getByTestId("roster-details-schedule")).toBeTruthy();
+    expect(screen.getByText("sam@example.com")).toBeTruthy();
+
+    expect(screen.getByText("Cover for me")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("roster-cover-schedule"));
+    expect(onArrangeCover).toHaveBeenCalledWith(myEntry, "cover-me");
+
+    // Teammate on call -> Take over
+    onArrangeCover.mockClear();
+    const teammateEntry: ProjectOnCallScheduleItem = roster(true);
+    teammateEntry.item.currentUserOnRoster = { _id: "priya", name: "Priya" };
+    await view.rerender(
+      <RosterScheduleCard
+        entry={teammateEntry}
+        currentUserId="me"
+        now={NOW}
+        onArrangeCover={onArrangeCover}
+      />,
+    );
+    expect(screen.getByText("Take over")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("roster-cover-schedule"));
+    expect(onArrangeCover).toHaveBeenCalledWith(teammateEntry, "take-over");
+
+    // Coverage gap -> Cover gap
+    onArrangeCover.mockClear();
+    const gapEntry: ProjectOnCallScheduleItem = roster(false);
+    await view.rerender(
+      <RosterScheduleCard
+        entry={gapEntry}
+        currentUserId="me"
+        now={NOW}
+        onArrangeCover={onArrangeCover}
+      />,
+    );
+    expect(screen.getByText("Cover gap")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("roster-cover-schedule"));
+    expect(onArrangeCover).toHaveBeenCalledWith(gapEntry, "take-over");
   });
 });
 

@@ -71,7 +71,11 @@ export default function ForgotPasswordScreen(): React.JSX.Element {
   };
 
   const backToSignIn: () => void = (): void => {
-    navigation.navigate("Login");
+    if (typeof navigation.popTo === "function") {
+      navigation.popTo("Login");
+    } else {
+      navigation.navigate("Login");
+    }
   };
 
   return (
@@ -112,6 +116,7 @@ export default function ForgotPasswordScreen(): React.JSX.Element {
             placeholder="you@example.com"
             autoCapitalize="none"
             autoCorrect={false}
+            autoComplete="email"
             keyboardType="email-address"
             textContentType="emailAddress"
             returnKeyType="go"

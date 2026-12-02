@@ -43,6 +43,7 @@ type TestPageNavProp = NativeStackNavigationProp<
  *   open           waiting for the reader: Acknowledge test page
  *   acknowledging  asked: the button spins, and is not pressed twice
  *   acknowledged   it works - acknowledged now, or already
+ *   notFound       the server returned 400 or 404 (wrong project/account or missing)
  *   failed         not acknowledged: why, and the button again
  */
 type TestPageState =
@@ -50,7 +51,18 @@ type TestPageState =
   | { kind: "open" }
   | { kind: "acknowledging" }
   | { kind: "acknowledged" }
+  | { kind: "notFound" }
   | { kind: "failed"; message: string };
+
+function isTestPageNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+
+  const status: unknown = (error as { response?: { status?: unknown } })
+    .response?.status;
+  return status === 400 || status === 404;
+}
 
 /*
  * A TEST PAGE'S OWN SCREEN (oncall/testPage.ts), opened from its push.
@@ -84,10 +96,14 @@ export default function TestPageScreen(): React.JSX.Element {
   /*
    * Opened by the push's action: once its request is taken out of the
    * params, there is nothing to ask - the answer is on its way, and a read
-   * landing before it would offer the button meanwhile.
+   * landing before it would offer the button meanwhile. Keyed by
+   * `${projectId}:${messageId}` so navigating to a DIFFERENT test page
+   * does not inherit the previous page's ack state.
    */
-  const wasAskedToAcknowledge: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
+  const wasAskedForKeyRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  const pageKey: string = `${projectId}:${messageId}`;
   const isMounted: React.MutableRefObject<boolean> = useRef<boolean>(true);
 
   useEffect(() => {
@@ -126,6 +142,10 @@ export default function TestPageScreen(): React.JSX.Element {
         }
 
         errorFeedback();
+        if (isTestPageNotFoundError(error)) {
+          setState({ kind: "notFound" });
+          return;
+        }
         setState({
           kind: "failed",
           message: getFriendlyErrorMessage(error) || TEST_PAGE_TEXT.failed,
@@ -141,18 +161,19 @@ export default function TestPageScreen(): React.JSX.Element {
       }
 
       handledRequests.current.add(acknowledgeRequestId);
-      wasAskedToAcknowledge.current = true;
+      wasAskedForKeyRef.current = pageKey;
       navigation.setParams({ acknowledgeRequestId: undefined });
       void acknowledge();
       return;
     }
 
-    if (wasAskedToAcknowledge.current) {
+    if (wasAskedForKeyRef.current === pageKey) {
       return;
     }
 
-    // A tap: is it acknowledged already?
+    // A tap (or a new test page): ask whether it is acknowledged already.
     let isActive: boolean = true;
+    setState({ kind: "checking" });
 
     fetchIsTestPageAcknowledged(projectId, messageId)
       .then((isAcknowledged: boolean) => {
@@ -162,20 +183,37 @@ export default function TestPageScreen(): React.JSX.Element {
           );
         }
       })
-      .catch(() => {
-        // Whether it is answered can't be read: the button still answers it.
-        if (isActive) {
-          setState({ kind: "open" });
+      .catch((error: unknown) => {
+        if (!isActive) {
+          return;
         }
+
+        if (isTestPageNotFoundError(error)) {
+          setState({ kind: "notFound" });
+          return;
+        }
+
+        // Whether it is answered can't be read: the button still answers it.
+        setState({ kind: "open" });
       });
 
     return () => {
       isActive = false;
     };
     // A new tap, or another test page, is asked about again.
-  }, [acknowledgeRequestId, messageId, projectId]);
+  }, [acknowledgeRequestId, messageId, projectId, pageKey]);
 
   const isAcknowledged: boolean = state.kind === "acknowledged";
+  const isNotFound: boolean = state.kind === "notFound";
+
+  const handleDone: () => void = (): void => {
+    if (typeof navigation.canGoBack === "function" && !navigation.canGoBack()) {
+      navigation.navigate("OnCallOverview");
+      return;
+    }
+
+    navigation.goBack();
+  };
 
   return (
     <ScrollView
@@ -191,11 +229,19 @@ export default function TestPageScreen(): React.JSX.Element {
       <Card>
         <View style={{ alignItems: "center", gap: spacing.md }}>
           <IconBadge
-            name={isAcknowledged ? "checkmark-circle" : "notifications"}
+            name={
+              isAcknowledged
+                ? "checkmark-circle"
+                : isNotFound
+                  ? "alert-circle"
+                  : "notifications"
+            }
             color={
               isAcknowledged
                 ? theme.colors.statusSuccess
-                : theme.colors.actionPrimary
+                : isNotFound
+                  ? theme.colors.statusWarning
+                  : theme.colors.actionPrimary
             }
             size="lg"
             shape="circle"
@@ -210,7 +256,9 @@ export default function TestPageScreen(): React.JSX.Element {
           >
             {isAcknowledged
               ? TEST_PAGE_TEXT.answeredTitle
-              : TEST_PAGE_TEXT.heading}
+              : isNotFound
+                ? TEST_PAGE_TEXT.notFoundTitle
+                : TEST_PAGE_TEXT.heading}
           </AppText>
           <AppText
             variant="body"
@@ -218,7 +266,11 @@ export default function TestPageScreen(): React.JSX.Element {
             align="center"
             testID="test-page-message"
           >
-            {isAcknowledged ? TEST_PAGE_TEXT.answered : TEST_PAGE_TEXT.message}
+            {isAcknowledged
+              ? TEST_PAGE_TEXT.answered
+              : isNotFound
+                ? TEST_PAGE_TEXT.notFound
+                : TEST_PAGE_TEXT.message}
           </AppText>
         </View>
       </Card>
@@ -234,13 +286,11 @@ export default function TestPageScreen(): React.JSX.Element {
       ) : null}
 
       <View style={{ marginTop: spacing.xl }}>
-        {isAcknowledged ? (
+        {isAcknowledged || isNotFound ? (
           <GradientButton
             label="Done"
             variant="secondary"
-            onPress={() => {
-              navigation.goBack();
-            }}
+            onPress={handleDone}
             testID="test-page-done"
           />
         ) : (
@@ -252,7 +302,9 @@ export default function TestPageScreen(): React.JSX.Element {
                   ? TEST_PAGE_TEXT.checking
                   : TEST_PAGE_TEXT.acknowledgeButton
             }
-            loading={state.kind === "acknowledging"}
+            loading={
+              state.kind === "acknowledging" || state.kind === "checking"
+            }
             disabled={
               state.kind === "acknowledging" || state.kind === "checking"
             }

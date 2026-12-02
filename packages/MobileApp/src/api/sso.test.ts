@@ -11,6 +11,7 @@ import {
   fetchGlobalOIDCProviders,
   fetchGlobalSSOProviders,
   fetchProjectOIDCProviders,
+  fetchProjectOIDCProvidersForProject,
   fetchProjectProvidersForEmail,
   fetchProjectSignInProviders,
   fetchServerHandsBackSsoCodes,
@@ -700,6 +701,39 @@ describe("fetchSSOProvidersForProject", () => {
     await expect(fetchSSOProvidersForProject("project-1")).rejects.toThrow(
       "Network Error",
     );
+  });
+});
+
+describe("fetchProjectOIDCProvidersForProject", () => {
+  test("POSTs to /api/project-oidc/:projectId/oidc-list and stamps kind project-oidc", async () => {
+    postSpy().mockResolvedValue({
+      data: {
+        data: [
+          {
+            _id: { _type: "ObjectID", value: "oidc-uuid" },
+            name: "Okta OIDC",
+            description: "OIDC sign-in",
+          },
+        ],
+      },
+    } as never);
+
+    const providers: Array<SSOProvider> =
+      await fetchProjectOIDCProvidersForProject("project-9");
+
+    expect(postSpy().mock.calls[0]![0]).toBe(
+      `${SERVER_URL}/api/project-oidc/project-9/oidc-list`,
+    );
+    expect(providers).toEqual([
+      {
+        _id: "oidc-uuid",
+        name: "Okta OIDC",
+        description: "OIDC sign-in",
+        projectId: "project-9",
+        project: undefined,
+        kind: "project-oidc",
+      },
+    ]);
   });
 });
 

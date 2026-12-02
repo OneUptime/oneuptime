@@ -111,6 +111,13 @@ export interface ListItemProps {
   accessibilityLabel?: string;
   accessibilityHint?: string;
   selectableValue?: boolean;
+  /**
+   * When false, the outer Pressable stays tappable for sighted users while
+   * letting an interactive trailing child (such as a Switch) remain the sole
+   * screen-reader control without duplicate labels.
+   */
+  accessibleContainer?: boolean;
+  disabled?: boolean;
   testID?: string;
 }
 
@@ -130,6 +137,8 @@ export function ListItem({
   accessibilityLabel,
   accessibilityHint,
   selectableValue,
+  accessibleContainer = true,
+  disabled = false,
   testID,
 }: ListItemProps): React.JSX.Element {
   const { theme } = useTheme();
@@ -195,16 +204,26 @@ export function ListItem({
   return (
     <Pressable
       testID={testID}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? title}
-      accessibilityHint={accessibilityHint ?? subtitle}
+      accessible={accessibleContainer}
+      accessibilityRole={accessibleContainer ? "button" : undefined}
+      accessibilityLabel={
+        accessibleContainer ? accessibilityLabel ?? title : undefined
+      }
+      accessibilityHint={
+        accessibleContainer ? accessibilityHint ?? subtitle : undefined
+      }
       /*
        * The label replaces the row's text for screen readers, so without this
        * the current setting ("System", a server address) is never read out.
        */
-      accessibilityValue={value ? { text: value } : undefined}
-      accessibilityState={{ selected }}
-      aria-selected={selected}
+      accessibilityValue={
+        accessibleContainer && value ? { text: value } : undefined
+      }
+      accessibilityState={
+        accessibleContainer ? { selected, disabled } : undefined
+      }
+      aria-selected={accessibleContainer ? selected : undefined}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }: { pressed: boolean }): ViewStyle => {
         return {
@@ -213,6 +232,7 @@ export function ListItem({
             : pressed
               ? theme.colors.backgroundTertiary
               : "transparent",
+          opacity: disabled ? 0.6 : 1,
         };
       }}
     >

@@ -7,7 +7,7 @@ import React, {
   useRef,
   ReactNode,
 } from "react";
-import { getTokens } from "../storage/keychain";
+import { getCachedAccessToken, getTokens } from "../storage/keychain";
 import { getServerUrl } from "../storage/serverUrl";
 import {
   login as apiLogin,
@@ -17,7 +17,12 @@ import {
   verifyTotpEnrolment as apiVerifyTotpEnrolment,
   LoginResponse,
 } from "../api/auth";
+import { fetchCurrentUserProfile } from "../api/userProfile";
 import { setOnAuthFailure } from "../api/client";
+import {
+  getUserFromToken,
+  type CurrentUserFromToken,
+} from "../auth/currentUser";
 import type { SessionEndReason } from "../auth/sessionEnded";
 import { clearPersistedQueryCache } from "../api/queryClient";
 import { clearOfflineMutationQueue } from "../api/offlineMutationQueue";
@@ -36,6 +41,11 @@ import {
   completeSsoLoginFromUrl,
   type CompleteSsoLoginOutcome,
 } from "../sso/session";
+import {
+  clearLastSsoSignInUser,
+  consumeLastSsoSignInUser,
+} from "../sso/ssoUserCache";
+import type { SsoCallbackUser } from "../sso/callbackUrl";
 import { clearAllSsoDenials } from "../sso/ssoDenials";
 import { clearAllProjectPermissions } from "../api/projectPermissions";
 import { clearPendingDeepLink } from "../navigation/deepLinking";
@@ -169,6 +179,25 @@ export function AuthProvider({
             await completeSsoLoginFromUrl(launchCallbackUrl);
 
           if (completed.status === "success") {
+            const ssoUser: SsoCallbackUser | null = consumeLastSsoSignInUser();
+            if (ssoUser) {
+              setUser({
+                _id: ssoUser.userId,
+                email: ssoUser.email,
+                name: ssoUser.name,
+                isMasterAdmin: ssoUser.isMasterAdmin,
+              });
+            } else {
+              const restoredFromToken: CurrentUserFromToken | null =
+                getUserFromToken(
+                  typeof getCachedAccessToken === "function"
+                    ? getCachedAccessToken()
+                    : null,
+                );
+              if (restoredFromToken) {
+                setUser(restoredFromToken);
+              }
+            }
             setIsAuthenticated(true);
             await getSsoTokens();
             await getGlobalSsoToken();
@@ -180,6 +209,11 @@ export function AuthProvider({
         const tokens: { accessToken: string; refreshToken: string } | null =
           await getTokens();
         if (tokens?.accessToken) {
+          const restoredFromToken: CurrentUserFromToken | null =
+            getUserFromToken(tokens.accessToken);
+          if (restoredFromToken) {
+            setUser(restoredFromToken);
+          }
           setIsAuthenticated(true);
         }
 
@@ -200,9 +234,113 @@ export function AuthProvider({
     };
   }, []);
 
+  /*
+   * Hydrate the signed-in responder's name, email, and timezone on every
+   * authenticated session (cold starts, SSO/OAuth logins, and token restores):
+   * seed immediately from any SSO user payload or JWT claims, then enrich
+   * best-effort from `/api/user/:id/get-item`.
+   */
+  useEffect((): (() => void) | undefined => {
+    if (!isAuthenticated) {
+      return undefined;
+    }
+
+    let cancelled: boolean = false;
+
+    const hydrateProfile: () => Promise<void> = async (): Promise<void> => {
+      const ssoUser: SsoCallbackUser | null = consumeLastSsoSignInUser();
+      let tokenUser: CurrentUserFromToken | null = getUserFromToken(
+        typeof getCachedAccessToken === "function"
+          ? getCachedAccessToken()
+          : null,
+      );
+
+      if (!tokenUser && !ssoUser) {
+        const stored: { accessToken: string } | null = await getTokens().catch(
+          (): null => {
+            return null;
+          },
+        );
+        tokenUser = getUserFromToken(stored?.accessToken ?? null);
+      }
+
+      if (cancelled) {
+        return;
+      }
+
+      const seeded: LoginResponse["user"] | null = ssoUser
+        ? {
+            _id: ssoUser.userId,
+            email: ssoUser.email || tokenUser?.email || "",
+            name: ssoUser.name || tokenUser?.name || "",
+            isMasterAdmin: ssoUser.isMasterAdmin,
+            ...(tokenUser?.timezone ? { timezone: tokenUser.timezone } : {}),
+          }
+        : tokenUser;
+
+      if (seeded) {
+        setUser(
+          (
+            current: LoginResponse["user"] | null,
+          ): LoginResponse["user"] | null => {
+            if (!current) {
+              return seeded;
+            }
+            return {
+              ...seeded,
+              ...current,
+              name: current.name || seeded.name,
+              email: current.email || seeded.email,
+              timezone: current.timezone || seeded.timezone,
+            };
+          },
+        );
+      }
+
+      const targetUserId: string | undefined = seeded?._id;
+      if (!targetUserId) {
+        return;
+      }
+
+      const fetched: Partial<LoginResponse["user"]> | null =
+        await fetchCurrentUserProfile(targetUserId);
+
+      if (cancelled || !fetched) {
+        return;
+      }
+
+      setUser(
+        (
+          current: LoginResponse["user"] | null,
+        ): LoginResponse["user"] | null => {
+          const base: LoginResponse["user"] = current ??
+            seeded ?? {
+              _id: targetUserId,
+              email: "",
+              name: "",
+              isMasterAdmin: false,
+            };
+          return {
+            ...base,
+            ...(fetched.name ? { name: fetched.name } : {}),
+            ...(fetched.email ? { email: fetched.email } : {}),
+            ...(fetched.timezone ? { timezone: fetched.timezone } : {}),
+          };
+        },
+      );
+    };
+
+    void hydrateProfile();
+
+    return (): void => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
   // Register auth failure handler for 401 interceptor
   useEffect((): void => {
     setOnAuthFailure((reason: SessionEndReason | null): void => {
+      clearLastSsoSignInUser();
       setIsAuthenticated(false);
       setUser(null);
 
@@ -551,6 +689,7 @@ export function AuthProvider({
     clearPersistedQueryCache();
     clearOfflineMutationQueue();
     clearPendingDeepLink();
+    clearLastSsoSignInUser();
 
     setIsAuthenticated(false);
     setUser(null);
