@@ -73,7 +73,6 @@ function findText(document, words) {
   const walk = (type) => {
     for (const child of type.toArray()) {
       if (child instanceof Y.XmlText) {
-        const text = child.toString().replace(/<[^>]+>/g, "");
         const plain = child
           .toDelta()
           .map((part) => {
@@ -82,7 +81,7 @@ function findText(document, words) {
           .join("");
         const at = plain.indexOf(words);
 
-        if (at >= 0 && text !== undefined) {
+        if (at >= 0) {
           return { text: child, offset: at };
         }
       } else if (child instanceof Y.XmlElement) {

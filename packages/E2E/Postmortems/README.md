@@ -32,7 +32,9 @@ realtime connection); the comment threads beside it, the one on words
 highlighted in it; **Version History** comparing a version with the
 postmortem now and restoring one; and, while nothing is written, **Start
 with**'s Postmortem Sections, Apply Template and Generate with AI as white
-bordered buttons. `collaborator=bob` has Bob Jones join: his picture shows
+bordered buttons, and no discussion beside it until **Comments** asks for
+one. Selected words bring the menu over them (bold, italic, strikethrough,
+code, link, Comment) in place of a toolbar. `collaborator=bob` has Bob Jones join: his picture shows
 beside the save status, his cursor in his colour with his name, and the
 sentence he types arrives as he types it. Words selected and **Comment**
 pressed open a thread on them; `@` lists the project's people; `/` lists the
@@ -51,7 +53,8 @@ Screenshots are saved under `output/playwright/postmortems-ui/` at the
 repository root: `list.png`, `list-not-started.png`, `row-status-menu.png`,
 `bulk-dialog.png`, `list-empty.png`, `list-phone.png`, `list-dark.png`,
 `list-german.png`, `tab-written.png`, `tab-live-collaboration.png`,
-`tab-comment.png`, `tab-mention.png`, `tab-slash-menu.png`, `tab-history.png`,
+`tab-selection-menu.png`, `tab-comment.png`, `tab-mention.png`,
+`tab-slash-menu.png`, `tab-history.png`,
 `tab-empty.png`, `tab-phone.png`, `tab-dark.png`, `tab-german.png`,
 `tab-owners-add-list.png`,
 `tab-owners-added.png`, `tab-owners-add-list-phone.png`, `settings.png` and
