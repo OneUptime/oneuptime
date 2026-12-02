@@ -182,6 +182,39 @@ describe("the Resellers page", () => {
     expect(card!.querySelector("img")).toBeNull();
   });
 
+  test("shows QBS Software's card under Europe, Middle East and Africa", () => {
+    const emea: Element | undefined = Array.from(
+      page.querySelectorAll('[data-testid="reseller-region"]'),
+    ).find((region: Element) => {
+      return (
+        textOf(region.querySelector("h3")) === "Europe, Middle East and Africa"
+      );
+    });
+
+    expect(emea).toBeDefined();
+    expect(emea!.id).toBe("region-europe-middle-east-and-africa");
+
+    const card: Element | undefined = Array.from(
+      emea!.querySelectorAll('[data-testid="reseller-card"]'),
+    ).find((element: Element) => {
+      return textOf(element.querySelector("h4")) === "QBS Software";
+    });
+
+    expect(card).toBeDefined();
+    expect(card!.textContent).toContain("United Kingdom");
+    expect(card!.textContent).toContain(
+      "Software distribution, through more than 6,000 reseller partners across EMEA.",
+    );
+
+    const website: HTMLAnchorElement | null = card!.querySelector("a");
+
+    expect(website?.getAttribute("href")).toBe("https://www.qbssoftware.com");
+    expect(textOf(website)).toBe(
+      "qbssoftware.com (opens QBS Software's website in a new tab)",
+    );
+    expect(card!.querySelector("img")).toBeNull();
+  });
+
   test("tells a visitor with no reseller in their country how to buy directly", () => {
     const buyDirect: Element | null = page.querySelector(
       '[data-testid="resellers-buy-direct"]',
