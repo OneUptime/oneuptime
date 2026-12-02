@@ -410,7 +410,7 @@ Las demás herramientas `list_`, de incidentes, monitores y cualquier otro tipo 
 
 ## Selección de campos y paginación
 
-Las herramientas `get_` y `list_` aceptan un array opcional `select` con nombres de campos. Por defecto se devuelven todos los campos legibles excepto los pesados (columnas JSON, de texto muy largo y HTML), que hay que pedir en `select`.
+Las herramientas `get_` y `list_` aceptan un array opcional `select` con nombres de campos. Por defecto se devuelven todos los campos legibles excepto los pesados (columnas JSON, de texto muy largo y HTML), que hay que pedir en `select`. Un estado o una severidad vuelve con su nombre junto a su ID: el `currentIncidentState` de un incidente como `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, su `incidentSeverity` con su `name`, el estado y la severidad de una alerta del mismo modo, y el `currentMonitorStatus` de un monitor indicando si está operativo o fuera de línea. Así un agente puede decir, solo con `list_incidents`, qué incidentes siguen abiertos y qué severidad tiene cada uno.
 
 Las herramientas de listado paginan con `limit` (10 por defecto, 100 como máximo) y `skip`, y cada respuesta de listado dice exactamente lo que devolvió:
 

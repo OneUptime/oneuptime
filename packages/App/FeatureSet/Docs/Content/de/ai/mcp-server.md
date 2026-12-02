@@ -410,7 +410,7 @@ Die anderen `list_`-Tools, für Vorfälle, Monitore und jede andere Art von Date
 
 ## Feldauswahl und Paginierung
 
-Die Tools `get_` und `list_` nehmen ein optionales Array `select` mit Feldnamen entgegen. Standardmäßig kommt jedes lesbare Feld zurück, außer den schweren (JSON, sehr langer Text und HTML-Spalten), die in `select` angefordert werden müssen.
+Die Tools `get_` und `list_` nehmen ein optionales Array `select` mit Feldnamen entgegen. Standardmäßig kommt jedes lesbare Feld zurück, außer den schweren (JSON, sehr langer Text und HTML-Spalten), die in `select` angefordert werden müssen. Ein Zustand, ein Status oder ein Schweregrad kommt mit seinem Namen neben seiner ID zurück: `currentIncidentState` eines Vorfalls als `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, sein `incidentSeverity` mit seinem `name`, Zustand und Schweregrad einer Warnung ebenso, und `currentMonitorStatus` eines Monitors mit der Angabe, ob er betriebsbereit oder offline ist. So kann ein Agent allein mit `list_incidents` sagen, welche Vorfälle noch offen sind und wie schwer jeder ist.
 
 Listen-Tools blättern mit `limit` (standardmäßig 10, höchstens 100) und `skip`, und jede Listenantwort sagt genau, was sie zurückgegeben hat:
 
