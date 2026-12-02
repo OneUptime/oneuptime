@@ -336,6 +336,10 @@ describe("MonitorOverviewFamilyUtil.getLayout", () => {
       MonitorOverviewFamilyUtil.getLayout(MonitorType.IncomingRequest)
         .setupKind,
     ).toBe(MonitorOverviewSetupKind.HeartbeatUrl);
+    // A Cron Job pings the same heartbeat URL, with /start, /success or /fail.
+    expect(
+      MonitorOverviewFamilyUtil.getLayout(MonitorType.CronJob).setupKind,
+    ).toBe(MonitorOverviewSetupKind.HeartbeatUrl);
     expect(
       MonitorOverviewFamilyUtil.getLayout(MonitorType.IncomingEmail).setupKind,
     ).toBe(MonitorOverviewSetupKind.InboundEmail);
@@ -349,7 +353,7 @@ describe("MonitorOverviewFamilyUtil.getLayout", () => {
       },
     );
 
-    expect(withSetup).toHaveLength(3);
+    expect(withSetup).toHaveLength(4);
   });
 
   it("side card per family", () => {
