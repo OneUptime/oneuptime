@@ -193,6 +193,33 @@ describe("SideOver parity with Modal", () => {
       opener.remove();
       externalButton.remove();
     });
+
+    test("leaves initial focus untouched when disableInitialFocus is set", () => {
+      const opener: HTMLButtonElement = document.createElement("button");
+      opener.textContent = "Map node";
+      document.body.appendChild(opener);
+      opener.focus();
+
+      const rendered: RenderResult = render(
+        <SideOver {...makeProps({ disableInitialFocus: true })}>
+          <div>
+            <button type="button">Inspect details</button>
+          </div>
+        </SideOver>,
+      );
+
+      expect(opener).toHaveFocus();
+
+      // If the user moves focus into the drawer themselves, closing restores it.
+      screen.getByRole("button", { name: "Inspect details" }).focus();
+      expect(
+        screen.getByRole("button", { name: "Inspect details" }),
+      ).toHaveFocus();
+
+      rendered.unmount();
+      expect(opener).toHaveFocus();
+      opener.remove();
+    });
   });
 
   describe("visual parity", () => {
