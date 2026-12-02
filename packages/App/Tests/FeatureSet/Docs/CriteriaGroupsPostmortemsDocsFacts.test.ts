@@ -37,6 +37,21 @@ import {
   AiLaneAdvancedCard,
 } from "../../../FeatureSet/Dashboard/src/Components/AISettings/ProjectAiSettingsCopy";
 import { POSTMORTEM_RULE_TEMPLATES_TITLE } from "../../../FeatureSet/Dashboard/src/Components/AISettings/PostmortemRulesCopy";
+import { INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/IncidentPostmortemForm";
+import {
+  PostmortemCommentThread,
+  PostmortemCommentThreads,
+  groupCommentThreads,
+} from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentThreads";
+import {
+  POSTMORTEM_TEMPLATE_SECTIONS,
+  getTimelineTable,
+} from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemDocumentContent";
+import { getPostmortemSlashCommands } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemSlashCommands";
+import {
+  countDiffChanges,
+  diffLines,
+} from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemVersionDiff";
 import { StatusPageDisplaySettingsCopy } from "../../../FeatureSet/Dashboard/src/Components/StatusPage/StatusPageDisplaySettingsCopy";
 import MonitorGroupMonitorsCopy from "../../../FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupMonitorsCopy";
 import MonitorGroupMonitoringCopy from "../../../FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupMonitoringCopy";
@@ -75,8 +90,10 @@ import SubscriberNotificationResendCopy from "../../../FeatureSet/Dashboard/src/
 import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
+import IncidentPostmortemComment from "Common/Models/DatabaseModels/IncidentPostmortemComment";
 import IncidentPostmortemStatus from "Common/Models/DatabaseModels/IncidentPostmortemStatus";
 import IncidentPostmortemTemplate from "Common/Models/DatabaseModels/IncidentPostmortemTemplate";
+import IncidentPostmortemVersion from "Common/Models/DatabaseModels/IncidentPostmortemVersion";
 import MonitorGroup from "Common/Models/DatabaseModels/MonitorGroup";
 import MonitorGroupResource from "Common/Models/DatabaseModels/MonitorGroupResource";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
@@ -110,6 +127,18 @@ import IncidentPostmortemPublication, {
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import { POSTMORTEM_WAITS_FOR_PREPARING_TRANSCRIPT_MS } from "Common/Types/VideoCall/CallTranscriptAutoFetch";
 import IncidentMeasurementAnchorType from "Common/Types/Incident/IncidentMeasurementAnchorType";
+import PostmortemVersionKind from "Common/Types/Incident/PostmortemVersionKind";
+import {
+  DocumentNode,
+  DocumentNodeType,
+} from "Common/Utils/CollaborativeDocument/DocumentJson";
+import {
+  applyMarkdownToYDoc,
+  createYDocFromMarkdown,
+  getDocumentFragment,
+  mergeMarkdownIntoYFragment,
+  yDocToMarkdown,
+} from "Common/Utils/CollaborativeDocument/DocumentYjs";
 import { POSTMORTEM_TEMPLATES } from "Common/UI/Components/AI/AITemplates";
 import {
   MORE_FIELDS_SECTION_TITLE,
@@ -162,9 +191,10 @@ import path from "path";
  *     ordered, built in, planned and permitted;
  *   - Monitor Groups: the worst-status rule, the feature flag, the plan and
  *     roles, the group's pages, and a group on a status page;
- *   - Postmortems: the incident's Postmortem page and its form, templates
- *     and AI drafts, publishing on the status page and telling subscribers
- *     once, episodes and the API fields.
+ *   - Postmortems: the incident's Postmortem page, where the team writes
+ *     it together (#12070) - its comments and mentions, its version history
+ *     - templates and AI drafts, publishing on the status page and telling
+ *     subscribers once, episodes and the API fields.
  *
  * Markdown is not compiled, so nothing else notices when the product moves
  * on. These hold the English pages to the source: Common's types, rules and
@@ -270,6 +300,22 @@ function tableRows(markdown: string): Array<string> {
 function firstColumn(markdown: string): Array<string> {
   return tableRows(markdown).map((row: string): string => {
     return tableCells(row)[0] || "";
+  });
+}
+
+// A field of the postmortem's Edit Publishing form.
+type PublishingField =
+  (typeof INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS)[number];
+
+// The words of a node of the postmortem's document, its children's joined.
+function documentText(node: DocumentNode): string {
+  return node.text ?? (node.content || []).map(documentText).join("");
+}
+
+// The words of each row of a table in the postmortem's document, cell by cell.
+function tableRowTexts(table: DocumentNode | null): Array<Array<string>> {
+  return (table?.content || []).map((row: DocumentNode): Array<string> => {
+    return (row.content || []).map(documentText);
   });
 }
 
@@ -660,6 +706,43 @@ const POSTMORTEM_MORE_MENU: string = readDashboardSource(
 const POSTMORTEM_SUMMARY: string = readDashboardSource(
   "Components/Postmortem/PostmortemSummary.tsx",
 );
+// The postmortem written together (#12070): its card, and what is in it.
+const POSTMORTEM_WORKSPACE: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemWorkspace.tsx",
+);
+const POSTMORTEM_KEY_FACTS: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemKeyFactsStrip.tsx",
+);
+const POSTMORTEM_SLASH_COMMANDS: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemSlashCommands.ts",
+);
+const POSTMORTEM_COMMENTS_PANEL: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemCommentsPanel.tsx",
+);
+const POSTMORTEM_COMMENT_COMPOSER: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemCommentComposer.tsx",
+);
+const POSTMORTEM_HISTORY_MODAL: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemHistoryModal.tsx",
+);
+const COLLABORATIVE_EDITOR: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/CollaborativeEditor.tsx",
+);
+const EDITOR_TOOLBAR: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/EditorToolbar.tsx",
+);
+const DOCUMENT_PRESENCE: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/DocumentPresence.tsx",
+);
+const DOCUMENT_SYNC_SESSION: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/DocumentSyncSession.ts",
+);
+const CARD_MODEL_DETAIL: string = readCommonSource(
+  "UI/Components/ModelDetail/CardModelDetail.tsx",
+);
+const USER_SETTINGS_MENU: string = readDashboardSource(
+  "Pages/UserSettings/SideMenu.tsx",
+);
 const POSTMORTEM_STATUS_PICKER: string = readDashboardSource(
   "Components/Postmortem/PostmortemStatusPicker.tsx",
 );
@@ -696,6 +779,25 @@ const EPISODE_AI_CONTEXT: string = readCommonSource(
 );
 const POSTMORTEM_RUNNER: string = readCommonSource(
   "Server/Utils/AI/SRE/IncidentPostmortemRunner.ts",
+);
+// The live postmortem on the server: kept, written back, its sessions closed.
+const POSTMORTEM_DOCUMENT_SERVICE: string = readCommonSource(
+  "Server/Services/IncidentPostmortemDocumentService.ts",
+);
+const POSTMORTEM_COLLABORATION: string = readCommonSource(
+  "Server/Utils/Realtime/PostmortemCollaboration.ts",
+);
+const POSTMORTEM_COMMENT_SERVICE: string = readCommonSource(
+  "Server/Services/IncidentPostmortemCommentService.ts",
+);
+const POSTMORTEM_COMMENT_MODEL: string = readCommonSource(
+  "Models/DatabaseModels/IncidentPostmortemComment.ts",
+);
+const POSTMORTEM_VERSION_SERVICE: string = readCommonSource(
+  "Server/Services/IncidentPostmortemVersionService.ts",
+);
+const POSTMORTEM_MENTIONS: string = readCommonSource(
+  "Server/Utils/Incident/PostmortemMentionNotifications.ts",
 );
 const POSTMORTEM_RULES_PLAN: string = readCommonSource(
   "Server/Utils/AI/SRE/PostmortemRules.ts",
@@ -766,6 +868,9 @@ const NOTIFICATION_SETTINGS_PAGE: string = readDashboardSource(
 );
 const POSTMORTEM_NOTIFICATION_JOB: string = readWorkerSource(
   "Incident/SendPostmortemNotificationToSubscribers.ts",
+);
+const POSTMORTEM_MENTIONS_JOB: string = readWorkerSource(
+  "Incident/SendPostmortemMentionNotifications.ts",
 );
 const STATUS_CHANGE_NOTIFICATION_JOB: string = readWorkerSource(
   "MonitorOwners/SendStatusChangeNotification.ts",
@@ -3628,101 +3733,284 @@ describe("where a postmortem is written", () => {
     );
   });
 
-  it("is the Postmortem card: its status and owners, the note, its attachments and whether it is on the status page", () => {
-    expect(POSTMORTEM_PAGE).toContain(
-      'cardProps={{\n          title: "Postmortem",',
+  it("is the Postmortem card for what it says, with its comments and versions, and the Publishing card under it", () => {
+    const publishingCard: string = POSTMORTEM_PAGE.slice(
+      POSTMORTEM_PAGE.indexOf("<CardModelDetail<Incident>"),
     );
-    expect(POSTMORTEM_PAGE).toContain("<PostmortemSummary");
-    expect(POSTMORTEM_SUMMARY).toContain('<DetailFieldLabel title="Status" />');
-    expect(POSTMORTEM_SUMMARY).toContain('title="Owners"');
-    expect(POSTMORTEM_PAGE).toContain('title: "Postmortem Attachments",');
-    expect(POSTMORTEM_PAGE).toContain(
+
+    expectLabelDeclared(POSTMORTEM_WORKSPACE, "POSTMORTEM_TITLE", "Postmortem");
+    expect(POSTMORTEM_WORKSPACE).toContain("title={POSTMORTEM_TITLE}");
+    expect(POSTMORTEM_WORKSPACE).toContain("<PostmortemCommentsPanel");
+    expect(POSTMORTEM_WORKSPACE).toContain("title: VERSION_HISTORY,");
+    expectLabelDeclared(POSTMORTEM_PAGE, "PUBLISHING_TITLE", "Publishing");
+    expect(POSTMORTEM_PAGE).toContain("title: PUBLISHING_TITLE,");
+    // The postmortem first, then its publishing.
+    expect(POSTMORTEM_PAGE.indexOf("<PostmortemWorkspace")).toBeGreaterThan(-1);
+    expect(
+      POSTMORTEM_PAGE.indexOf("<CardModelDetail<Incident>"),
+    ).toBeGreaterThan(POSTMORTEM_PAGE.indexOf("<PostmortemWorkspace"));
+    expect(publishingCard).toContain('title: "Postmortem Attachments",');
+    expect(publishingCard).toContain(
       'title: "Postmortem visible on Status Page?",',
     );
-    expect(writing).toContain(
-      "The **Postmortem** card shows the postmortem's **Status** and **Owners**, the note, the attachments and whether the postmortem is on the status page.",
+    expect(postmortems).toContain(
+      "What it says is on the **Postmortem** card, with its comments and its earlier versions; its attachments and the status page are on the **Publishing** card under it.",
     );
   });
 
-  it("opens the Write Postmortem dialog on its Postmortem step, then Status Page; written, Edit Postmortem Note opens the same steps", () => {
-    const formSteps: string = between(
-      POSTMORTEM_FORM,
-      "export const INCIDENT_POSTMORTEM_FORM_STEPS",
-      "];",
-    );
-    const writeDialog: string = between(
-      POSTMORTEM_PAGE,
-      "{isWriting ? (",
-      "</>",
+  it("keeps what it says as the incident's postmortem note, in Markdown", () => {
+    const writeBack: string = between(
+      POSTMORTEM_DOCUMENT_SERVICE,
+      "public async writeBack(",
+      "public async closeEditingSession(",
     );
 
-    // Nothing written: Write Postmortem, the empty card's one button.
-    expectLabelDeclared(
-      POSTMORTEM_EMPTY_STATE,
-      "WRITE_POSTMORTEM",
-      "Write Postmortem",
+    expect(writeBack).toContain(
+      "const markdown: string = yDocToMarkdown(document);",
     );
-    expect(POSTMORTEM_EMPTY_STATE).toContain(
-      "title: WRITE_POSTMORTEM,\n      icon: IconProp.Edit,\n      buttonStyle: ButtonStyleType.PRIMARY,",
+    expect(compact(writeBack)).toContain(
+      compact(
+        "await IncidentService.updateOneById({\n            id: data.incidentId,\n            data: {\n              postmortemNote: markdown,\n            },",
+      ),
     );
-    expect(writeDialog).toContain('title="Write Postmortem"');
-    expect(writeDialog).toContain("steps: INCIDENT_POSTMORTEM_FORM_STEPS,");
-    // Written: the card's Edit button, with the same steps.
-    expect(POSTMORTEM_PAGE).toContain("isEditable={hasNote === true}");
-    expect(POSTMORTEM_PAGE).toContain('editButtonText="Edit Postmortem Note"');
-    expect(POSTMORTEM_PAGE).toContain('editModalTitle="Edit Postmortem Note"');
-    expect(POSTMORTEM_PAGE).toContain(
-      "formSteps={INCIDENT_POSTMORTEM_FORM_STEPS}",
+    expect(postmortems).toContain(
+      "A postmortem has three parts, all on the incident: what it says, which your team writes together and OneUptime keeps as the incident's postmortem note, in Markdown; its attachments, such as screenshots and reports; and whether it is on your status page.",
     );
+  });
+
+  it("opens on its status and owners, then the facts it is written from, read off the incident", () => {
+    const card: string = between(
+      POSTMORTEM_WORKSPACE,
+      'data-testid="postmortem-workspace"',
+      "<PostmortemCommentsPanel",
+    );
+
+    // The summary, then the facts, then the postmortem itself.
+    expect(card.indexOf("{props.summary}")).toBeGreaterThan(-1);
+    expect(card.indexOf("<PostmortemKeyFactsStrip")).toBeGreaterThan(
+      card.indexOf("{props.summary}"),
+    );
+    expect(card.indexOf("{renderDocument()}")).toBeGreaterThan(
+      card.indexOf("<PostmortemKeyFactsStrip"),
+    );
+    expect(compact(POSTMORTEM_PAGE)).toContain(
+      compact("summary={\n          <PostmortemSummary"),
+    );
+    expect(POSTMORTEM_SUMMARY).toContain('<DetailFieldLabel title="Status" />');
+    expect(POSTMORTEM_SUMMARY).toContain('<DetailFieldLabel title="Owners" />');
+    expectLabelDeclared(POSTMORTEM_KEY_FACTS, "STARTED", "Started");
+    expectLabelDeclared(POSTMORTEM_KEY_FACTS, "LASTED", "Lasted");
+    // The facts in the order the strip draws them.
     expect(
-      Array.from(formSteps.matchAll(/title: "([^"]+)"/g)).map(
+      Array.from(POSTMORTEM_KEY_FACTS.matchAll(/\n\s+label: ([^,\n]+),/g)).map(
         (match: RegExpMatchArray): string => {
           return match[1] as string;
         },
       ),
-    ).toEqual(["Postmortem", "Status Page"]);
-    expect(writing).toContain("\n### Click Write Postmortem\n");
+    ).toEqual([
+      '"Severity"',
+      "STARTED",
+      '"Time to acknowledge"',
+      '"Time to resolve"',
+      "LASTED",
+    ]);
     expect(writing).toContain(
-      "The **Write Postmortem** dialog opens on its first step, **Postmortem**. Once the postmortem is written, the card's button is **Edit Postmortem Note**, which opens the same steps.",
+      "The **Postmortem** card shows the postmortem's **Status** and **Owners**, then the facts it is written from, read off the incident: its **Severity**, when it **Started**, its **Time to acknowledge** and **Time to resolve**, and how long it **Lasted**.",
     );
   });
 
-  it("asks for the note in Markdown and the attachments on the first step", () => {
-    const note: string = fieldObject(POSTMORTEM_FORM, "Postmortem Note");
-    const attachments: string = fieldObject(
-      POSTMORTEM_FORM,
+  it("formats with its toolbar, and adds the incident's timeline, oldest first, or the sections to fill in with /", () => {
+    const blocks: ReturnType<typeof getPostmortemSlashCommands> =
+      getPostmortemSlashCommands({
+        insertTimeline: (): void => {},
+        insertSections: (): void => {},
+      });
+    const timeline: DocumentNode | null = getTimelineTable({
+      events: [
+        { at: new Date("2026-11-02T10:30:00Z"), text: "Moved to Resolved" },
+        { at: new Date("2026-11-02T10:00:00Z"), text: "Moved to Acknowledged" },
+      ],
+      timeHeading: "Time",
+      eventHeading: "Event",
+      formatTime: (date: Date): string => {
+        return date.toISOString();
+      },
+    });
+
+    // The / menu is these blocks, the postmortem's own first.
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "return getPostmortemSlashCommands({",
+    );
+    expect(
+      blocks.slice(0, 2).map((block: { title: string }): string => {
+        return block.title;
+      }),
+    ).toEqual(["Incident Timeline", "Postmortem Sections"]);
+    expectLabelDeclared(
+      POSTMORTEM_SLASH_COMMANDS,
+      "INCIDENT_TIMELINE_HELP",
+      "The incident's state changes and notes, as a table.",
+    );
+    // The timeline as a table, oldest first, whatever order its moments come in.
+    expect(timeline?.type).toBe(DocumentNodeType.Table);
+    expect(tableRowTexts(timeline)).toEqual([
+      ["Time", "Event"],
+      ["2026-11-02T10:00:00.000Z", "Moved to Acknowledged"],
+      ["2026-11-02T10:30:00.000Z", "Moved to Resolved"],
+    ]);
+    // The sections, from the summary to the lessons learned, each with what goes there.
+    expect(POSTMORTEM_TEMPLATE_SECTIONS[0]?.heading).toBe("Summary");
+    expect(
+      POSTMORTEM_TEMPLATE_SECTIONS[POSTMORTEM_TEMPLATE_SECTIONS.length - 1]
+        ?.heading,
+    ).toBe("Lessons Learned");
+
+    for (const templateSection of POSTMORTEM_TEMPLATE_SECTIONS) {
+      expect(templateSection.prompt.trim()).not.toBe("");
+    }
+
+    // The toolbar's words.
+    for (const label of [
+      "Heading 1",
+      "Bold",
+      "Italic",
+      "Bullet List",
+      "Task List",
+      "Code",
+      "Table",
+      "Quote",
+    ]) {
+      expect(EDITOR_TOOLBAR).toContain(`label: "${label}",`);
+    }
+
+    expect(EDITOR_TOOLBAR).toContain('label="Link"');
+    expect(writing).toContain(
+      "The toolbar above it formats your words: headings, bold and italic, lists and task lists, links, code, tables and quotes.",
+    );
+    expect(writing).toContain(
+      "Type `/` to add a block: **Incident Timeline** puts in the incident's state changes and notes as a table, oldest first, and **Postmortem Sections** the sections a postmortem answers, from the summary to the lessons learned, each with a line that says what goes there.",
+    );
+  });
+
+  it("offers Start with under an empty postmortem to whoever may write it: the same blocks, a template and an AI draft", () => {
+    const quickStart: string = between(
+      POSTMORTEM_WORKSPACE,
+      "const renderQuickStart:",
+      "\n  return (\n    <>",
+    );
+
+    expectLabelDeclared(POSTMORTEM_WORKSPACE, "START_WITH", "Start with");
+    expect(compact(quickStart)).toContain(
+      compact(
+        "if (!isEmpty || !isDocumentWritable || !editor) {\n      return <></>;\n    }",
+      ),
+    );
+    expect(
+      Array.from(quickStart.matchAll(/title=\{([A-Z_]+)\}/g)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      ),
+    ).toEqual([
+      "STANDARD_SECTIONS",
+      "APPLY_TEMPLATE",
+      "GENERATE_WITH_AI",
+      "INSERT_INCIDENT_TIMELINE",
+    ]);
+    expectLabelDeclared(
+      POSTMORTEM_SLASH_COMMANDS,
+      "STANDARD_SECTIONS",
+      "Postmortem Sections",
+    );
+    // Under the postmortem.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact("{renderDocument()}\n              {renderQuickStart()}"),
+    );
+    expect(writing).toContain(
+      "While the postmortem is empty, **Start with**, under it, offers the same, and a template or a draft by OneUptime AI: see [Start from a template or an AI draft](#start-from-a-template-or-an-ai-draft).",
+    );
+  });
+
+  it("is written by everyone who has it open at once, its header saying who is there and whether the edits are kept", () => {
+    const statusLook: string = between(
+      DOCUMENT_PRESENCE,
+      "export const getDocumentStatusLook",
+      "export const DocumentSaveStatus",
+    );
+
+    expectLabelDeclared(
+      POSTMORTEM_WORKSPACE,
+      "POSTMORTEM_DESCRIPTION",
+      "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.",
+    );
+    // Each writer's cursor, by their name.
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "user: { name: person.name, color: person.color },",
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact("<DocumentPeople people={people} />"),
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact("<DocumentSaveStatus state={syncState} />"),
+    );
+    expect(compact(statusLook)).toContain(
+      compact(
+        'case DocumentSyncStatus.Saving:\n      return {\n        icon: IconProp.ArrowPath,\n        label: "Saving…",',
+      ),
+    );
+    expect(compact(statusLook)).toContain(
+      compact(
+        'case DocumentSyncStatus.Saved:\n      return {\n        icon: IconProp.CheckCircle,\n        label: "Saved",',
+      ),
+    );
+    expect(writing).toContain(
+      "Everyone who has the postmortem open can write it at the same time: each edit shows for the others as it is typed, with the writer's cursor and name. The card's header shows who else has it open, and whether your edits are kept: **Saving…**, then **Saved**.",
+    );
+  });
+
+  it("takes its files on the Publishing card, through Edit Publishing", () => {
+    expectLabelDeclared(POSTMORTEM_PAGE, "EDIT_PUBLISHING", "Edit Publishing");
+    expect(POSTMORTEM_PAGE).toContain("editButtonText={EDIT_PUBLISHING}");
+    expect(POSTMORTEM_PAGE).toContain(
+      "formFields={INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS}",
+    );
+    expect(INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS[0]?.title).toBe(
       "Postmortem Attachments",
     );
-
-    expect(note).toContain('stepId: "postmortem",');
-    expect(note).toContain("fieldType: FormFieldSchemaType.Markdown,");
-    expect(note).toContain(
-      "Capture what happened, impact, resolution, and follow-up actions.",
-    );
-    expect(attachments).toContain('stepId: "postmortem",');
-    expect(attachments).toContain(
-      "fieldType: FormFieldSchemaType.MultipleFiles,",
+    expect(compact(CARD_MODEL_DETAIL)).toContain(
+      compact("submitButtonText={`Save Changes`}"),
     );
     expect(writing).toContain(
-      "Write the **Postmortem Note** in Markdown: what happened, the impact, how it was resolved and the follow-ups. Add screenshots, reports or timelines under **Postmortem Attachments**.",
+      "Screenshots, reports and timelines go on the **Publishing** card, under the postmortem: click **Edit Publishing**, add them under **Postmortem Attachments**, and click **Save Changes**.",
     );
   });
 
-  it("starts Publish on Status Page off on the Status Page step", () => {
-    const publish: string = fieldObject(
-      POSTMORTEM_FORM,
-      "Publish on Status Page",
+  it("keeps each edit as it is typed, with no Save button, and writes the note three seconds after the typing pauses, 20 at most", () => {
+    expect(POSTMORTEM_WORKSPACE).not.toContain("Save Changes");
+    expect(POSTMORTEM_PAGE).not.toContain("Edit Postmortem Note");
+    expect(POSTMORTEM_DOCUMENT_SERVICE).toContain(
+      "export const POSTMORTEM_WRITE_BACK_QUIET_MS: number = 3000;",
     );
-
-    expect(publish).toContain('stepId: "status-page",');
-    expect(publish).toContain("defaultValue: false,");
-    expect(writing).toContain(
-      "Click **Next**. On the **Status Page** step, **Publish on Status Page** starts off, so the postmortem stays with your team.",
+    expect(POSTMORTEM_DOCUMENT_SERVICE).toContain(
+      "export const POSTMORTEM_WRITE_BACK_MAX_WAIT_MS: number = 20000;",
+    );
+    expect(compact(POSTMORTEM_COLLABORATION)).toContain(
+      compact(
+        "Math.min(\n        POSTMORTEM_WRITE_BACK_QUIET_MS,\n        firstScheduledAt + POSTMORTEM_WRITE_BACK_MAX_WAIT_MS - now,\n      )",
+      ),
+    );
+    expect(postmortems).toContain(
+      "There is no Save button: each edit is kept as it is typed. The incident's postmortem note follows three seconds after the typing pauses, and every 20 seconds at most while it goes on, so the status page, OneUptime AI and the API read what your team wrote.",
     );
   });
 
-  it("moves a postmortem not started to Draft once its note is saved", () => {
+  it("moves a postmortem not started to Draft once its first words are written back", () => {
     const statuses: Array<Record<string, unknown>> = defaultStatusRows();
+    const move: string = between(
+      INCIDENT_SERVICE,
+      "Writing the postmortem's first note moves it to the draft status",
+      "const shouldRefreshReminders",
+    );
 
     expect(
       (
@@ -3734,28 +4022,73 @@ describe("where a postmortem is written", () => {
         }) as Record<string, unknown> | null
       )?.["name"],
     ).toBe("Draft");
-    expect(writing).toContain(
-      "Click **Save Changes**. The card shows the note and the attachments. The postmortem's status moves from **Not Started** to **Draft**: see [How a postmortem moves](#how-a-postmortem-moves).",
+    // The editor's write-back moves it as any write of the note does.
+    expect(move).toContain("await this.movePostmortemStatusAfterUpdate({");
+    expect(move).not.toContain("PostmortemEditor");
+    expect(postmortems).toContain(
+      "The first words move the postmortem's status from **Not Started** to **Draft**: see [How a postmortem moves](#how-a-postmortem-moves).",
     );
   });
 
-  it("records every change to the note in the incident's feed and its chat channel", () => {
-    const feed: string = between(
+  it("records an editing session that changed it once, in the feed and its chat channel, after two quiet minutes, and keeps it as a version", () => {
+    const closed: string = between(
+      POSTMORTEM_COLLABORATION,
+      "private static async onEditingSessionClosed(",
+      "private static unrefTimer(",
+    );
+    const feedItem: string = between(
+      INCIDENT_SERVICE,
+      "public async writePostmortemNoteFeedItem(",
+      "public async getIncidentLinkInDashboard(",
+    );
+    const noteChanged: string = between(
       INCIDENT_SERVICE,
       "if (IncidentPostmortemPublication.isNoteChanged(comparison)) {",
       "const action: PostmortemNotificationAction =",
     );
 
-    expect(feed).toContain(
+    expect(POSTMORTEM_DOCUMENT_SERVICE).toContain(
+      "export const POSTMORTEM_EDITING_SESSION_IDLE_MS: number = 2 * 60 * 1000;",
+    );
+    // A session that changed nothing leaves nothing.
+    expect(compact(closed)).toContain(
+      compact(
+        "if (closed.markdown === closed.markdownBefore) {\n      return;\n    }",
+      ),
+    );
+    expect(closed).toContain(
+      "await IncidentService.writePostmortemNoteFeedItem({",
+    );
+    expect(closed).toContain(
+      "await IncidentPostmortemVersionService.keepEditingSessionVersion({",
+    );
+    // One entry, posted to the incident's channels.
+    expect(feedItem).toContain(
       "incidentFeedEventType: IncidentFeedEventType.PostmortemNote,",
     );
-    expect(feed).toContain("sendWorkspaceNotification: true,");
+    expect(feedItem).toContain("sendWorkspaceNotification: true,");
+    // Never one per write-back of the editor.
+    expect(compact(noteChanged)).toContain(
+      compact(
+        "if (!data.isWrittenByPostmortemEditor) {\n        await this.writePostmortemNoteFeedItem({",
+      ),
+    );
+    // Nobody on the status page hears of an unpublished postmortem's edits.
+    expect(
+      IncidentPostmortemPublication.getNotificationAction({
+        stored: {
+          showPostmortemOnStatusPage: false,
+          postmortemNote: "What happened",
+        },
+        written: { postmortemNote: "What happened, and why" },
+      }),
+    ).toBe(PostmortemNotificationAction.None);
     expect(postmortems).toContain(
-      "Every change to the note is recorded in the incident's feed, and posted to the incident's Slack or Microsoft Teams channel when it has one. While the postmortem is not published, no status page subscriber hears about it.",
+      "An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, with the postmortem as it reads then, and posted to the incident's Slack or Microsoft Teams channel when it has one. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.",
     );
   });
 
-  it("is written by the roles that edit incidents, and read by whoever reads the incident", () => {
+  it("is written by the roles that edit incidents, and read as it is written by whoever reads the incident", () => {
     const incident: Incident = new Incident();
     const access: ColumnAccessControl | null =
       incident.getColumnAccessControlFor("postmortemNote");
@@ -3774,8 +4107,652 @@ describe("where a postmortem is written", () => {
     expect([...(access?.read || [])].sort()).toEqual(
       [...incident.getReadPermissions()].sort(),
     );
+    // The live postmortem: joined by whoever reads the incident, written by whoever may write its note.
+    expect(POSTMORTEM_COLLABORATION).toContain(
+      "access: IncidentService.getRealtimeReadAccess(),",
+    );
+    expect(POSTMORTEM_COLLABORATION).toContain(
+      '{ postmortemNote: "" } as QueryDeepPartialEntity<Incident>,',
+    );
+    expectLabelDeclared(DOCUMENT_PRESENCE, "VIEW_ONLY", "View only");
     expect(postmortems).toContain(
-      `Writing a postmortem takes the ${listedPlainly(roles, "or")} role, or a custom role with the Edit Incident permission. Anyone who can read the incident can read its postmortem.`,
+      `Writing a postmortem takes the ${listedPlainly(roles, "or")} role, or a custom role with the Edit Incident permission. Anyone who can read the incident can read its postmortem. Someone who cannot write it sees **View only** in the card's header, and the postmortem as it is written.`,
+    );
+  });
+
+  it("says Offline while the page is away, sending its edits once it is back, and Not saved, with why, for edits OneUptime did not keep", () => {
+    const troubleshooting: string = section(postmortems, "## Troubleshooting");
+    const statusLook: string = compact(
+      between(
+        DOCUMENT_PRESENCE,
+        "export const getDocumentStatusLook",
+        "export const DocumentSaveStatus",
+      ),
+    );
+
+    // Offline: what is written here is sent once the page joins again.
+    expect(statusLook).toContain(
+      compact(
+        'case DocumentSyncStatus.Offline:\n      return {\n        icon: IconProp.NoSignal,\n        label: "Offline",\n        note: OFFLINE_NOTE,',
+      ),
+    );
+    expectLabelDeclared(
+      DOCUMENT_PRESENCE,
+      "OFFLINE_NOTE",
+      "Your edits are kept here and sync when you are back online.",
+    );
+    expect(DOCUMENT_SYNC_SESSION).toContain(
+      "const missing: Uint8Array = Y.encodeStateAsUpdate(",
+    );
+    expect(compact(DOCUMENT_SYNC_SESSION)).toContain(
+      compact(
+        "if (answer.canEdit && hasSomethingToSend) {\n      this.pendingUpdate = missing;\n    }",
+      ),
+    );
+    // Not saved: no longer allowed to change it, or too large - in its tooltip.
+    expect(statusLook).toContain(
+      compact(
+        'label: "Not saved",\n      note: NOT_SAVED_NO_LONGER_EDITABLE_NOTE,',
+      ),
+    );
+    expect(statusLook).toContain(
+      compact('label: "Not saved",\n            note: TOO_LARGE_NOTE,'),
+    );
+    expectLabelDeclared(
+      DOCUMENT_PRESENCE,
+      "NOT_SAVED_NO_LONGER_EDITABLE_NOTE",
+      "You can no longer change this postmortem, so your latest edits were not saved.",
+    );
+    expectLabelDeclared(
+      DOCUMENT_PRESENCE,
+      "TOO_LARGE_NOTE",
+      "This postmortem is too large to keep editing. Remove some of it to save again.",
+    );
+    expect(compact(DOCUMENT_PRESENCE)).toContain(
+      compact("return <Tooltip text={look.note}>{content}</Tooltip>;"),
+    );
+    // Copy as Markdown copies the page's own copy, the edits not kept included.
+    expect(
+      compact(
+        between(POSTMORTEM_WORKSPACE, "const getMarkdown:", "const showError:"),
+      ),
+    ).toContain(compact("return yDocToMarkdown(session.document);"));
+    expect(troubleshooting).toContain(
+      ":::details The postmortem says Offline or Not saved\n**Offline** means the page lost its connection to OneUptime. Keep writing: your edits stay on the page and are sent once it is back, when it says **Saved** again. **Not saved** means OneUptime did not keep your latest edits: you can no longer change the postmortem, or it is too large to keep, and its tooltip says which. Before you leave the page, copy what you wrote with **Copy as Markdown**. A postmortem too large to keep saves again once you remove some of it.\n:::",
+    );
+  });
+});
+
+/*
+ * The discussion of a postmortem (#12073) and its @mentions (#12074): the
+ * Comments panel beside it, its threads on words or on all of it, and who
+ * is told about a mention, when and how.
+ */
+describe("commenting on a postmortem and mentioning people", () => {
+  const postmortems: string = english(POSTMORTEMS);
+  const commenting: string = section(
+    postmortems,
+    "## Comment and mention people",
+  );
+  const comment: IncidentPostmortemComment = new IncidentPostmortemComment();
+  const writingRoles: Array<string> = [
+    "Project Owner",
+    "Project Admin",
+    "Project Member",
+    "Incident Admin",
+    "Incident Member",
+  ];
+
+  // A comment as the panel reads it: by its id, when it was written, and whether it is resolved.
+  function postmortemComment(data: {
+    minute: number;
+    isResolved?: boolean;
+  }): IncidentPostmortemComment {
+    const made: IncidentPostmortemComment = new IncidentPostmortemComment();
+    made._id = ObjectID.generate().toString().toLowerCase();
+    made.createdAt = new Date(Date.UTC(2026, 10, 2, 10, data.minute));
+    made.isResolved = Boolean(data.isResolved);
+
+    return made;
+  }
+
+  function threadIds(threads: Array<PostmortemCommentThread>): Array<string> {
+    return threads.map((thread: PostmortemCommentThread): string => {
+      return thread.root._id as string;
+    });
+  }
+
+  it("is the Comments panel, beside the postmortem on a wide screen and under it otherwise", () => {
+    expectLabelDeclared(
+      POSTMORTEM_COMMENTS_PANEL,
+      "COMMENTS_TITLE",
+      "Comments",
+    );
+    expect(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "xl:grid-cols-[minmax(0,1fr)_20rem]",
+        "</Card>",
+      ),
+    ).toContain("<PostmortemCommentsPanel");
+    expect(commenting).toContain(
+      "**Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem.",
+    );
+  });
+
+  it("lists the open threads on words in the order the words come, then those on the whole postmortem", () => {
+    const onTheWholePostmortem: IncidentPostmortemComment = postmortemComment({
+      minute: 1,
+    });
+    const onLaterWords: IncidentPostmortemComment = postmortemComment({
+      minute: 2,
+    });
+    const onEarlierWords: IncidentPostmortemComment = postmortemComment({
+      minute: 3,
+    });
+    const resolved: IncidentPostmortemComment = postmortemComment({
+      minute: 4,
+      isResolved: true,
+    });
+    const threads: PostmortemCommentThreads = groupCommentThreads({
+      comments: [onTheWholePostmortem, onLaterWords, onEarlierWords, resolved],
+      positions: new Map<string, number>([
+        [onEarlierWords._id as string, 5],
+        [onLaterWords._id as string, 40],
+      ]),
+    });
+
+    expect(threadIds(threads.open)).toEqual([
+      onEarlierWords._id,
+      onLaterWords._id,
+      onTheWholePostmortem._id,
+    ]);
+    expect(threadIds(threads.resolved)).toEqual([resolved._id]);
+    expect(POSTMORTEM_COMMENTS_PANEL).toContain(
+      "{threads.open.map(renderThread)}",
+    );
+  });
+
+  it("comments on selected words from the toolbar, their words highlighted while the thread is open", () => {
+    expectLabelDeclared(EDITOR_TOOLBAR, "COMMENT_ON_SELECTION", "Comment");
+    expect(EDITOR_TOOLBAR).toContain("disabled={!hasSelection}");
+    // Only the open threads' words are highlighted, and pressing them opens the thread.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact("return !comment.threadId && !comment.isResolved;"),
+    );
+    expect(POSTMORTEM_WORKSPACE).toContain("openThreadIds: openThreadIds,");
+    expect(COLLABORATIVE_EDITOR).toContain(
+      "if (threadId && propsRef.current.openThreadIds.includes(threadId)) {",
+    );
+    // The thread quotes them, and its quote finds them.
+    expect(POSTMORTEM_COMMENTS_PANEL).toContain(
+      'data-testid="postmortem-comment-quote"',
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "if (threadId && editor) {\n                    revealCommentThread(editor, threadId);",
+      ),
+    );
+    expect(commenting).toContain(
+      "- To comment on some words, select them and click **Comment** in the toolbar. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.",
+    );
+  });
+
+  it("comments on the whole postmortem with Comment on the Postmortem", () => {
+    expectLabelDeclared(
+      POSTMORTEM_COMMENTS_PANEL,
+      "COMMENT_ON_POSTMORTEM",
+      "Comment on the Postmortem",
+    );
+    expect(POSTMORTEM_COMMENTS_PANEL).toContain(
+      "title={COMMENT_ON_POSTMORTEM}",
+    );
+    expect(commenting).toContain(
+      "- To comment on the whole postmortem, click **Comment on the Postmortem**.",
+    );
+  });
+
+  it("replies to, resolves and reopens a thread, the resolved ones apart with who resolved them", () => {
+    expect(POSTMORTEM_COMMENTS_PANEL).toContain('title="Reply"');
+    expect(POSTMORTEM_COMMENTS_PANEL).toContain(
+      'title={thread.isResolved ? "Reopen" : "Resolve"}',
+    );
+    expectLabelDeclared(
+      POSTMORTEM_COMMENTS_PANEL,
+      "SHOW_RESOLVED",
+      "Show resolved threads",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_COMMENTS_PANEL,
+      "RESOLVED_BY",
+      "Resolved by {{name}}",
+    );
+    // Resolving records who did it.
+    expect(POSTMORTEM_COMMENT_SERVICE).toContain(
+      'data["resolvedByUserId"] = isResolved',
+    );
+    expect(commenting).toContain(
+      "- **Reply** answers a thread, and **Resolve** closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen** opens one again.",
+    );
+  });
+
+  it("lets a comment's writer edit it, and its writer, a Project Owner or a Project Admin delete it, with its replies", () => {
+    const moderators: string = compact(
+      "const MODERATOR_PERMISSIONS: Array<Permission> = [\n  Permission.ProjectOwner,\n  Permission.ProjectAdmin,\n];",
+    );
+
+    // On the page: Edit for its writer, Delete for them and the moderators.
+    expect(compact(POSTMORTEM_COMMENTS_PANEL)).toContain(
+      compact("{isOwn || props.isModerator ? ("),
+    );
+    expect(compact(POSTMORTEM_COMMENTS_PANEL)).toContain(
+      compact(
+        '...(isOwn\n                  ? [\n                      <MoreMenuItem\n                        key="edit"\n                        icon={IconProp.Edit}\n                        text="Edit"',
+      ),
+    );
+    expect(POSTMORTEM_COMMENTS_PANEL).toContain('text="Delete"');
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(moderators);
+    // And on the server, whatever the page.
+    expect(compact(POSTMORTEM_COMMENT_SERVICE)).toContain(moderators);
+    expect(POSTMORTEM_COMMENT_SERVICE).toContain(
+      "Only the person who wrote this comment can change what it says.",
+    );
+    expect(POSTMORTEM_COMMENT_SERVICE).toContain(
+      "Only the person who wrote this comment, or a project owner or admin, can delete it.",
+    );
+    // A thread's replies go with the comment that starts it.
+    expect(
+      propertyDecorators(
+        POSTMORTEM_COMMENT_MODEL,
+        "public thread?: IncidentPostmortemComment",
+      ),
+    ).toContain('onDelete: "CASCADE",');
+    expect(commenting).toContain(
+      "- In a comment's **⋯** menu, its writer can **Edit** it, and its writer, a Project Owner or a Project Admin can **Delete** it. Deleting the comment that starts a thread deletes its replies too.",
+    );
+  });
+
+  it("mentions someone with @, in the postmortem or in a comment, from the project's people", () => {
+    expectLabelDeclared(
+      POSTMORTEM_WORKSPACE,
+      "EDITOR_PLACEHOLDER",
+      "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_COMMENT_COMPOSER,
+      "WRITE_A_COMMENT",
+      "Write a comment. Type @ to mention someone.",
+    );
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "await getPeoplePickerKindDefinition(PeoplePickerKind.User).search({",
+    );
+    expect(commenting).toContain(
+      "To mention someone, type `@` and part of their name, in the postmortem or in a comment, and pick them from the project's people.",
+    );
+  });
+
+  it("tells them by their Mentioned in a postmortem setting, on the Incidents tab, by email and push to start with, with the words and a link", () => {
+    const setting: string = between(
+      NOTIFICATION_SETTINGS_PAGE,
+      "[NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION]: {",
+      "},",
+    );
+    const seeded: string = between(
+      NOTIFICATION_SETTING_SERVICE,
+      "public async addPostmortemMentionNotificationSettings(",
+      "\n  }\n",
+    );
+
+    expect(setting).toContain('label: "Mentioned in a postmortem",');
+    expect(
+      between(
+        NOTIFICATION_SETTINGS_PAGE,
+        "const incidents: Array<SectionDef> = [",
+        "];",
+      ),
+    ).toContain(
+      "NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,",
+    );
+    expect(compact(NOTIFICATION_SETTINGS_PAGE)).toContain(
+      compact(
+        'name: "Incidents",\n            children: renderSections(incidents),',
+      ),
+    );
+    expect(USER_SETTINGS_MENU).toContain('title: "Notification Settings",');
+    // Every member starts with it on, by email and push.
+    expect(
+      between(
+        NOTIFICATION_SETTING_SERVICE,
+        "public async addDefaultNotificationSettingsForUser(",
+        "\n  }\n",
+      ),
+    ).toContain(
+      "await this.addPostmortemMentionNotificationSettings(userId, projectId);",
+    );
+    expect(seeded).toContain("{ alertByPush: true },");
+    expect(
+      between(
+        NOTIFICATION_SETTING_SERVICE,
+        "private async addNotificationSettingIfNotExists(",
+        "\n  }\n",
+      ),
+    ).toContain("item.alertByEmail = true;");
+    // The words around the mention, and a link to the postmortem.
+    expect(POSTMORTEM_MENTIONS).toContain(
+      "excerpt: getMentionExcerpt(data.text),",
+    );
+    expect(POSTMORTEM_MENTIONS).toContain(
+      "return `${incidentUrl}/postmortem`;",
+    );
+    expect(commenting).toContain(
+      "They are told by email and push, with the words around the mention and a link to the postmortem, unless they change their **Mentioned in a postmortem** setting under **User Settings → Notification Settings**, on the **Incidents** tab.",
+    );
+  });
+
+  it("tells the people a comment mentions within a minute, each once however often it is edited", () => {
+    expect(POSTMORTEM_MENTIONS_JOB).toContain(
+      '"PostmortemComment:SendMentionNotifications",\n  { schedule: EVERY_MINUTE,',
+    );
+    // An edit tells only the people it mentions newly.
+    expect(compact(POSTMORTEM_COMMENT_SERVICE)).toContain(
+      compact(
+        'data["isMentionNotificationPending"] = mentioned.some(\n          (id: string): boolean => {\n            return !told.includes(id);',
+      ),
+    );
+    expect(commenting).toContain(
+      "- A comment tells the people it mentions within a minute, each of them once, even when it is edited later.",
+    );
+  });
+
+  it("tells the people the postmortem mentions once its editing session ends, and only the ones it did not mention before", () => {
+    const closed: string = between(
+      POSTMORTEM_COLLABORATION,
+      "private static async onEditingSessionClosed(",
+      "private static unrefTimer(",
+    );
+
+    // Who it mentions is read off the postmortem as the session left it.
+    expect(compact(POSTMORTEM_COLLABORATION)).toContain(
+      compact(
+        "mentionedUserIds: (state: Uint8Array): Array<string> => {\n          return getMentionedIds(",
+      ),
+    );
+    expect(compact(closed)).toContain(
+      compact(
+        "const newlyMentioned: Array<string> = closed.mentionedUserIds.filter(\n      (id: string): boolean => {\n        return !mentionedBefore.has(id);",
+      ),
+    );
+    expect(closed).toContain("place: PostmortemMentionPlace.Postmortem,");
+    expect(commenting).toContain(
+      "- The postmortem tells them once its editing session ends, so a name typed and deleted again tells nobody, and someone it mentioned before is not told again.",
+    );
+  });
+
+  it("tells only members of the project who can read the incident, never the person who mentioned them", () => {
+    const recipients: string = between(
+      POSTMORTEM_MENTIONS,
+      "public static async getRecipients(",
+      "public static async getFacts(",
+    );
+
+    expect(recipients).toContain(
+      "!data.mentionedByUserId || id !== normalizeId(data.mentionedByUserId)",
+    );
+    expect(recipients).toContain(
+      "await TeamMemberService.filterUsersToProjectMembers({",
+    );
+    expect(recipients).toContain("await this.canReadIncident({");
+    expect(commenting).toContain(
+      "- Only members of the project who can read the incident are told, never the person who mentioned them.",
+    );
+  });
+
+  it("is commented on by the roles that write postmortems, each with the matching Postmortem Comment permission, and read like the incident", () => {
+    const incident: Incident = new Incident();
+
+    for (const [permissions, custom] of [
+      [comment.getCreatePermissions(), "Create Postmortem Comment"],
+      [comment.getUpdatePermissions(), "Edit Postmortem Comment"],
+      [comment.getDeletePermissions(), "Delete Postmortem Comment"],
+    ] as Array<[Array<Permission>, string]>) {
+      expect(rolesOf(permissions)).toEqual(writingRoles);
+      expect(customPermissionsOf(permissions)).toEqual([custom]);
+    }
+
+    // Resolving and reopening a thread is an edit of its comment.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "const canResolve: boolean = PermissionGate.check(\n    commentModel,\n    ModelAction.Update,",
+      ),
+    );
+    expect(
+      PermissionHelper.getDescription(Permission.EditIncidentPostmortemComment),
+    ).toContain("resolve and reopen anyone's");
+    expect(rolesOf(comment.getReadPermissions())).toEqual(
+      rolesOf(incident.getReadPermissions()),
+    );
+    expect(comment.canAccessIfCanReadOn).toBe("incident");
+    // A private incident's comments are read through the incident's own privacy rule.
+    expect(POSTMORTEM_COMMENT_SERVICE).toContain(
+      "findBy.query = applyIncidentRelatedRecordPrivacyFilter(",
+    );
+    expect(commenting).toContain(
+      `Commenting takes the ${listedPlainly(writingRoles, "or")} role, or a custom role with the matching Postmortem Comment permission: Create Postmortem Comment to comment and reply, Edit Postmortem Comment to edit your own comments and to resolve or reopen threads, and Delete Postmortem Comment to delete your own. Reading comments takes what reading the incident takes. A private incident's comments, like the incident, are visible only to its owner users, the members of its owner teams, Project Admins and Project Owners.`,
+    );
+  });
+});
+
+/*
+ * Every earlier version of a postmortem (#12076): kept by each editing
+ * session, before each replacement and by name; compared and restored; and
+ * the postmortem as Markdown, to copy or download.
+ */
+describe("a postmortem's version history", () => {
+  const postmortems: string = english(POSTMORTEMS);
+  const history: string = section(postmortems, "## Version history");
+  const version: IncidentPostmortemVersion = new IncidentPostmortemVersion();
+
+  it("is Version History, in the Postmortem card's header, newest first", () => {
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "VERSION_HISTORY",
+      "Version History",
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact("buttons={[\n          {\n            title: VERSION_HISTORY,"),
+    );
+    expect(POSTMORTEM_HISTORY_MODAL).toContain(
+      "sort: { createdAt: SortOrder.Descending },",
+    );
+    expect(history).toContain(
+      "**Version History**, in the **Postmortem** card's header, lists the postmortem's earlier versions, newest first:",
+    );
+  });
+
+  it("keeps one per editing session that changed it, one before each replacement, and the ones saved by name", () => {
+    const sessionVersion: string = between(
+      POSTMORTEM_VERSION_SERVICE,
+      "public async keepEditingSessionVersion(",
+      "\n}\n",
+    );
+
+    expect(Object.values(PostmortemVersionKind)).toEqual([
+      "Saved",
+      "EditingSession",
+      "BeforeReplace",
+    ]);
+    // A session's: by when it ended, under who edited it last.
+    expect(sessionVersion).toContain(
+      "version.kind = PostmortemVersionKind.EditingSession;",
+    );
+    expect(sessionVersion).toContain(
+      "userId: data.lastEditedByUserId || undefined,",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "EDITED_BY",
+      "Edited by {{names}}",
+    );
+    // Before a template, a draft or a restore replaced it.
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "BEFORE_REPLACE",
+      "Before it was replaced",
+    );
+    expect(compact(POSTMORTEM_HISTORY_MODAL)).toContain(
+      compact(
+        "if (version.kind === PostmortemVersionKind.BeforeReplace) {\n      return translator.translateText(BEFORE_REPLACE) || BEFORE_REPLACE;",
+      ),
+    );
+    // Saved by name, typed above Save Version, from what OneUptime reads the postmortem to say.
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "SAVE_VERSION",
+      "Save Version",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "VERSION_NAME_PLACEHOLDER",
+      "Sent to the customer",
+    );
+    expect(
+      POSTMORTEM_HISTORY_MODAL.indexOf(
+        "placeholder={VERSION_NAME_PLACEHOLDER}",
+      ),
+    ).toBeGreaterThan(-1);
+    expect(
+      POSTMORTEM_HISTORY_MODAL.indexOf("title={SAVE_VERSION}"),
+    ).toBeGreaterThan(
+      POSTMORTEM_HISTORY_MODAL.indexOf(
+        "placeholder={VERSION_NAME_PLACEHOLDER}",
+      ),
+    );
+    expect(POSTMORTEM_HISTORY_MODAL).toContain(
+      "version.kind = PostmortemVersionKind.Saved;",
+    );
+    expect(POSTMORTEM_VERSION_SERVICE).toContain(
+      "createBy.data.markdown = await this.readPostmortemMarkdown(",
+    );
+
+    for (const line of [
+      "- one each time an editing session that changed it ends, by when it ended and who edited it last;",
+      "- one marked **Before it was replaced** each time a template, an AI draft or a restore replaced what it said;",
+      "- the ones your team saved. To save one, type a name above **Save Version**, such as **Sent to the customer**, and click it: the version keeps the postmortem as it reads now.",
+    ]) {
+      expect(history).toContain(line);
+    }
+  });
+
+  it("shows the changes since a version or the version as it read, and restores it, keeping what it replaced", () => {
+    const replace: string = between(
+      POSTMORTEM_WORKSPACE,
+      "const replaceDocument:",
+      "const offerReplacement:",
+    );
+
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "CHANGES_SINCE",
+      "Changes since then",
+    );
+    expectLabelDeclared(POSTMORTEM_HISTORY_MODAL, "AS_IT_READ", "As it read");
+    expectLabelDeclared(
+      POSTMORTEM_HISTORY_MODAL,
+      "RESTORE_VERSION",
+      "Restore This Version",
+    );
+    // From the version to the postmortem now: the lines added and removed since.
+    expect(compact(POSTMORTEM_HISTORY_MODAL)).toContain(
+      compact(
+        'diffLines(\n      version.markdown || "",\n      props.getCurrentMarkdown(),\n    );',
+      ),
+    );
+    expect(
+      countDiffChanges(
+        diffLines(
+          "## Impact\nCheckout failed.",
+          "## Impact\nCheckout failed for 20 minutes.\nThe pool was too small.",
+        ),
+      ),
+    ).toEqual({ added: 2, removed: 1 });
+    // A restore replaces it for everyone writing it, keeping what it said first.
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      'await replaceDocument(version.markdown || "");',
+    );
+    expect(replace).toContain(
+      "version.kind = PostmortemVersionKind.BeforeReplace;",
+    );
+    expect(
+      replace.indexOf("version.kind = PostmortemVersionKind.BeforeReplace;"),
+    ).toBeLessThan(replace.indexOf(".setContent("));
+    expect(history).toContain(
+      "Click a version to read it: **Changes since then** shows the lines added and removed since, and **As it read** shows the version as it was. **Restore This Version** makes the postmortem read as it did, for everyone writing it. What it said just before is kept as a version first, so a restore can be undone too.",
+    );
+  });
+
+  it("copies or downloads the postmortem as Markdown from the ⋯ beside Version History, for anyone who reads it", () => {
+    const header: string = compact(
+      between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+    );
+
+    expectLabelDeclared(
+      POSTMORTEM_MORE_MENU,
+      "COPY_AS_MARKDOWN",
+      "Copy as Markdown",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_MORE_MENU,
+      "DOWNLOAD_MARKDOWN",
+      "Download Markdown",
+    );
+    // Beside Version History.
+    expect(header.indexOf("<PostmortemMoreMenu")).toBeGreaterThan(
+      header.indexOf("title:VERSION_HISTORY,"),
+    );
+    // Never behind the gate of writing it.
+    expect(POSTMORTEM_MORE_MENU).toContain("if (props.onCopyMarkdown) {");
+    expect(POSTMORTEM_MORE_MENU).toContain("if (props.onDownloadMarkdown) {");
+    expect(POSTMORTEM_WORKSPACE).toContain("onCopyMarkdown={copyMarkdown}");
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "onDownloadMarkdown={downloadMarkdown}",
+    );
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "? `incident-${number}-postmortem.md`",
+    );
+    expect(history).toContain(
+      "To take the postmortem elsewhere, open the **⋯** menu beside **Version History**: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.",
+    );
+  });
+
+  it("is saved by the roles that write postmortems, restored only by someone who may write it, and read like the incident", () => {
+    const incident: Incident = new Incident();
+
+    expect(rolesOf(version.getCreatePermissions())).toEqual([
+      "Project Owner",
+      "Project Admin",
+      "Project Member",
+      "Incident Admin",
+      "Incident Member",
+    ]);
+    expect(customPermissionsOf(version.getCreatePermissions())).toEqual([
+      "Create Postmortem Version",
+    ]);
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "canRestore={isDocumentWritable && canSaveVersion}",
+    );
+    expect(rolesOf(version.getReadPermissions())).toEqual(
+      rolesOf(incident.getReadPermissions()),
+    );
+    expect(version.canAccessIfCanReadOn).toBe("incident");
+    // Never changed, and deleted only by the project's owners and admins.
+    expect(version.getUpdatePermissions()).toEqual([]);
+    expect(rolesOf(version.getDeletePermissions())).toEqual([
+      "Project Owner",
+      "Project Admin",
+    ]);
+    expect(customPermissionsOf(version.getDeletePermissions())).toEqual([]);
+    expect(history).toContain(
+      `Saving a version takes the ${listedPlainly(rolesOf(version.getCreatePermissions()), "or")} role, or a custom role with the Create Postmortem Version permission, and restoring one takes writing the postmortem too. Reading versions takes what reading the incident takes. A version never changes, and only Project Owners and Project Admins can delete one, through the API.`,
     );
   });
 });
@@ -3787,63 +4764,126 @@ describe("starting a postmortem from a template or an AI draft", () => {
     "## Start from a template or an AI draft",
   );
 
-  it("offers Start from Template and Generate with AI beside Write Postmortem, and Apply Template and Generate with AI in the ⋯ once written", () => {
-    expect(POSTMORTEM_PAGE).toContain(
-      "const hasTemplates: boolean = postmortemTemplates.templates.length > 0;",
+  it("offers Apply Template and Generate with AI in the Postmortem card's ⋯, and in Start with while it is empty", () => {
+    const quickStart: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const renderQuickStart:",
+        "\n  return (\n    <>",
+      ),
     );
-    // Nothing written: beside Write Postmortem.
-    expectLabelDeclared(
-      POSTMORTEM_EMPTY_STATE,
-      "START_FROM_TEMPLATE",
-      "Start from Template",
+
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "const hasTemplates: boolean = props.templates.length > 0;",
     );
-    expectLabelDeclared(
-      POSTMORTEM_EMPTY_STATE,
-      "GENERATE_WITH_AI",
-      "Generate with AI",
-    );
-    /*
-     * Beside it for someone who may write the postmortem: a viewer, who may
-     * not, finds Write Postmortem alone, locked, with why under it.
-     */
-    expect(POSTMORTEM_EMPTY_STATE).toContain(
-      "if (!isLocked && props.hasTemplates) {\n    actions.push({\n      title: START_FROM_TEMPLATE,",
-    );
-    expect(POSTMORTEM_EMPTY_STATE).toContain(
-      "if (!isLocked && props.isAiOffered) {\n    actions.push({\n      title: GENERATE_WITH_AI,",
-    );
-    // Written: the ⋯ beside Edit Postmortem Note.
-    expect(POSTMORTEM_PAGE).toContain(
-      "buttons:\n            hasNote &&\n            hasPostmortemMoreMenuItems({",
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "const isAiOffered: boolean = useAiOffered();",
     );
     expectLabelDeclared(
       POSTMORTEM_MORE_MENU,
       "APPLY_TEMPLATE",
       "Apply Template",
     );
-    expect(POSTMORTEM_MORE_MENU).toContain("text={APPLY_TEMPLATE}");
-    expect(POSTMORTEM_MORE_MENU).toContain("text={GENERATE_WITH_AI}");
+    expectLabelDeclared(
+      POSTMORTEM_EMPTY_STATE,
+      "GENERATE_WITH_AI",
+      "Generate with AI",
+    );
+    expect(POSTMORTEM_MORE_MENU).toContain(
+      'import { GENERATE_WITH_AI } from "./PostmortemEmptyState";',
+    );
+    // The ⋯: Apply Template once there is a template, Generate with AI while AI is on.
     expect(POSTMORTEM_MORE_MENU).toContain("<CardMoreMenu");
+    expect(POSTMORTEM_MORE_MENU).toContain(
+      "if (props.hasTemplates && isWritable) {",
+    );
+    expect(POSTMORTEM_MORE_MENU).toContain("text={APPLY_TEMPLATE}");
+    expect(POSTMORTEM_MORE_MENU).toContain(
+      "if (props.isAiOffered && isWritable) {",
+    );
+    expect(POSTMORTEM_MORE_MENU).toContain("text={GENERATE_WITH_AI}");
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "hasTemplates={hasTemplates}\n            isAiOffered={isAiOffered}",
+      ),
+    );
+    // Start with, under an empty postmortem: the same two, on the same conditions.
+    expect(quickStart).toContain(
+      compact(
+        "{hasTemplates ? (\n          <Button\n            title={APPLY_TEMPLATE}",
+      ),
+    );
+    expect(quickStart).toContain(
+      compact(
+        "{isAiOffered ? (\n          <Button\n            title={GENERATE_WITH_AI}",
+      ),
+    );
     expect(starting).toContain(
-      "Two buttons fill the note in for you. While nothing is written, they are beside **Write Postmortem**: **Start from Template**, once the project has a postmortem template, and **Generate with AI**. Once the postmortem is written, they are in the **⋯** menu beside **Edit Postmortem Note**, as **Apply Template** and **Generate with AI**.",
+      "**Apply Template** and **Generate with AI** fill the postmortem in for you. They are in the **Postmortem** card's **⋯** menu, and in **Start with**, under the postmortem, while it is empty: **Apply Template** once the project has a postmortem template, and **Generate with AI** while AI is on for the project.",
     );
   });
 
-  it("opens the same editor with the note filled in and the rest as it was, saving nothing yet", () => {
-    const draftEditor: string = between(
-      POSTMORTEM_PAGE,
-      "{draftNote !== null ? (",
-      "</>",
+  it("puts a template or a draft into an empty postmortem at once, and asks Replace the Postmortem? before replacing a written one, keeping it as a version", () => {
+    const offer: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const offerReplacement:",
+        "const generateWithAI:",
+      ),
+    );
+    const replace: string = between(
+      POSTMORTEM_WORKSPACE,
+      "const replaceDocument:",
+      "const offerReplacement:",
+    );
+    const confirm: string = between(
+      POSTMORTEM_WORKSPACE,
+      "{pendingReplacement ? (",
+      ") : (",
     );
 
-    expect(draftEditor).toContain('title="Edit Postmortem Note"');
-    expect(draftEditor).toContain('submitButtonText="Save Changes"');
-    expect(draftEditor).toContain("fields: INCIDENT_POSTMORTEM_FORM_FIELDS,");
-    expect(draftEditor).toContain(
-      "draftValues: {\n              postmortemNote: draftNote,\n            },",
+    expect(offer).toContain(
+      compact(
+        "if (editor && editor.isEmpty) {\n      replaceDocument(markdown)",
+      ),
     );
+    expect(offer).toContain(
+      compact("setPendingReplacement({ markdown: markdown });"),
+    );
+    // A template picked and a draft generated are both offered so.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "setIsPickingTemplate(false);\n            offerReplacement(template.note);",
+      ),
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "setIsGeneratingWithAI(false);\n            offerReplacement(generated);",
+      ),
+    );
+    expectLabelDeclared(
+      POSTMORTEM_WORKSPACE,
+      "REPLACE_POSTMORTEM_TITLE",
+      "Replace the Postmortem?",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_WORKSPACE,
+      "REPLACE_POSTMORTEM_DESCRIPTION",
+      "Everyone writing it sees the postmortem replaced at once. What it says now is kept in its version history, so it can be restored.",
+    );
+    expectLabelDeclared(POSTMORTEM_WORKSPACE, "REPLACE", "Replace");
+    expect(confirm).toContain("title={REPLACE_POSTMORTEM_TITLE}");
+    expect(confirm).toContain("submitButtonText={REPLACE}");
+    // What it said is kept first, as the version Before it was replaced.
+    expect(compact(replace)).toContain(compact("if (!editor.isEmpty) {"));
+    expect(replace).toContain(
+      "version.kind = PostmortemVersionKind.BeforeReplace;",
+    );
+    expect(
+      replace.indexOf("version.kind = PostmortemVersionKind.BeforeReplace;"),
+    ).toBeLessThan(replace.indexOf(".setContent("));
     expect(starting).toContain(
-      "Both open the same editor, with the note filled in and the rest of the postmortem as it was. Nothing is saved until you click **Save Changes**, so read the note and change it first.",
+      "An empty postmortem takes the template or the draft at once, for everyone writing it: read it and change it as you would your own words. A written one asks first, with **Replace the Postmortem?**: **Replace** replaces what it says for everyone writing it, and keeps what it said in its version history, marked **Before it was replaced**, so you can restore it. See [Version history](#version-history).",
     );
   });
 
@@ -3867,6 +4907,17 @@ describe("starting a postmortem from a template or an AI draft", () => {
   });
 
   it("applies a template from the Apply Postmortem Template dialog, one template picked already", () => {
+    const initialValues: string = between(
+      POSTMORTEM_TEMPLATES_MODULE,
+      "export function getPostmortemTemplatePickerInitialValues(",
+      "\n}\n",
+    );
+    const quickStart: string = between(
+      POSTMORTEM_WORKSPACE,
+      "const renderQuickStart:",
+      "\n  return (\n    <>",
+    );
+
     expect(POSTMORTEM_TEMPLATE_MODAL).toContain(
       'title="Apply Postmortem Template"',
     );
@@ -3874,12 +4925,6 @@ describe("starting a postmortem from a template or an AI draft", () => {
       'submitButtonText="Apply Template"',
     );
     expect(POSTMORTEM_TEMPLATE_MODAL).toContain('title: "Select Template",');
-    const initialValues: string = between(
-      POSTMORTEM_TEMPLATES_MODULE,
-      "export function getPostmortemTemplatePickerInitialValues(",
-      "\n}\n",
-    );
-
     expect(initialValues).toContain(
       "if (templates.length !== 1) {\n    return {};\n  }",
     );
@@ -3889,12 +4934,20 @@ describe("starting a postmortem from a template or an AI draft", () => {
     expect(POSTMORTEM_TEMPLATE_MODAL).toContain(
       "initialValues: getPostmortemTemplatePickerInitialValues(",
     );
-    // Start from Template and Apply Template open the same picker.
-    expect(POSTMORTEM_PAGE).toContain(
-      "onApplyTemplate={() => {\n                      setShowTemplateModal(true);",
+    // The ⋯ and Start with open the same picker.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "onApplyTemplate={(): void => {\n              setIsPickingTemplate(true);",
+      ),
+    );
+    expect(quickStart).toContain("setIsPickingTemplate(true);");
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "{isPickingTemplate && hasTemplates ? (\n        <ApplyPostmortemTemplateModal",
+      ),
     );
     expect(starting).toContain(
-      "Click **Start from Template**, or **Apply Template** in the **⋯** menu, pick one under **Select Template** in the **Apply Postmortem Template** dialog, and click **Apply Template**. A project with one template has it picked already.",
+      "Click **Apply Template**, pick one under **Select Template** in the **Apply Postmortem Template** dialog, and click **Apply Template**. A project with one template has it picked already.",
     );
   });
 
@@ -3906,9 +4959,13 @@ describe("starting a postmortem from a template or an AI draft", () => {
         },
       ),
     ).toEqual([...BUILT_IN_POSTMORTEM_OUTLINES]);
-    expect(POSTMORTEM_PAGE).toContain('title="Generate Postmortem with AI"');
-    expect(POSTMORTEM_PAGE).toContain(
-      "templates={[\n            ...POSTMORTEM_TEMPLATES,\n            ...toAITemplates(postmortemTemplates.templates),\n          ]}",
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      'title="Generate Postmortem with AI"',
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "templates={[\n            ...POSTMORTEM_TEMPLATES,\n            ...toAITemplates(props.templates),\n          ]}",
+      ),
     );
     expect(GENERATE_FROM_AI_MODAL).toContain(
       'translator.translateText("Select Template")',
@@ -3932,7 +4989,7 @@ describe("starting a postmortem from a template or an AI draft", () => {
     );
   });
 
-  it("writes from the incident: its description, root cause, remediation, timeline, notes, chat messages and calls", () => {
+  it("writes from the incident: its description, root cause, remediation, timeline, notes, chat messages and calls, and goes in as a template does", () => {
     expect(INCIDENT_AI_CONTEXT).toContain(
       "export interface IncidentContextData {\n  incident: Incident;\n  stateTimeline: Array<IncidentStateTimeline>;\n  internalNotes: Array<IncidentInternalNote>;\n  publicNotes: Array<IncidentPublicNote>;\n  workspaceMessages: Array<WorkspaceChannelMessage>;\n",
     );
@@ -3959,8 +5016,14 @@ describe("starting a postmortem from a template or an AI draft", () => {
         "private async generateNoteFromAI(",
       ),
     ).toContain("includeCalls: true,");
+    // The draft is offered as a template is.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "setIsGeneratingWithAI(false);\n            offerReplacement(generated);",
+      ),
+    );
     expect(starting).toContain(
-      "OneUptime AI reads the incident (its description, root cause and remediation, its state timeline, its public and private notes, the messages in its Slack or Microsoft Teams channel, and what was said on [its calls](/docs/workspace-connections/video-calls#call-transcripts)) and writes the postmortem in your outline. The editor then opens on it.",
+      "OneUptime AI reads the incident (its description, root cause and remediation, its state timeline, its public and private notes, the messages in its Slack or Microsoft Teams channel, and what was said on [its calls](/docs/workspace-connections/video-calls#call-transcripts)) and writes the postmortem in your outline. It goes in as a template does.",
     );
   });
 
@@ -4208,6 +5271,7 @@ describe("which resolved incidents get a draft, and the template it follows", ()
 
     expect(generate).not.toContain("PostmortemRules");
     expect(POSTMORTEM_PAGE).not.toContain("AIPostmortemRule");
+    expect(POSTMORTEM_WORKSPACE).not.toContain("AIPostmortemRule");
     expect(rules).toContain(
       "- **Draft a postmortem when an incident resolves** stays the one switch that turns drafts off. Rules decide only the drafts OneUptime AI writes on its own: **Generate with AI** offers every outline, whatever they say.",
     );
@@ -4266,6 +5330,79 @@ describe("publishing a postmortem on the status page", () => {
     );
   });
 
+  it("takes what the team writes to the status page while it is published, a few seconds after the typing pauses, telling nobody", () => {
+    const item: string = between(
+      STATUS_PAGE_INCIDENT_PAGE,
+      "IncidentPostmortemPublication.isPublished(incident)",
+      "timeline.sort(",
+    );
+
+    // The status page shows the incident's note, which the editor writes back.
+    expect(item).toContain("note: incident.postmortemNote,");
+    expect(POSTMORTEM_DOCUMENT_SERVICE).toContain(
+      "export const POSTMORTEM_WRITE_BACK_QUIET_MS: number = 3000;",
+    );
+    expect(
+      between(
+        POSTMORTEM_DOCUMENT_SERVICE,
+        "public async writeBack(",
+        "public async closeEditingSession(",
+      ),
+    ).toContain("postmortemNote: markdown,");
+    expect(
+      IncidentPostmortemPublication.getNotificationAction({
+        stored: {
+          showPostmortemOnStatusPage: true,
+          postmortemNote: "What happened",
+          subscriberNotificationStatusOnPostmortemPublished:
+            StatusPageSubscriberNotificationStatus.Success,
+        },
+        written: { postmortemNote: "What happened, and why" },
+      }),
+    ).toBe(PostmortemNotificationAction.None);
+    expect(publishing).toContain(
+      "While it is published, what your team writes reaches the status page too, a few seconds after the typing pauses.",
+    );
+  });
+
+  it("opens Edit Publishing on the Publishing card: one page, the attachments, then Publish on Status Page, which starts off", () => {
+    const publish: string = fieldObject(
+      POSTMORTEM_FORM,
+      "Publish on Status Page",
+    );
+
+    expect(
+      INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS.map(
+        (field: PublishingField): string => {
+          return field.title || "";
+        },
+      ),
+    ).toEqual([
+      "Postmortem Attachments",
+      "Publish on Status Page",
+      "Notify Subscribers",
+      "Postmortem Published At",
+    ]);
+
+    // One page, and never what the postmortem says.
+    for (const field of INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS) {
+      expect({ field: field.title, stepId: field.stepId }).toEqual({
+        field: field.title,
+        stepId: undefined,
+      });
+      expect(Object.keys(field.field || {})).not.toContain("postmortemNote");
+    }
+
+    expect(POSTMORTEM_PAGE).not.toContain("formSteps=");
+    expect(POSTMORTEM_PAGE).toContain("editButtonText={EDIT_PUBLISHING}");
+    expect(POSTMORTEM_PAGE).toContain("editModalTitle={EDIT_PUBLISHING}");
+    expect(publish).toContain("defaultValue: false,");
+    expect(publishing).toContain("\n### Click Edit Publishing\n");
+    expect(publishing).toContain(
+      "On the **Publishing** card, under the postmortem, click **Edit Publishing**. The dialog asks everything on one page: **Postmortem Attachments**, then **Publish on Status Page**, which starts off, so the postmortem stays with your team.",
+    );
+  });
+
   it("asks Notify Subscribers, on, and Published At, now, once Publish on Status Page is on", () => {
     const notify: string = fieldObject(POSTMORTEM_FORM, "Notify Subscribers");
     const postedAt: string = fieldObject(
@@ -4319,6 +5456,9 @@ describe("publishing a postmortem on the status page", () => {
       }) || "";
 
     expect(boldNames(cardLine)).toEqual(["Save Changes", ...titles]);
+    expect(compact(CARD_MODEL_DETAIL)).toContain(
+      compact("submitButtonText={`Save Changes`}"),
+    );
     expect(publishing).toContain(
       "Click **Save Changes**. The card now shows **Postmortem visible on Status Page?**, **Notify Subscribers**, **Subscriber Notification Status** and **Postmortem Published At**.",
     );
@@ -4482,7 +5622,7 @@ describe("postmortems of episodes", () => {
   const postmortems: string = english(POSTMORTEMS);
   const episodes: string = section(postmortems, "## Postmortems of episodes");
 
-  it("are an episode's Postmortem page, under Investigation, edited with Edit Postmortem", () => {
+  it("are an episode's Postmortem page, under Investigation, written in its Edit Postmortem dialog, not together", () => {
     const investigation: string = between(
       EPISODE_MENU,
       '<SideMenuSection title="Investigation">',
@@ -4493,22 +5633,55 @@ describe("postmortems of episodes", () => {
     expect(EPISODE_POSTMORTEM_PAGE).toContain(
       'editButtonText="Edit Postmortem"',
     );
+    expect(compact(CARD_MODEL_DETAIL)).toContain(
+      compact("submitButtonText={`Save Changes`}"),
+    );
     expect(EPISODE_POSTMORTEM_PAGE).toContain("getPostmortemCardButtons({");
     expect(EPISODE_POSTMORTEM_PAGE).toContain("...POSTMORTEM_TEMPLATES,");
+
+    // Not the incident's postmortem, written together: no comments, no versions.
+    for (const part of [
+      "PostmortemWorkspace",
+      "PostmortemCommentsPanel",
+      "PostmortemHistoryModal",
+      "IncidentPostmortemComment",
+      "IncidentPostmortemVersion",
+    ]) {
+      expect({ part, used: EPISODE_POSTMORTEM_PAGE.includes(part) }).toEqual({
+        part,
+        used: false,
+      });
+    }
+
     expect(episodes).toContain(
-      "An incident episode has a **Postmortem** page too, under **Investigation**: one write-up for every incident in the episode. Click **Edit Postmortem** to write it.",
+      "An incident episode has a **Postmortem** page too, under **Investigation**: one write-up for every incident in the episode. Click **Edit Postmortem** to write it, and **Save Changes** to save it: an episode's postmortem is written in a dialog, not together, and has no comments or version history.",
     );
   });
 
-  it("are written by the AI from the episode and its member incidents", () => {
+  it("fill that dialog in from a template or the AI, which reads the episode and its member incidents", () => {
     expect(EPISODE_AI_CONTEXT).toContain(
       "memberIncidents: Array<IncidentEpisodeMember>;",
     );
     expect(EPISODE_API).toContain(
       "IncidentEpisodeAIContextBuilder.formatEpisodeContextForPostmortem(",
     );
+    // A template or a draft opens the same dialog, filled in, saved only on Save Changes.
+    expect(compact(EPISODE_POSTMORTEM_PAGE)).toContain(
+      compact(
+        '{draftNote !== null ? (\n        <ModelFormModal<IncidentEpisode>\n          title="Edit Postmortem"\n          submitButtonText="Save Changes"',
+      ),
+    );
+    expect(compact(EPISODE_POSTMORTEM_PAGE)).toContain(
+      compact(
+        "initialValues={{\n            postmortemNote: draftNote,\n          }}",
+      ),
+    );
+    expect(EPISODE_POSTMORTEM_PAGE).toContain("setDraftNote(template.note);");
+    expect(EPISODE_POSTMORTEM_PAGE).toContain(
+      "setDraftNote(generatedContent);",
+    );
     expect(episodes).toContain(
-      "**Apply Template** and **Generate with AI** work as on an incident, and the AI reads the episode and its member incidents.",
+      "**Apply Template** and **Generate with AI**, on its card, open that dialog with the postmortem filled in, to read and change before you save it, and the AI reads the episode and its member incidents.",
     );
   });
 
@@ -4555,7 +5728,7 @@ describe("a postmortem through the API", () => {
   const api: string = section(postmortems, "## Through the API");
   const incident: Incident = new Incident();
 
-  it("is fields of the incident, read and written through /api/incident", () => {
+  it("is fields of the incident, read and written through /api/incident, its note as the team last wrote it", () => {
     expect(incident.crudApiPath?.toString()).toBe("/incident");
     expect(
       firstColumn(api).map((cell: string): string => {
@@ -4581,8 +5754,19 @@ describe("a postmortem through the API", () => {
       });
     }
 
+    // What the team writes, written back as Markdown.
+    expect(
+      between(
+        POSTMORTEM_DOCUMENT_SERVICE,
+        "public async writeBack(",
+        "public async closeEditingSession(",
+      ),
+    ).toContain("const markdown: string = yDocToMarkdown(document);");
     expect(api).toContain(
       "A postmortem is a set of fields on the incident, read and written through `/api/incident` like the rest of it:",
+    );
+    expect(api).toContain(
+      "| `postmortemNote` | What the postmortem says, in Markdown, as your team last wrote it. |",
     );
   });
 
@@ -4603,7 +5787,63 @@ describe("a postmortem through the API", () => {
     );
   });
 
-  it("is published by writing the switch on over a written note, as the dialog does", () => {
+  it("merges a note written through the API into the postmortem as it is written, keeping the edits not in the note yet, and records it in the feed at once", () => {
+    const written: string = "## Impact\n\nCheckout failed for 20 minutes.";
+    const document: ReturnType<typeof createYDocFromMarkdown> =
+      createYDocFromMarkdown(written);
+    const elsewhere: string = between(
+      POSTMORTEM_COLLABORATION,
+      "public static async onNoteWrittenElsewhere(",
+      "public static queueEvent(",
+    );
+    const noteChanged: string = between(
+      INCIDENT_SERVICE,
+      "if (IncidentPostmortemPublication.isNoteChanged(comparison)) {",
+      "const action: PostmortemNotificationAction =",
+    );
+
+    // The team adds a line, not written back to the note yet.
+    applyMarkdownToYDoc({
+      document: document,
+      markdown: `${written}\n\nThe pool was too small.`,
+    });
+    // The API writes a summary above what the note said.
+    mergeMarkdownIntoYFragment({
+      fragment: getDocumentFragment(document),
+      base: written,
+      theirs: `## Summary\n\nThe database ran out of connections.\n\n${written}`,
+    });
+    expect(yDocToMarkdown(document).trim()).toBe(
+      "## Summary\n\nThe database ran out of connections.\n\n## Impact\n\nCheckout failed for 20 minutes.\n\nThe pool was too small.",
+    );
+    // The service merges a note so, and sends what changed to every open editor.
+    expect(
+      between(
+        POSTMORTEM_DOCUMENT_SERVICE,
+        "export const mergeNoteIntoState:",
+        "\n};\n",
+      ),
+    ).toContain("mergeMarkdownIntoYFragment({");
+    expect(elsewhere).toContain(
+      "await IncidentPostmortemDocumentService.mergeNoteWrittenElsewhere({",
+    );
+    expect(elsewhere).toContain("kind: PostmortemDocumentEventKind.Update,");
+    expect(elsewhere).toContain("exceptSocketId: null,");
+    // A note the editor did not write: merged, and in the feed at once.
+    expect(compact(noteChanged)).toContain(
+      compact(
+        "if (!data.isWrittenByPostmortemEditor) {\n        await this.writePostmortemNoteFeedItem({",
+      ),
+    );
+    expect(noteChanged).toContain(
+      "PostmortemCollaboration.onNoteWrittenElsewhere({",
+    );
+    expect(api).toContain(
+      "A `postmortemNote` written through the API is merged into the postmortem your team is writing: every open editor shows it at once, and edits not yet in the note are kept. The incident's feed records it at once.",
+    );
+  });
+
+  it("is published by writing the switch on over a written note, as Edit Publishing does", () => {
     expect(
       IncidentPostmortemPublication.isPublishedByUpdate({
         stored: {
@@ -4619,8 +5859,18 @@ describe("a postmortem through the API", () => {
         written: { showPostmortemOnStatusPage: true },
       }),
     ).toBe(false);
+    // Edit Publishing writes the same switch.
+    expect(
+      INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS.some(
+        (field: PublishingField): boolean => {
+          return Object.keys(field.field || {}).includes(
+            "showPostmortemOnStatusPage",
+          );
+        },
+      ),
+    ).toBe(true);
     expect(api).toContain(
-      "Writing `showPostmortemOnStatusPage` as `true` over a written `postmortemNote` publishes the postmortem, as the dialog does.",
+      "Writing `showPostmortemOnStatusPage` as `true` over a written `postmortemNote` publishes the postmortem, as **Edit Publishing** does.",
     );
   });
 
@@ -4671,7 +5921,79 @@ describe("a postmortem through the API", () => {
       }),
     ).toBeNull();
     expect(api).toContain(
-      "publishes the postmortem, as the dialog does. It moves the postmortem to **Completed** as well, unless the same write sets `postmortemStatusId`.",
+      "publishes the postmortem, as **Edit Publishing** does. It moves the postmortem to **Completed** as well, unless the same write sets `postmortemStatusId`.",
+    );
+  });
+
+  it("keeps a postmortem's comments and versions as records of their own, a version's words read by OneUptime", () => {
+    const comment: IncidentPostmortemComment = new IncidentPostmortemComment();
+    const version: IncidentPostmortemVersion = new IncidentPostmortemVersion();
+    const columnsOf: (
+      model: IncidentPostmortemComment | IncidentPostmortemVersion,
+      names: Array<string>,
+    ) => Array<{ column: string; isColumn: boolean }> = (
+      model: IncidentPostmortemComment | IncidentPostmortemVersion,
+      names: Array<string>,
+    ): Array<{ column: string; isColumn: boolean }> => {
+      return names.map(
+        (name: string): { column: string; isColumn: boolean } => {
+          return {
+            column: name,
+            isColumn: model.getTableColumns().columns.includes(name),
+          };
+        },
+      );
+    };
+    const commentColumns: Array<string> = [
+      "incidentId",
+      "note",
+      "threadId",
+      "quotedText",
+      "mentionedUserIds",
+      "isResolved",
+    ];
+    const versionColumns: Array<string> = [
+      "incidentId",
+      "markdown",
+      "name",
+      "kind",
+    ];
+
+    expect(comment.getCrudApiPath()?.toString()).toBe(
+      "/incident-postmortem-comment",
+    );
+    expect(version.getCrudApiPath()?.toString()).toBe(
+      "/incident-postmortem-version",
+    );
+    expect(columnsOf(comment, commentColumns)).toEqual(
+      commentColumns.map(
+        (name: string): { column: string; isColumn: boolean } => {
+          return { column: name, isColumn: true };
+        },
+      ),
+    );
+    expect(columnsOf(version, versionColumns)).toEqual(
+      versionColumns.map(
+        (name: string): { column: string; isColumn: boolean } => {
+          return { column: name, isColumn: true };
+        },
+      ),
+    );
+    expect(Object.values(PostmortemVersionKind)).toEqual([
+      "Saved",
+      "EditingSession",
+      "BeforeReplace",
+    ]);
+    // Only the comment that starts a thread is resolved.
+    expect(POSTMORTEM_COMMENT_SERVICE).toContain(
+      "A reply is not resolved on its own.",
+    );
+    // A person's version keeps the postmortem as OneUptime reads it then.
+    expect(compact(POSTMORTEM_VERSION_SERVICE)).toContain(
+      compact('if (!isOneUptime || typeof data["markdown"] !== "string") {'),
+    );
+    expect(api).toContain(
+      "A postmortem's comments are records of their own, at `/api/incident-postmortem-comment`: each with its `incidentId`, its `note`, the `threadId` of the comment it replies to, the `quotedText` it was left on, the `mentionedUserIds` it tells and, on the comment that starts a thread, `isResolved`. Its versions are at `/api/incident-postmortem-version`: each with its `incidentId`, `markdown`, `name` and `kind` (`Saved`, `EditingSession` or `BeforeReplace`). A version you create keeps the postmortem as it reads at that moment, whatever `markdown` you send.",
     );
   });
 });
@@ -5078,7 +6400,7 @@ describe("every postmortem in one list", () => {
       'if (options.hasTemplates) {\n    buttons.push({\n      title: "Apply Template",',
     );
     expect(episodes).toContain(
-      "**Apply Template** and **Generate with AI** work as on an incident",
+      "**Apply Template** and **Generate with AI**, on its card, open that dialog",
     );
     expect(episodes).toContain(
       "It has no status either, and the postmortems list leaves it out.",
