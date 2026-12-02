@@ -42,6 +42,8 @@ Use it to:
 - Receive alerts from Prometheus Alertmanager, Grafana, and other alerting systems
 - Track heartbeat signals from any HTTP-capable system
 
+For a job that runs on a schedule, use a [Cron Job Monitor](/docs/monitor/cron-job-monitor): it knows the schedule, and the duration and result of each run.
+
 ## Creating an Incoming Request Monitor
 
 :::steps

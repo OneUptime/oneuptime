@@ -363,10 +363,15 @@ const SummaryInfo: FunctionComponent<ComponentProps> = (
     );
   }
 
-  if (
-    !props.incomingMonitorRequest &&
-    props.monitorType === MonitorType.IncomingRequest
-  ) {
+  /*
+   * A Cron Job's pings are heartbeat requests too: their body, the run's
+   * log tail, is shown as an incoming request's is.
+   */
+  const isIncomingRequestKind: boolean =
+    props.monitorType === MonitorType.IncomingRequest ||
+    props.monitorType === MonitorType.CronJob;
+
+  if (!props.incomingMonitorRequest && isIncomingRequestKind) {
     return (
       <ErrorMessage
         message={
@@ -401,8 +406,7 @@ const SummaryInfo: FunctionComponent<ComponentProps> = (
       {MonitorTypeHelper.isProbableMonitor(props.monitorType) &&
         renderEvaluationLogs(probableMonitorEvaluationSummary)}
 
-      {props.incomingMonitorRequest &&
-      props.monitorType === MonitorType.IncomingRequest ? (
+      {props.incomingMonitorRequest && isIncomingRequestKind ? (
         <div className="space-y-6">
           <IncomingRequestMonitorView
             incomingRequestMonitorHeartbeatCheckedAt={

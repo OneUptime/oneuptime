@@ -249,6 +249,7 @@
     "SQL Query Monitor": "SQL クエリ モニター",
     "Synthetic Monitor": "合成モニター",
     "Incoming Request Monitor": "受信リクエスト モニター",
+    "Cron Job Monitor": "Cronジョブ モニター",
     "Incoming Email Monitor": "受信メール モニター",
     "External Status Page Monitor": "外部ステータス ページ モニター",
     "Server / VM Monitor": "サーバー / VM モニター",

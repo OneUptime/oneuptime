@@ -32,7 +32,8 @@ import MonitorSecretKeyCache, {
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Dictionary from "../../../Types/Dictionary";
 import { IncomingRequestSecretProblem } from "../../../Types/Monitor/IncomingMonitor/IncomingRequestSecret";
-import MonitorType from "../../../Types/Monitor/MonitorType";
+import { MonitorTypeHelper } from "../../../Types/Monitor/MonitorType";
+import QueryHelper from "../../Types/Database/QueryHelper";
 import ObjectID from "../../../Types/ObjectID";
 import MonitorPauseState, {
   MONITOR_PAUSE_FLAGS_SELECT,
@@ -586,11 +587,14 @@ export default class IncomingRequestSecretGate {
       column: "incomingRequestSecretKey",
       presentedKey: secretKey,
       query: {
-        monitorType: MonitorType.IncomingRequest,
+        monitorType: QueryHelper.any(
+          MonitorTypeHelper.getIncomingRequestKeyMonitorTypes(),
+        ),
       },
       select: {
         _id: true,
         projectId: true,
+        monitorType: true,
         ...MONITOR_PAUSE_FLAGS_SELECT,
       },
       props: {
@@ -605,6 +609,7 @@ export default class IncomingRequestSecretGate {
     const monitorOfKey: MonitorOfSecretKey = {
       monitorId: new ObjectID(monitor._id.toString()),
       projectId: monitor.projectId,
+      monitorType: monitor.monitorType,
     };
 
     if (!MonitorPauseState.isPaused(monitor)) {

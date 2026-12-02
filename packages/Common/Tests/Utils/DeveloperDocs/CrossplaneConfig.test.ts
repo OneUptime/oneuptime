@@ -564,6 +564,8 @@ describe("a record's manifest", () => {
     for (const [type, key] of [
       [MonitorType.Server, "attribute.server_monitor_secret_key"],
       [MonitorType.IncomingRequest, "attribute.incoming_request_secret_key"],
+      // A Cron Job pings the same heartbeat URL, with the same key.
+      [MonitorType.CronJob, "attribute.incoming_request_secret_key"],
       [MonitorType.IncomingEmail, "attribute.incoming_email_secret_key"],
     ] as Array<[MonitorType, string]>) {
       const manifest: CrossplaneRecordManifest = getCrossplaneRecordManifest({

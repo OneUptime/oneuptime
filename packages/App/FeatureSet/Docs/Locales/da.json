@@ -249,6 +249,7 @@
     "SQL Query Monitor": "SQL-forespørgsel-monitor",
     "Synthetic Monitor": "Syntetisk monitor",
     "Incoming Request Monitor": "Indgående anmodning-monitor",
+    "Cron Job Monitor": "Cron-job-monitor",
     "Incoming Email Monitor": "Indgående e-mail-monitor",
     "External Status Page Monitor": "Ekstern statusside-monitor",
     "Server / VM Monitor": "Server- / VM-monitor",

@@ -195,6 +195,10 @@ import MonitorStepDatabaseMonitor, {
   MonitorStepDatabaseMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepDatabaseMonitor";
 import DomainMonitorStepForm from "./DomainMonitor/DomainMonitorStepForm";
+import CronJobMonitorStepForm from "./CronJobMonitor/CronJobMonitorStepForm";
+import MonitorStepCronJobMonitor, {
+  MonitorStepCronJobMonitorUtil,
+} from "Common/Types/Monitor/MonitorStepCronJobMonitor";
 import MonitorStepDomainMonitor, {
   MonitorStepDomainMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepDomainMonitor";
@@ -2513,6 +2517,24 @@ return {
             }
             onChange={(value: MonitorStepDomainMonitor) => {
               monitorStep.setDomainMonitor(value);
+              props.onChange?.(MonitorStep.clone(monitorStep));
+            }}
+          />
+        </Card>
+      )}
+
+      {props.monitorType === MonitorType.CronJob && (
+        <Card
+          title="Cron Job Monitor Configuration"
+          description="Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported."
+        >
+          <CronJobMonitorStepForm
+            monitorStepCronJobMonitor={
+              monitorStep.data?.cronJobMonitor ||
+              MonitorStepCronJobMonitorUtil.getDefault()
+            }
+            onChange={(value: MonitorStepCronJobMonitor) => {
+              monitorStep.setCronJobMonitor(value);
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
           />

@@ -249,6 +249,7 @@
     "SQL Query Monitor": "Мониторинг SQL-запросов",
     "Synthetic Monitor": "Синтетический мониторинг",
     "Incoming Request Monitor": "Мониторинг входящих запросов",
+    "Cron Job Monitor": "Мониторинг cron-заданий",
     "Incoming Email Monitor": "Мониторинг входящих писем",
     "External Status Page Monitor": "Мониторинг внешней страницы статуса",
     "Server / VM Monitor": "Мониторинг сервера / ВМ",

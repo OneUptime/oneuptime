@@ -30,8 +30,49 @@ import WebhookVerification, {
   WebhookVerificationAnswer,
 } from "Common/Server/Utils/WebhookVerification";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  CronJobPingEvent,
+  CronJobRunStateUtil,
+} from "Common/Types/Monitor/CronJobMonitor/CronJobRunState";
 
 const router: ExpressRouter = Express.getRouter();
+
+export const INVALID_CRON_JOB_EVENT_MESSAGE: string =
+  "A heartbeat URL ends in /start, /success or /fail, or in nothing at all.";
+
+/*
+ * What a Cron Job ping says, from the end of its URL
+ * (/heartbeat/<key>/start|success|fail) and its ?exitCode=. A plain
+ * heartbeat URL says nothing: an Incoming Request monitor reads it as it
+ * always has, a Cron Job as a success.
+ */
+export function readCronJobPing(req: ExpressRequest): {
+  cronJobEvent: CronJobPingEvent | undefined;
+  exitCode: number | undefined;
+} {
+  const eventParam: string | undefined = req.params["cronJobEvent"];
+  let cronJobEvent: CronJobPingEvent | undefined = undefined;
+
+  if (eventParam !== undefined) {
+    const parsed: CronJobPingEvent | null =
+      CronJobRunStateUtil.parsePingEvent(eventParam);
+
+    if (!parsed) {
+      throw new BadDataException(INVALID_CRON_JOB_EVENT_MESSAGE);
+    }
+
+    cronJobEvent = parsed;
+  }
+
+  const exitCodeParam: unknown = req.query?.["exitCode"];
+
+  return {
+    cronJobEvent: cronJobEvent,
+    exitCode: CronJobRunStateUtil.parseExitCode(
+      Array.isArray(exitCodeParam) ? exitCodeParam[0] : exitCodeParam,
+    ),
+  };
+}
 
 /*
  * The largest text/plain or +json body read: the JSON parser's own limit
@@ -103,6 +144,11 @@ const processIncomingRequest: RequestHandler = async (
     if (!monitorSecretKeyAsString) {
       throw new BadDataException("Invalid Secret Key");
     }
+
+    const cronJobPing: {
+      cronJobEvent: CronJobPingEvent | undefined;
+      exitCode: number | undefined;
+    } = readCronJobPing(req);
 
     const probeIdHeader: string | undefined = (
       requestHeaders["oneuptime-probe-id"] ||
@@ -215,6 +261,8 @@ const processIncomingRequest: RequestHandler = async (
             answeredVerification && !probeIdHeader
               ? answeredVerification.provider
               : undefined,
+          cronJobEvent: cronJobPing.cronJobEvent,
+          exitCode: cronJobPing.exitCode,
         });
       } catch {
         // What failed is logged where it failed (TelemetryQueueService).
@@ -256,8 +304,17 @@ const processIncomingRequest: RequestHandler = async (
   }
 };
 
-router.post(
+/*
+ * A heartbeat URL, and the same URL with what a Cron Job ping says at its
+ * end (readCronJobPing).
+ */
+export const INCOMING_REQUEST_ROUTES: Array<string> = [
   "/incoming-request/:secretkey",
+  "/incoming-request/:secretkey/:cronJobEvent",
+];
+
+router.post(
+  INCOMING_REQUEST_ROUTES,
   ingestMetricsMiddleware("incoming-request", "incoming-request"),
   readTextBody,
   readSignedBody,
@@ -271,7 +328,7 @@ router.post(
 );
 
 router.get(
-  "/incoming-request/:secretkey",
+  INCOMING_REQUEST_ROUTES,
   ingestMetricsMiddleware("incoming-request", "incoming-request"),
   readTextBody,
   readSignedBody,
@@ -289,7 +346,7 @@ router.get(
  * answers every other OPTIONS request itself.
  */
 router.options(
-  "/incoming-request/:secretkey",
+  INCOMING_REQUEST_ROUTES,
   async (
     req: ExpressRequest,
     res: ExpressResponse,

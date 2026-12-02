@@ -9,6 +9,7 @@ import APIRequestCriteria from "./Criteria/APIRequestCriteria";
 import CustomCodeMonitoringCriteria from "./Criteria/CustomCodeMonitorCriteria";
 import IncomingEmailCriteria from "./Criteria/IncomingEmailCriteria";
 import IncomingRequestCriteria from "./Criteria/IncomingRequestCriteria";
+import CronJobCriteria from "./Criteria/CronJobCriteria";
 import IncomingRequestIncidentGrouping, {
   IncomingRequestGroupingDecision,
 } from "./IncomingRequestIncidentGrouping";
@@ -3175,6 +3176,20 @@ ${incomingRequestGrouping.rootCauseNote}
 
       if (incomingRequestResult) {
         return incomingRequestResult;
+      }
+    }
+
+    if (input.monitor.monitorType === MonitorType.CronJob) {
+      const cronJobResult: string | null =
+        await CronJobCriteria.isMonitorInstanceCriteriaFilterMet({
+          dataToProcess: input.dataToProcess,
+          criteriaFilter: input.criteriaFilter,
+          cronJobMonitor: input.monitorStep.data?.cronJobMonitor,
+          monitorCreatedAt: input.monitor.createdAt,
+        });
+
+      if (cronJobResult) {
+        return cronJobResult;
       }
     }
 

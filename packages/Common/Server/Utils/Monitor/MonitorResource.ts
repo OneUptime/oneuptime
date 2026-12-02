@@ -783,6 +783,8 @@ export default class MonitorResourceUtil {
               select: {
                 monitorSteps: true,
                 monitorType: true,
+                // A Cron Job's runs before it existed never count as missed.
+                createdAt: true,
                 projectId: true,
                 ...MONITOR_PAUSE_FLAGS_SELECT,
                 currentMonitorStatusId: true,
@@ -1356,7 +1358,8 @@ export default class MonitorResourceUtil {
           : undefined;
 
       const incomingMonitorRequest: IncomingMonitorRequest | undefined =
-        monitor.monitorType === MonitorType.IncomingRequest &&
+        (monitor.monitorType === MonitorType.IncomingRequest ||
+          monitor.monitorType === MonitorType.CronJob) &&
         (dataToProcess as IncomingMonitorRequest).incomingRequestReceivedAt &&
         !(dataToProcess as IncomingMonitorRequest)
           .onlyCheckForIncomingRequestReceivedAt
@@ -1495,7 +1498,12 @@ export default class MonitorResourceUtil {
               monitorSteps: monitor.monitorSteps,
             });
 
+          /*
+           * A Cron Job's every ping changes what its page shows (the log
+           * tail, the run), so none is held back as a repeat.
+           */
           if (
+            monitor.monitorType !== MonitorType.CronJob &&
             !(await MonitorHeartbeatState.isWriteDue({
               monitorId: monitor.id!,
               write: HeartbeatWrite.IncomingRequest,

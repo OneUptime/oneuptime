@@ -102,14 +102,24 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-const drawField: (instance: string, schedule: string) => void = (
+const drawField: (
   instance: string,
   schedule: string,
+  options?: { timezone?: string; allowVariables?: boolean },
+) => void = (
+  instance: string,
+  schedule: string,
+  options?: { timezone?: string; allowVariables?: boolean },
 ): void => {
   render(
     <I18nextProvider i18n={instances[instance]!}>
       {withPicker(
-        <CronScheduleField initialValue={schedule} onChange={() => {}} />,
+        <CronScheduleField
+          initialValue={schedule}
+          onChange={() => {}}
+          timezone={options?.timezone}
+          allowVariables={options?.allowVariables}
+        />,
       )}
     </I18nextProvider>,
   );
@@ -196,6 +206,68 @@ describe("the Schedule trigger in German", () => {
       screen.getByText("Every week on Monday at 09:00 (UTC)"),
     ).toBeInTheDocument();
     expect(runsListed()[0]).toBe("Mon, Oct 26, 2026, 09:00 UTC");
+  });
+});
+
+/*
+ * A Cron Job monitor's schedule is read on its own timezone's wall clock.
+ * Its sentence and its runs said UTC whatever timezone was picked, so a job
+ * set for 02:00 in Oslo was shown as running at 02:00 UTC.
+ */
+describe("a schedule read in another timezone", () => {
+  test("a next run is written on that wall clock, named after it", () => {
+    expect(
+      formatNextRun(new Date("2026-10-26T01:00:00.000Z"), "en", "Europe/Oslo"),
+    ).toBe("Mon, Oct 26, 2026, 02:00 Europe/Oslo");
+  });
+
+  test("the sentence names the timezone and the runs fall at 02:00 there, across the clocks going back", () => {
+    // NOW is the day Oslo's clocks go back (25 October 2026).
+    drawField("en", "0 2 * * *", { timezone: "Europe/Oslo" });
+
+    expect(
+      screen.getByText("Every day at 02:00 (Europe/Oslo)"),
+    ).toBeInTheDocument();
+    expect(runsListed()).toEqual([
+      "Mon, Oct 26, 2026, 02:00 Europe/Oslo",
+      "Tue, Oct 27, 2026, 02:00 Europe/Oslo",
+      "Wed, Oct 28, 2026, 02:00 Europe/Oslo",
+    ]);
+  });
+
+  test("in German too", () => {
+    drawField("de", "0 2 * * *", { timezone: "Europe/Oslo" });
+
+    expect(
+      screen.getByText("Jeden Tag um 02:00 (Europe/Oslo)"),
+    ).toBeInTheDocument();
+    expect(runsListed()[0]).toBe("Mo., 26. Okt. 2026, 02:00 Europe/Oslo");
+  });
+
+  test("UTC reads as it always did", () => {
+    drawField("en", "0 2 * * *", { timezone: "UTC" });
+
+    expect(screen.getByText("Every day at 02:00 (UTC)")).toBeInTheDocument();
+    expect(runsListed()[0]).toBe("Mon, Oct 26, 2026, 02:00 UTC");
+  });
+});
+
+describe("where no variable can stand for the schedule", () => {
+  test("the Variable tab is not offered", () => {
+    drawField("en", "0 2 * * *", { allowVariables: false });
+
+    expect(
+      screen.getByRole("button", { name: "Custom cron" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Variable" })).toBeNull();
+  });
+
+  test("a workflow's trigger still offers it", () => {
+    drawField("en", "0 2 * * *");
+
+    expect(
+      screen.getByRole("button", { name: "Variable" }),
+    ).toBeInTheDocument();
   });
 });
 

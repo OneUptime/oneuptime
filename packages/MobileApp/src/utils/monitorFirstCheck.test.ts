@@ -42,6 +42,7 @@ describe("getMonitorFamily", () => {
     ["Synthetic Monitor", "ProbeCheck"],
     ["External Status Page", "ProbeCheck"],
     ["Incoming Request", "Heartbeat"],
+    ["Cron Job", "Heartbeat"],
     ["Incoming Email", "Heartbeat"],
     ["Server", "Agent"],
     ["Logs", "TelemetrySignal"],
@@ -248,6 +249,7 @@ describe("isFirstCheckOverdue", () => {
   test("a heartbeat, an agent, a network device and a Probe Status monitor wait however long", () => {
     for (const monitorType of [
       "Incoming Request",
+      "Cron Job",
       "Incoming Email",
       "Server",
       "Network Device",

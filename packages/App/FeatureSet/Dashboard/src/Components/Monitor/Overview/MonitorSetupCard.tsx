@@ -2,6 +2,9 @@ import PageMap from "../../../Utils/PageMap";
 import SloOverviewActionLink from "../../Slo/SloOverviewActionLink";
 import SloOverviewEmptyState from "../../Slo/SloOverviewEmptyState";
 import IncomingEmailMonitorLink from "../IncomingEmailMonitor/IncomingEmailMonitorLink";
+import CronJobMonitorCard from "../CronJobMonitor/CronJobMonitorCard";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import { JSONObject } from "Common/Types/JSON";
 import { getHeartbeatUrl } from "../IncomingRequestMonitor/IncomingMonitorLink";
 import ServerMonitorDocumentation from "../ServerMonitor/Documentation";
 import { getMonitorPageRoute } from "./MonitorOverviewLinks";
@@ -137,6 +140,22 @@ const MonitorSetupCard: FunctionComponent<ComponentProps> = (
 
   if (props.kind === MonitorOverviewSetupKind.ServerAgent) {
     return <ServerMonitorDocumentation secretKey={secretKey} />;
+  }
+
+  if (props.monitor.monitorType === MonitorType.CronJob) {
+    return (
+      <CronJobMonitorCard
+        secretKey={secretKey}
+        monitorId={props.monitorId}
+        cronJobMonitor={
+          props.monitor.monitorSteps?.data?.monitorStepsInstanceArray?.[0]?.data
+            ?.cronJobMonitor
+        }
+        cronJobRunState={
+          props.monitor.cronJobRunState as JSONObject | undefined
+        }
+      />
+    );
   }
 
   const url: string = getHeartbeatUrl(secretKey).toString();

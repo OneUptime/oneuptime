@@ -42,6 +42,8 @@ sequenceDiagram
 - Prometheus Alertmanager, Grafana 및 기타 경고 시스템으로부터 경고 수신
 - HTTP를 지원하는 모든 시스템의 하트비트 신호 추적
 
+일정에 따라 실행되는 작업에는 [크론 작업 모니터](/docs/monitor/cron-job-monitor)를 사용하세요. 일정과 각 실행의 소요 시간 및 결과를 파악합니다.
+
 ## 수신 요청 모니터 만들기
 
 :::steps

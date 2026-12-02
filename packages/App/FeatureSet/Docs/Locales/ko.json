@@ -249,6 +249,7 @@
     "SQL Query Monitor": "SQL 쿼리 모니터",
     "Synthetic Monitor": "합성 모니터",
     "Incoming Request Monitor": "수신 요청 모니터",
+    "Cron Job Monitor": "크론 작업 모니터",
     "Incoming Email Monitor": "수신 이메일 모니터",
     "External Status Page Monitor": "외부 상태 페이지 모니터",
     "Server / VM Monitor": "서버 / VM 모니터",

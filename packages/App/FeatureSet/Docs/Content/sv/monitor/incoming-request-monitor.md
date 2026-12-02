@@ -42,6 +42,8 @@ Använd den för att:
 - Ta emot larm från Prometheus Alertmanager, Grafana och andra larmsystem
 - Följa heartbeat-signaler från alla system som kan tala HTTP
 
+För ett jobb som körs enligt ett schema, använd [Övervakning av cron-jobb](/docs/monitor/cron-job-monitor): den känner till schemat samt varaktighet och resultat för varje körning.
+
 ## Skapa en monitor för inkommande förfrågningar
 
 :::steps

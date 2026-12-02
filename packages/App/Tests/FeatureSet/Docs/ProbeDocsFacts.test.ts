@@ -1430,7 +1430,7 @@ describe("the Incoming Request Ingress page", () => {
     return rowFor(forwarding, what)[1] as string;
   };
 
-  it("serves the two paths, over GET and POST, and nothing else", () => {
+  it("serves the two paths, and a Cron Job's ping under each, over GET and POST, and nothing else", () => {
     const routes: Array<string> = Array.from(
       ingress.matchAll(
         /router\.(get|post|put|patch|delete|all|use)\("([^"]+)"/g,
@@ -1445,6 +1445,11 @@ describe("the Incoming Request Ingress page", () => {
         "get /incoming-request/:secretkey",
         "post /heartbeat/:secretkey",
         "post /incoming-request/:secretkey",
+        // A Cron Job's /start, /success or /fail, forwarded as it came.
+        "get /heartbeat/:secretkey/:cronJobEvent",
+        "get /incoming-request/:secretkey/:cronJobEvent",
+        "post /heartbeat/:secretkey/:cronJobEvent",
+        "post /incoming-request/:secretkey/:cronJobEvent",
       ].sort(),
     );
     expect(page).toContain(

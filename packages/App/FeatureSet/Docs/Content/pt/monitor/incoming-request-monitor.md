@@ -42,6 +42,8 @@ Use-o para:
 - Receber alertas do Prometheus Alertmanager, do Grafana e de outros sistemas de alerta
 - Acompanhar sinais de heartbeat de qualquer sistema capaz de usar HTTP
 
+Para uma tarefa que roda conforme um agendamento, use o [Monitor de tarefas cron](/docs/monitor/cron-job-monitor): ele conhece o agendamento, além da duração e do resultado de cada execução.
+
 ## Criar um monitor de requisições recebidas
 
 :::steps

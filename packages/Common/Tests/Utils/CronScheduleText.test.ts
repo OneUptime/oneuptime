@@ -380,3 +380,28 @@ describe("a monitor's interval", () => {
     );
   });
 });
+
+describe("a schedule read in another timezone (a Cron Job monitor's)", () => {
+  test("names the timezone where it would say UTC, with a translator or without", () => {
+    expect(describeCronSchedule("0 2 * * *", undefined, "Europe/Oslo")).toBe(
+      "Every day at 02:00 (Europe/Oslo)",
+    );
+    expect(
+      describeCronSchedule("0 2 * * *", translatorFor("de"), "Europe/Oslo"),
+    ).toBe("Jeden Tag um 02:00 (Europe/Oslo)");
+  });
+
+  test("UTC, or no timezone, reads as it always did", () => {
+    for (const timezone of [undefined, "UTC", "Etc/UTC"]) {
+      expect(describeCronSchedule("0 2 * * *", undefined, timezone)).toBe(
+        "Every day at 02:00 (UTC)",
+      );
+    }
+  });
+
+  test("a schedule with no time of day has nothing to change", () => {
+    expect(describeCronSchedule("*/5 * * * *", undefined, "Europe/Oslo")).toBe(
+      describeCronSchedule("*/5 * * * *"),
+    );
+  });
+});

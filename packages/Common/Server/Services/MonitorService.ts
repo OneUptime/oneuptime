@@ -3350,7 +3350,11 @@ export class Service extends ProjectReferencesService<Model> {
       createBy.data.serverMonitorSecretKey = ObjectID.generate();
     }
 
-    if (createBy.data.monitorType === MonitorType.IncomingRequest) {
+    // A Cron Job pings the same heartbeat URL, so it gets the same key.
+    if (
+      createBy.data.monitorType === MonitorType.IncomingRequest ||
+      createBy.data.monitorType === MonitorType.CronJob
+    ) {
       createBy.data.incomingRequestSecretKey = ObjectID.generate();
     }
 

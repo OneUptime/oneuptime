@@ -42,6 +42,8 @@ Utilisez-le pour :
 - Recevoir les alertes de Prometheus Alertmanager, Grafana et d'autres systèmes d'alerte
 - Suivre les signaux de heartbeat de tout système capable de parler HTTP
 
+Pour une tâche qui s'exécute selon un calendrier, utilisez le [Surveillance des tâches cron](/docs/monitor/cron-job-monitor) : il connaît le calendrier, ainsi que la durée et le résultat de chaque exécution.
+
 ## Créer un moniteur de requêtes entrantes
 
 :::steps

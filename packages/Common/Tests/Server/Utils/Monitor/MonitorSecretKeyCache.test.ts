@@ -4,6 +4,7 @@ import MonitorSecretKeyCache, {
   MonitorSecretKeyKind,
 } from "../../../../Server/Utils/Monitor/MonitorSecretKeyCache";
 import ObjectID from "../../../../Types/ObjectID";
+import MonitorType from "../../../../Types/Monitor/MonitorType";
 import {
   afterEach,
   beforeEach,
@@ -121,6 +122,31 @@ describe("MonitorSecretKeyCache", () => {
 
     expect(found?.monitorId.toString()).toBe(monitor.monitorId.toString());
     expect(found?.projectId.toString()).toBe(monitor.projectId.toString());
+    expect(found?.monitorType).toBeUndefined();
+  });
+
+  test("a key kept with its monitor's type answers with the type", async () => {
+    await MonitorSecretKeyCache.setMonitor({
+      kind: MonitorSecretKeyKind.IncomingRequest,
+      secretKey: SECRET_KEY,
+      monitor: { ...monitor, monitorType: MonitorType.CronJob },
+    });
+
+    expect(
+      (await lookUp(SECRET_KEY, MonitorSecretKeyKind.IncomingRequest))
+        ?.monitorType,
+    ).toBe(MonitorType.CronJob);
+  });
+
+  test("an entry with a type it does not know reads back without one", async () => {
+    await keep();
+    const [entryKey]: Array<string> = Array.from(redis.keys());
+    redis.set(entryKey!, `${redis.get(entryKey!)}:Not A Type`);
+
+    const found: MonitorOfSecretKey | null = await lookUp();
+
+    expect(found?.monitorId.toString()).toBe(monitor.monitorId.toString());
+    expect(found?.monitorType).toBeUndefined();
   });
 
   test("an entry answers only for its own key", async () => {

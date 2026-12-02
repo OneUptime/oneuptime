@@ -42,6 +42,8 @@ sequenceDiagram
 - Recibir alertas de Prometheus Alertmanager, Grafana y otros sistemas de alertas
 - Seguir las señales de latido de cualquier sistema capaz de usar HTTP
 
+Para una tarea que se ejecuta según un calendario, use el [Monitor de tareas cron](/docs/monitor/cron-job-monitor): conoce el calendario, así como la duración y el resultado de cada ejecución.
+
 ## Crear un monitor de solicitudes entrantes
 
 :::steps

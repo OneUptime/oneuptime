@@ -249,6 +249,7 @@
     "SQL Query Monitor": "SQL 查詢監控",
     "Synthetic Monitor": "合成監控",
     "Incoming Request Monitor": "傳入請求監控",
+    "Cron Job Monitor": "Cron 工作監控",
     "Incoming Email Monitor": "傳入郵件監控",
     "External Status Page Monitor": "外部狀態頁監控",
     "Server / VM Monitor": "伺服器 / 虛擬機器監控",
