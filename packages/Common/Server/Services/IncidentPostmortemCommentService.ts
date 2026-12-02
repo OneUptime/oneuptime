@@ -62,6 +62,12 @@ const RESOLVED_BY_USER_KEYS: Array<string> = [
   "resolvedByUser",
 ];
 
+interface PendingCommentUpdateStamps {
+  markEdited?: boolean | undefined;
+  isMentionNotificationPending?: boolean | undefined;
+  isResolved?: boolean | undefined;
+}
+
 export const normalizeCommentNote: (value: unknown) => string = (
   value: unknown,
 ): string => {
@@ -166,6 +172,18 @@ const isOneUptime: (props: DatabaseCommonInteractionProps) => boolean = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  /*
+   * Server-owned columns decided during onBeforeUpdate and written in
+   * onUpdatePermitted once DatabaseService's column permission check has
+   * passed (editedAt, isMentionNotificationPending, resolvedAt,
+   * resolvedByUserId). Keyed by UpdateBy so concurrent updates never collide
+   * and rejected updates are garbage-collected cleanly.
+   */
+  private readonly pendingUpdateStamps: WeakMap<
+    UpdateBy<Model>,
+    PendingCommentUpdateStamps
+  > = new WeakMap<UpdateBy<Model>, PendingCommentUpdateStamps>();
+
   public constructor() {
     super(Model);
   }
@@ -356,6 +374,8 @@ export class Service extends ProjectReferencesService<Model> {
       },
     );
 
+    const pendingStamps: PendingCommentUpdateStamps = {};
+
     if (changesWords) {
       if (rows.length > 1) {
         throw new BadDataException(
@@ -377,7 +397,7 @@ export class Service extends ProjectReferencesService<Model> {
 
       if (data["note"] !== undefined) {
         data["note"] = normalizeCommentNote(data["note"]);
-        data["editedAt"] = OneUptimeDate.getCurrentDate();
+        pendingStamps.markEdited = true;
       }
 
       if (data["mentionedUserIds"] !== undefined && row) {
@@ -394,7 +414,7 @@ export class Service extends ProjectReferencesService<Model> {
 
         data["mentionedUserIds"] = mentioned;
         // Someone mentioned now who was not told yet is told next.
-        data["isMentionNotificationPending"] = mentioned.some(
+        pendingStamps.isMentionNotificationPending = mentioned.some(
           (id: string): boolean => {
             return !told.includes(id);
           },
@@ -415,6 +435,59 @@ export class Service extends ProjectReferencesService<Model> {
 
       const isResolved: boolean = data["isResolved"] === true;
       data["isResolved"] = isResolved;
+      pendingStamps.isResolved = isResolved;
+    }
+
+    if (
+      pendingStamps.markEdited ||
+      pendingStamps.isMentionNotificationPending !== undefined ||
+      pendingStamps.isResolved !== undefined
+    ) {
+      this.pendingUpdateStamps.set(updateBy, pendingStamps);
+    }
+
+    return { updateBy, carryForward: null };
+  }
+
+  /*
+   * Writes the server-owned bookkeeping columns (editedAt,
+   * isMentionNotificationPending, resolvedAt, resolvedByUserId) once the
+   * update has passed every permission check. Written here rather than in
+   * onBeforeUpdate because these columns have update: [] (OneUptime-owned),
+   * and DatabaseService checks column update permissions on what
+   * onBeforeUpdate leaves in updateBy.data.
+   */
+  @CaptureSpan()
+  protected override async onUpdatePermitted(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    await super.onUpdatePermitted(updateBy);
+
+    const pendingStamps: PendingCommentUpdateStamps | undefined =
+      this.pendingUpdateStamps.get(updateBy);
+
+    if (!pendingStamps) {
+      return;
+    }
+
+    this.pendingUpdateStamps.delete(updateBy);
+
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (pendingStamps.markEdited) {
+      data["editedAt"] = OneUptimeDate.getCurrentDate();
+    }
+
+    if (pendingStamps.isMentionNotificationPending !== undefined) {
+      data["isMentionNotificationPending"] =
+        pendingStamps.isMentionNotificationPending;
+    }
+
+    if (pendingStamps.isResolved !== undefined) {
+      const isResolved: boolean = pendingStamps.isResolved;
       data["resolvedAt"] = isResolved ? OneUptimeDate.getCurrentDate() : null;
       RelationIdUtil.stamp(
         data,
@@ -422,8 +495,6 @@ export class Service extends ProjectReferencesService<Model> {
         isResolved ? updateBy.props.userId || null : null,
       );
     }
-
-    return { updateBy, carryForward: null };
   }
 
   @CaptureSpan()

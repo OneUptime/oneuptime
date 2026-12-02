@@ -18,6 +18,7 @@ import IncidentPostmortemCommentService, {
   readMentionedUserIds,
 } from "../../../Server/Services/IncidentPostmortemCommentService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import FindBy from "../../../Server/Types/Database/FindBy";
@@ -27,6 +28,7 @@ import {
   OnFind,
   OnUpdate,
 } from "../../../Server/Types/Database/Hooks";
+import ColumnPermissions from "../../../Server/Types/Database/Permissions/ColumnPermission";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -85,6 +87,9 @@ type Hooks = {
   onBeforeUpdate: (
     updateBy: UpdateBy<IncidentPostmortemComment>,
   ) => Promise<OnUpdate<IncidentPostmortemComment>>;
+  onUpdatePermitted: (
+    updateBy: UpdateBy<IncidentPostmortemComment>,
+  ) => Promise<void>;
   onBeforeDelete: (
     deleteBy: DeleteBy<IncidentPostmortemComment>,
   ) => Promise<OnDelete<IncidentPostmortemComment>>;
@@ -560,6 +565,7 @@ describe("changing a comment", () => {
     };
 
     await hooks.onBeforeUpdate(updateBy);
+    await hooks.onUpdatePermitted(updateBy);
     return updateBy;
   };
 
@@ -795,6 +801,55 @@ describe("changing a comment", () => {
     expect(
       (asOneUptime.query as Record<string, unknown>)["incidentId"],
     ).toBeUndefined();
+  });
+
+  test("server-owned bookkeeping columns are stamped in onUpdatePermitted so column permission checks accept member updates", async () => {
+    const memberProps: DatabaseCommonInteractionProps = propsOf(MAYA, [
+      Permission.ProjectMember,
+    ]);
+    const allowedColumns: Array<string> =
+      ColumnPermissions.getModelColumnsByPermissions(
+        IncidentPostmortemComment,
+        ColumnPermissions.getColumnCheckRows(memberProps),
+        DatabaseRequestType.Update,
+      ).columns;
+
+    for (const payload of [
+      { note: "  Updated note  " },
+      { mentionedUserIds: [ANA, LEO] },
+      { isResolved: true },
+    ] as Array<JSONObject>) {
+      const updateBy: UpdateBy<IncidentPostmortemComment> = {
+        query: { _id: THREAD_ID },
+        data: { ...payload } as never,
+        props: memberProps,
+        limit: 1,
+        skip: 0,
+      };
+
+      await hooks.onBeforeUpdate(updateBy);
+
+      const dataAfterBefore: Record<string, unknown> =
+        updateBy.data as unknown as Record<string, unknown>;
+
+      // Nothing left in updateBy.data after onBeforeUpdate is forbidden to the caller.
+      for (const key of Object.keys(dataAfterBefore)) {
+        expect(allowedColumns).toContain(key);
+      }
+
+      await hooks.onUpdatePermitted(updateBy);
+
+      if (payload["note"] !== undefined) {
+        expect(dataAfterBefore["editedAt"]).toEqual(NOW);
+      }
+      if (payload["mentionedUserIds"] !== undefined) {
+        expect(dataAfterBefore["isMentionNotificationPending"]).toBe(true);
+      }
+      if (payload["isResolved"] !== undefined) {
+        expect(dataAfterBefore["resolvedAt"]).toEqual(NOW);
+        expect(dataAfterBefore["resolvedByUserId"]).toEqual(new ObjectID(MAYA));
+      }
+    }
   });
 });
 
