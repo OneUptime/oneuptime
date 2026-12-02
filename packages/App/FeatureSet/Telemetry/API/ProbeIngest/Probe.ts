@@ -43,6 +43,12 @@ import {
   ProbePendingWorkFlags,
 } from "Common/Types/Probe/ProbePendingWork";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import {
+  PROBE_REPLICA_DIAGNOSTICS_FIELD,
+  ProbeReplicaDiagnostics,
+  parseProbeReplicaDiagnostics,
+} from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -154,6 +160,40 @@ function recordInterfaceAddresses(req: ProbeExpressRequest): void {
   );
 }
 
+/*
+ * Compact per-replica self-diagnostics sent on POST /alive (#12026), kept
+ * ephemerally in Valkey with a short TTL and per-probe replica cap. Validated
+ * and bounded before scheduling, never awaited, and best-effort so Valkey
+ * latency or errors never slow down or fail /alive.
+ */
+function recordReplicaDiagnostics(req: ProbeExpressRequest): void {
+  const probeId: ObjectID | null = ProbeRequest.getProbeId(req);
+  const rawDiagnostics: unknown = (req.body as JSONObject | undefined)?.[
+    PROBE_REPLICA_DIAGNOSTICS_FIELD
+  ];
+
+  if (!probeId || rawDiagnostics === undefined || rawDiagnostics === null) {
+    return;
+  }
+
+  const diagnostics: ProbeReplicaDiagnostics | null =
+    parseProbeReplicaDiagnostics(rawDiagnostics);
+
+  if (!diagnostics) {
+    return;
+  }
+
+  ProbeReplicaDiagnosticsStore.recordReplicaDiagnostics({
+    probeId,
+    diagnostics,
+  }).catch((err: unknown) => {
+    logger.debug(
+      `Failed to keep replica diagnostics for probe ${probeId.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+      getLogAttributesFromRequest(req as any),
+    );
+  });
+}
+
 router.post(
   "/alive",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
@@ -175,6 +215,7 @@ router.post(
        * never awaited.
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
+      recordReplicaDiagnostics(req as ProbeExpressRequest);
 
       /*
        * Optionally include lightweight Redis-cached pendingWork hints so idle

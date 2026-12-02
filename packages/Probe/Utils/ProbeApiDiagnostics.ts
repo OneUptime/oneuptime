@@ -542,7 +542,7 @@ export default class ProbeApiDiagnostics {
     return snapshot;
   }
 
-  private static getMaxEventLoopDriftInMs(): number {
+  public static getMaxEventLoopDriftInMs(): number {
     if (this.eventLoopDriftSamplesInMs.length === 0) {
       return 0;
     }

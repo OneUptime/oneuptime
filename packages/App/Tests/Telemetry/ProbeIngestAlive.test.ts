@@ -171,10 +171,12 @@ jest.mock("Common/Server/Services/MonitorService", () => {
 import "../../FeatureSet/Telemetry/API/ProbeIngest/Probe";
 import ProbeAuthorization from "../../FeatureSet/Telemetry/Middleware/ProbeAuthorization";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import {
   PROBE_PENDING_WORK_FIELD,
   ProbePendingWorkFeature,
 } from "Common/Types/Probe/ProbePendingWork";
+import { PROBE_REPLICA_DIAGNOSTICS_FIELD } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 const probeService: {
   findOneBy: jest.Mock;
@@ -406,6 +408,112 @@ describe("POST /alive keeps the probe's interface addresses", () => {
       expect(next).not.toHaveBeenCalled();
     } finally {
       hintsSpy.mockRestore();
+    }
+  });
+});
+
+describe("POST /alive records per-replica probe diagnostics (#12026)", () => {
+  const probeId: ObjectID = ObjectID.generate();
+
+  function makeRequest(body: Record<string, unknown>): ExpressRequest {
+    return {
+      body: {
+        probeId: probeId.toString(),
+        probeKey: "test-probe-key",
+        ...body,
+      },
+      probe: { id: probeId },
+    } as unknown as ExpressRequest;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("validates and persists bounded replica diagnostics fire-and-forget without delaying /alive", async () => {
+    const storeSpy: SpyInstance<
+      typeof ProbeReplicaDiagnosticsStore.recordReplicaDiagnostics
+    > = jest
+      .spyOn(ProbeReplicaDiagnosticsStore, "recordReplicaDiagnostics")
+      .mockImplementation(() => {
+        // Never settles — /alive must not await Valkey persistence.
+        return new Promise<boolean>(() => {});
+      });
+
+    try {
+      const { next } = await callAliveEndpoint(
+        makeRequest({
+          [PROBE_REPLICA_DIAGNOSTICS_FIELD]: {
+            instanceId: "pod-abc-123",
+            hostname: "global-probe-0",
+            reportedVersion: "18.2.1",
+            reportedAt: "2026-12-02T12:00:00.000Z",
+            uptimeSeconds: 500,
+            monitoringWorkers: 25,
+            monitorFetchLimit: 4,
+            icmpCapable: false,
+            icmpError: "Operation not permitted",
+            icmpFallbackActive: true,
+            playwrightReady: true,
+            playwrightError: null,
+            devShmFreeBytes: 64 * 1024 * 1024,
+          },
+        }),
+      );
+
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled();
+      expect(storeSpy).toHaveBeenCalledTimes(1);
+      expect(storeSpy).toHaveBeenCalledWith({
+        probeId,
+        diagnostics: expect.objectContaining({
+          instanceId: "pod-abc-123",
+          hostname: "global-probe-0",
+          invertedBatching: true,
+          icmpCapable: false,
+          icmpFallbackActive: true,
+          devShmFreeBytes: 64 * 1024 * 1024,
+        }),
+      });
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+
+  test("ignores malformed diagnostics and never fails /alive when store rejects", async () => {
+    const storeSpy: SpyInstance<
+      typeof ProbeReplicaDiagnosticsStore.recordReplicaDiagnostics
+    > = jest
+      .spyOn(ProbeReplicaDiagnosticsStore, "recordReplicaDiagnostics")
+      .mockRejectedValue(new Error("Valkey unavailable"));
+
+    try {
+      // Malformed diagnostics (no instanceId) -> store not even called.
+      await callAliveEndpoint(
+        makeRequest({
+          [PROBE_REPLICA_DIAGNOSTICS_FIELD]: { hostname: "no-instance-id" },
+        }),
+      );
+      expect(storeSpy).not.toHaveBeenCalled();
+
+      // Valid diagnostics with rejecting store -> /alive still succeeds.
+      const { next } = await callAliveEndpoint(
+        makeRequest({
+          [PROBE_REPLICA_DIAGNOSTICS_FIELD]: {
+            instanceId: "pod-reject",
+            hostname: "probe-reject",
+          },
+        }),
+      );
+      await new Promise<void>((resolve: () => void) => {
+        setImmediate(resolve);
+      });
+
+      expect(storeSpy).toHaveBeenCalledTimes(1);
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(2);
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      storeSpy.mockRestore();
     }
   });
 });

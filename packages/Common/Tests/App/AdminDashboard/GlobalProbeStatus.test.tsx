@@ -14,7 +14,9 @@ import GlobalProbeStatusElement, {
   getGlobalProbeBehindBy,
   getGlobalProbeStatus,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/Probe/GlobalProbeStatus";
+import { getGlobalProbeDisplayVersion } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Probes";
 import Probe from "../../../Models/DatabaseModels/Probe";
+import Version from "../../../Types/Version";
 import {
   BEHIND_AFTER_MS,
   ProbeBehindBy,
@@ -237,6 +239,38 @@ describe("OneUptime Health > Global Probes and Settings > Global Probes", () => 
       expect(source).not.toContain("getNumberOfMinutesBetweenDates");
     },
   );
+
+  test("Pages/Health/Probes.tsx displays reportedVersion instead of static probeVersion 1.0.0 (#12026)", () => {
+    const source: string = fs.readFileSync(
+      path.join(ADMIN, "Pages/Health/Probes.tsx"),
+      "utf8",
+    );
+
+    expect(source).toMatch(/field:\s*\{\s*reportedVersion:\s*true/);
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*probeVersion: true/);
+
+    // Reported version wins over default 1.0.0 probeVersion.
+    const reported: Probe = new Probe();
+    reported.probeVersion = new Version("1.0.0");
+    reported.reportedVersion = "v18.2.1";
+    expect(getGlobalProbeDisplayVersion(reported)).toBe("18.2.1");
+
+    // Non-semver reported build (e.g. "unknown") is shown as reported.
+    const devBuild: Probe = new Probe();
+    devBuild.probeVersion = new Version("1.0.0");
+    devBuild.reportedVersion = "unknown";
+    expect(getGlobalProbeDisplayVersion(devBuild)).toBe("unknown");
+
+    // Empty/whitespace reportedVersion falls back to probeVersion.
+    const legacy: Probe = new Probe();
+    legacy.probeVersion = new Version("1.0.0");
+    legacy.reportedVersion = "   ";
+    expect(getGlobalProbeDisplayVersion(legacy)).toBe("1.0.0");
+
+    // Neither set returns null (renders TableEmptyValue).
+    const empty: Probe = new Probe();
+    expect(getGlobalProbeDisplayVersion(empty)).toBeNull();
+  });
 });
 
 /*
