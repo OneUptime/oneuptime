@@ -1853,7 +1853,7 @@ describePostgres(
           }),
         ).toMatchObject({ accepted: true, tables: 2 });
         expect(recorded).toHaveBeenCalledTimes(1);
-        expect(recorded.mock.calls[0]![0].snapshot.target.databaseName).toBe(
+        expect(recorded.mock.calls[0]![0].snapshot.target?.databaseName).toBe(
           null,
         );
       });
