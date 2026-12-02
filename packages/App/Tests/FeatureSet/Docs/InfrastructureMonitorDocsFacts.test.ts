@@ -3212,9 +3212,11 @@ describe(`${SERVER}`, () => {
   });
 
   /*
-   * The ingest answers 200 before the job that checks the secret key runs,
-   * so the agent's "pushed" line says only that OneUptime received the
-   * report. The page used to say it meant reports were getting through.
+   * The ingest route queues the report for asynchronous processing and answers
+   * 200 once queued, before the worker checks the secret key against
+   * MonitorService, so the agent's "pushed" line says only that OneUptime
+   * received the report. The page used to say it meant reports were getting
+   * through.
    */
   it("says the agent's pushed line means received, not accepted: ingest answers before it checks the key", () => {
     const ingest: string = source(
@@ -3225,13 +3227,14 @@ describe(`${SERVER}`, () => {
     );
 
     expect(
-      route.indexOf("Response.sendEmptySuccessResponse(req, res);"),
+      route.indexOf("TelemetryQueueService.addServerMonitorIngestJob("),
     ).toBeGreaterThan(-1);
     expect(
-      route.indexOf("Response.sendEmptySuccessResponse(req, res);"),
-    ).toBeLessThan(
+      route.indexOf("Response.sendEmptySuccessResponse(req, res)"),
+    ).toBeGreaterThan(
       route.indexOf("TelemetryQueueService.addServerMonitorIngestJob("),
     );
+    expect(route).not.toContain("MonitorService.findOneByPresentedKey");
     expect(page).toContain(
       "A line `Metrics successfully pushed to OneUptime server` means OneUptime received a report, not that it accepted it: OneUptime answers before it checks the secret key.",
     );
