@@ -86,6 +86,8 @@ import AIInsightViewPage from "../../../../App/FeatureSet/Dashboard/src/Pages/AI
 import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
+import ProjectUtil from "../../../UI/Utils/Project";
+import Project from "../../../Models/DatabaseModels/Project";
 import AIInsightHumanVerdict from "../../../Types/AI/AIInsightHumanVerdict";
 import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
@@ -590,5 +592,20 @@ describe("AI insight detail — human actions", () => {
       open: true,
     });
     dispatchSpy.mockRestore();
+  });
+
+  test("hides the Ask AI button when AI is turned off for the project", async () => {
+    const project: Project = new Project();
+    project.enableAi = false;
+    const projectSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(ProjectUtil, "getCurrentProject")
+      .mockReturnValue(project);
+
+    try {
+      await renderPage();
+      expect(screen.queryByTestId("ai-insight-ask-ai")).not.toBeInTheDocument();
+    } finally {
+      projectSpy.mockRestore();
+    }
   });
 });
