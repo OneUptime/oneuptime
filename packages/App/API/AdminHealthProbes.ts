@@ -1801,6 +1801,168 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
   return result;
 }
 
+export interface PostgresDoctorHealthSnapshot {
+  totalConnections: number | null;
+  activeConnections: number | null;
+  maxConnections: number | null;
+  blockedQueries: number | null;
+  waitingOnLock: number | null;
+  maxXidAge: number | null;
+}
+
+/*
+ * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
+ * connection saturation, blocked lock waits, and transaction-ID wraparound age
+ * in two fast aggregate queries (no query text or table-size scans).
+ */
+export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
+  const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+    PostgresAppInstance.getDataSource();
+
+  if (!dataSource) {
+    return null;
+  }
+
+  const snapshot: PostgresDoctorHealthSnapshot = {
+    totalConnections: null,
+    activeConnections: null,
+    maxConnections: null,
+    blockedQueries: null,
+    waitingOnLock: null,
+    maxXidAge: null,
+  };
+
+  try {
+    const connectionRows: Array<{
+      max_connections: string;
+      total: string;
+      active: string;
+      waiting_on_lock: string;
+      blocked: string;
+    }> = await dataSource.query(
+      `SELECT
+         (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
+         count(*) FILTER (WHERE backend_type = 'client backend') AS total,
+         count(*) FILTER (WHERE backend_type = 'client backend' AND state = 'active') AS active,
+         count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting_on_lock,
+         count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0) AS blocked
+       FROM pg_stat_activity`,
+    );
+
+    const conn: (typeof connectionRows)[number] | undefined =
+      connectionRows?.[0];
+
+    if (conn) {
+      snapshot.maxConnections = toNumberOrNull(conn.max_connections);
+      snapshot.totalConnections = toNumberOrNull(conn.total);
+      snapshot.activeConnections = toNumberOrNull(conn.active);
+      snapshot.waitingOnLock = toNumberOrNull(conn.waiting_on_lock);
+      snapshot.blockedQueries = toNumberOrNull(conn.blocked);
+    }
+  } catch (err) {
+    logger.debug("AdminHealth: postgres doctor connection probe failed");
+    logger.debug(err);
+  }
+
+  try {
+    const wraparoundRows: Array<{ max_xid_age: string | null }> =
+      await dataSource.query(
+        "SELECT max(age(datfrozenxid)) AS max_xid_age FROM pg_database",
+      );
+
+    const wrap: (typeof wraparoundRows)[number] | undefined =
+      wraparoundRows?.[0];
+
+    if (wrap) {
+      snapshot.maxXidAge = toNumberOrNull(wrap.max_xid_age);
+    }
+  } catch (err) {
+    logger.debug("AdminHealth: postgres doctor wraparound probe failed");
+    logger.debug(err);
+  }
+
+  return snapshot;
+}
+
+export interface ClickhouseDoctorHealthSnapshot {
+  failedMutations: number | null;
+  maxPartsPerPartition: {
+    table: string;
+    partition: string;
+    parts: number;
+  } | null;
+}
+
+/*
+ * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
+ * failed mutations and the highest active part count in any single partition.
+ */
+export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
+  const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
+    ClickhouseAppInstance.getDataSource();
+
+  if (!client) {
+    return null;
+  }
+
+  const snapshot: ClickhouseDoctorHealthSnapshot = {
+    failedMutations: null,
+    maxPartsPerPartition: null,
+  };
+
+  try {
+    const mutationResult: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          "SELECT countIf(latest_fail_reason != '') AS failed FROM system.mutations" +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+
+    snapshot.failedMutations = toNumberOrNull(
+      mutationResult.data?.[0]?.["failed"],
+    );
+  } catch (err) {
+    logger.debug("AdminHealth: clickhouse doctor mutations probe failed");
+    logger.debug(err);
+  }
+
+  try {
+    const databaseNameLiteral: string = ClickhouseDatabaseName.replace(
+      /'/g,
+      "''",
+    );
+    const partsResult: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          `SELECT table, partition, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY table, partition ORDER BY parts DESC LIMIT 1` +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+
+    const topPartition: JSONObject | undefined = partsResult.data?.[0];
+
+    if (topPartition) {
+      const parts: number | null = toNumberOrNull(topPartition["parts"]);
+
+      if (parts !== null) {
+        snapshot.maxPartsPerPartition = {
+          table: String(topPartition["table"] || ""),
+          partition: String(topPartition["partition"] || ""),
+          parts: parts,
+        };
+      }
+    }
+  } catch (err) {
+    logger.debug("AdminHealth: clickhouse doctor partition parts probe failed");
+    logger.debug(err);
+  }
+
+  return snapshot;
+}
+
 /*
  * Telemetry ingestion rate for the dashboard, by signal: how many log, metric
  * and trace rows landed in ClickHouse over the last minute, hour and day, plus
