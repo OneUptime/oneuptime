@@ -86,7 +86,10 @@
     "searchClearRecent": "Effacer",
     "searchQuickStarts": "Démarrages rapides",
     "searchDocsResults": "Documentation",
-    "searchSearchingDocs": "Recherche dans la documentation..."
+    "searchSearchingDocs": "Recherche dans la documentation...",
+    "filterSidebar": "Filtrer la navigation...",
+    "filterSidebarClear": "Effacer le filtre",
+    "filterSidebarEmpty": "Aucun élément correspondant"
   },
   "pages": {
     "introduction": {

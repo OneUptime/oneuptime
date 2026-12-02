@@ -86,7 +86,10 @@
     "searchClearRecent": "Ryd",
     "searchQuickStarts": "Hurtigstarter",
     "searchDocsResults": "Dokumentation",
-    "searchSearchingDocs": "Søger i dokumentation..."
+    "searchSearchingDocs": "Søger i dokumentation...",
+    "filterSidebar": "Filtrer navigation...",
+    "filterSidebarClear": "Ryd filter",
+    "filterSidebarEmpty": "Ingen matchende elementer"
   },
   "pages": {
     "introduction": {

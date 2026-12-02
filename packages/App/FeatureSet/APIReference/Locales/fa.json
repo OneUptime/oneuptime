@@ -86,7 +86,10 @@
     "searchClearRecent": "پاک کردن",
     "searchQuickStarts": "شروع سریع",
     "searchDocsResults": "مستندات",
-    "searchSearchingDocs": "در حال جستجو در مستندات..."
+    "searchSearchingDocs": "در حال جستجو در مستندات...",
+    "filterSidebar": "فیلتر فهرست...",
+    "filterSidebarClear": "پاک کردن فیلتر",
+    "filterSidebarEmpty": "موردی یافت نشد"
   },
   "pages": {
     "introduction": {

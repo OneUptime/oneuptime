@@ -86,7 +86,10 @@
     "searchClearRecent": "Очистить",
     "searchQuickStarts": "Быстрый старт",
     "searchDocsResults": "Документация",
-    "searchSearchingDocs": "Поиск в документации..."
+    "searchSearchingDocs": "Поиск в документации...",
+    "filterSidebar": "Фильтр навигации...",
+    "filterSidebarClear": "Сбросить фильтр",
+    "filterSidebarEmpty": "Совпадений не найдено"
   },
   "pages": {
     "introduction": {
