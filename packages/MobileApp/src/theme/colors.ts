@@ -178,7 +178,7 @@ export const darkColors: ColorTokens = {
 
   // Deep midnight-indigo hero gradients keep 3 AM night views calm and legible with light text.
   accentGradientStart: "#2E2A78",
-  accentGradientMid: "#3730A3",
+  accentGradientMid: "#352F96",
   accentGradientEnd: "#1E1B4B",
   accentCyan: "#5CD3E6",
   accentCyanBg: "#12303A",
