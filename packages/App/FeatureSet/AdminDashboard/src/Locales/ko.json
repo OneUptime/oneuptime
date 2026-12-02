@@ -4970,5 +4970,7 @@
   "Drop video to upload": "동영상을 놓으면 업로드됩니다",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "팁: 붙여 넣거나, 끌어다 놓거나, 이미지 및 동영상 버튼을 눌러 본문에 미디어를 올리세요.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "팁: 붙여 넣거나, 끌어다 놓거나, 동영상 버튼을 눌러 본문에 동영상을 올리세요.",
-  "Click any image or video in the visual editor to resize it.": "시각적 편집기에서 이미지나 동영상을 클릭하여 크기를 조절하세요."
+  "Click any image or video in the visual editor to resize it.": "시각적 편집기에서 이미지나 동영상을 클릭하여 크기를 조절하세요.",
+  "Blocked": "차단됨",
+  "2FA": "2FA"
 }

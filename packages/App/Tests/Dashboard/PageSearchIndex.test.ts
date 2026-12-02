@@ -76,7 +76,10 @@ const TEMPLATE: (key: string) => string = (key: string): string => {
     return `/dashboard/user-profile/${key.toLowerCase()}`;
   }
 
-  if (key === PageMap.USER_TWO_FACTOR_AUTH) {
+  if (
+    key === PageMap.USER_TWO_FACTOR_AUTH ||
+    key === PageMap.USER_ACTIVE_SESSIONS
+  ) {
     return `/dashboard/user-profile/${key.toLowerCase()}`;
   }
 

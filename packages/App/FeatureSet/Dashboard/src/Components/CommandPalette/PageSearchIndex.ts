@@ -5259,6 +5259,10 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "stop asking",
               "12-hour clock",
               "24-hour clock",
+              "theme",
+              "dark mode",
+              "light mode",
+              "appearance",
               "my notifications & on-call",
             ],
             settings: [
@@ -5266,6 +5270,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "Full Name",
               "Timezone",
               "Time Format",
+              "Appearance",
               "Feedback Questions",
               "Ask me how things went",
               {
@@ -5308,6 +5313,18 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.ShieldCheck,
             keywords: ["2fa", "mfa", "authenticator app", "otp"],
             settings: ["Security keys", "Authenticator apps", "Backup codes"],
+          },
+          {
+            page: PageMap.USER_ACTIVE_SESSIONS,
+            title: "Active Sessions",
+            icon: IconProp.ComputerDesktop,
+            keywords: [
+              "sessions",
+              "devices",
+              "signed in",
+              "sign out other devices",
+              "revoke session",
+            ],
           },
         ],
       },

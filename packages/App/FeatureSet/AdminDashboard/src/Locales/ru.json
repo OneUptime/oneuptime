@@ -4970,5 +4970,7 @@
   "Drop video to upload": "Отпустите видео, чтобы загрузить",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Совет: вставьте, перетащите или используйте кнопки изображения и видео, чтобы загрузить медиа прямо в текст.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Совет: вставьте, перетащите или нажмите кнопку видео, чтобы загрузить видео прямо в текст.",
-  "Click any image or video in the visual editor to resize it.": "Нажмите на любое изображение или видео в визуальном редакторе, чтобы изменить его размер."
+  "Click any image or video in the visual editor to resize it.": "Нажмите на любое изображение или видео в визуальном редакторе, чтобы изменить его размер.",
+  "Blocked": "Заблокирован",
+  "2FA": "2FA"
 }

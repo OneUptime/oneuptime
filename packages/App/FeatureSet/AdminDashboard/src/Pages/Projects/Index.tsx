@@ -19,6 +19,9 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Field from "Common/UI/Components/Forms/Types/Field";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import { getCreateProjectFormFields } from "Common/UI/Components/Project/CreateProjectFormFields";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -262,6 +265,13 @@ const Projects: FunctionComponent = (): ReactElement => {
           },
           {
             field: {
+              isBlocked: true,
+            },
+            title: "Blocked",
+            type: FieldType.Boolean,
+          },
+          {
+            field: {
               createdAt: true,
             },
             title: "Created At",
@@ -276,6 +286,55 @@ const Projects: FunctionComponent = (): ReactElement => {
             title: "Name",
             type: FieldType.Text,
           },
+          {
+            field: {
+              isBlocked: true,
+            },
+            title: "Status",
+            type: FieldType.Element,
+            getElement: (item: Project): ReactElement => {
+              return (
+                <Pill
+                  text={
+                    item.isBlocked
+                      ? translationKey("Blocked")
+                      : translationKey("Active")
+                  }
+                  tone={item.isBlocked ? PillTone.Danger : PillTone.Success}
+                  size={PillSize.Small}
+                />
+              );
+            },
+          },
+          ...(BILLING_ENABLED
+            ? [
+                {
+                  field: {
+                    paymentProviderPlanId: true,
+                  },
+                  title: "Plan",
+                  type: FieldType.Element,
+                  hideOnMobile: true,
+                  getElement: (item: Project): ReactElement => {
+                    const planName: string | undefined =
+                      item.paymentProviderPlanId
+                        ? SubscriptionPlan.getSubscriptionPlanById(
+                            item.paymentProviderPlanId,
+                            getAllEnvVars(),
+                          )?.getName()
+                        : undefined;
+
+                    if (!planName) {
+                      return <TableEmptyValue />;
+                    }
+
+                    return (
+                      <span className="text-sm text-gray-700">{planName}</span>
+                    );
+                  },
+                },
+              ]
+            : []),
           {
             field: {
               createdAt: true,

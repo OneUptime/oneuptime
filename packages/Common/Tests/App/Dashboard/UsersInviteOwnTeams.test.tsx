@@ -245,7 +245,7 @@ describe("Invite User's team, for whoever opens it", () => {
           .projectId,
       ),
     ).toBe(PROJECT_ID.toString());
-    expect(modal["initialValues"]).toEqual({ team: MEMBERS_TEAM_ID });
+    expect(modal["initialValues"]).toEqual({ team: [MEMBERS_TEAM_ID] });
   });
 
   test("so does a Project Admin", async () => {
@@ -256,6 +256,6 @@ describe("Invite User's team, for whoever opens it", () => {
     const modal: Record<string, unknown> = await openInviteUser();
 
     expect(findDefaultInviteTeamMock).toHaveBeenCalledTimes(1);
-    expect(modal["initialValues"]).toEqual({ team: MEMBERS_TEAM_ID });
+    expect(modal["initialValues"]).toEqual({ team: [MEMBERS_TEAM_ID] });
   });
 });

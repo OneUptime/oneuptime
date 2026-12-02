@@ -1,11 +1,13 @@
 import AgentUpgradeModal from "../AgentVersion/AgentUpgradeModal";
 import AppLink from "../AppLink/AppLink";
+import ProbeVersionElement from "../Probe/ProbeVersion";
 import {
   FLEET_CONSOLE_COPY,
   FLEET_STATUS_LABELS,
   FLEET_STATUS_TONES,
   FLEET_TROUBLESHOOT_STEPS,
   FleetItem,
+  canFleetItemUpgrade,
 } from "./FleetTypes";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -48,10 +50,12 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
       props.item.version &&
       props.item.latestVersion,
   );
+  const canUpgradeProbe: boolean = Boolean(
+    props.item.isOutdated && props.item.probeRecord,
+  );
+  const canUpgrade: boolean = canFleetItemUpgrade(props.item);
   const [mode, setMode] = useState<"upgrade" | "troubleshoot">(
-    props.initialMode === "upgrade" && canUpgradeAgent
-      ? "upgrade"
-      : "troubleshoot",
+    props.initialMode === "upgrade" && canUpgrade ? "upgrade" : "troubleshoot",
   );
 
   if (
@@ -76,8 +80,12 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
     return translator.translateText(text) || text;
   };
 
+  const isProbeUpgradeView: boolean = mode === "upgrade" && canUpgradeProbe;
+
   const title: string = translator.translateTemplate(
-    FLEET_CONSOLE_COPY.troubleshootModalTitle,
+    isProbeUpgradeView
+      ? FLEET_CONSOLE_COPY.probeUpgradeTitle
+      : FLEET_CONSOLE_COPY.troubleshootModalTitle,
     { name: props.item.name },
   );
   const steps: ReadonlyArray<string> =
@@ -93,6 +101,50 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
       modalWidth={ModalWidth.Medium}
     >
       <div className="space-y-5" data-testid="fleet-troubleshoot-dialog">
+        {/* Mode switcher when both Troubleshoot and Upgrade apply */}
+        {canUpgrade ? (
+          <div
+            role="tablist"
+            className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5"
+            data-testid="fleet-modal-mode-tabs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "troubleshoot"}
+              data-testid="fleet-modal-tab-troubleshoot"
+              onClick={() => {
+                setMode("troubleshoot");
+              }}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                mode === "troubleshoot"
+                  ? "bg-white text-gray-900 shadow-sm"
+                  : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              {translate(FLEET_CONSOLE_COPY.tabTroubleshoot)}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "upgrade"}
+              data-testid="fleet-modal-tab-upgrade"
+              onClick={() => {
+                setMode("upgrade");
+              }}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                mode === "upgrade"
+                  ? "bg-white text-gray-900 shadow-sm"
+                  : "text-gray-600 hover:text-gray-900"
+              }`}
+            >
+              {translate(FLEET_CONSOLE_COPY.tabUpgrade)}
+            </button>
+          </div>
+        ) : (
+          <></>
+        )}
+
         {/* Status & Heartbeat summary */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
           <div className="flex items-center gap-2.5">
@@ -119,7 +171,7 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
           )}
         </div>
 
-        {/* Last reported error if present */}
+        {/* Last reported error if present (always visible even on probe upgrade tab) */}
         {props.item.statusDetail ? (
           <div
             data-testid="fleet-troubleshoot-error"
@@ -136,21 +188,47 @@ const FleetTroubleshootModal: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        {/* Troubleshooting checklist */}
-        <div>
-          <h4 className="text-sm font-semibold text-gray-900">
-            {translate(FLEET_CONSOLE_COPY.troubleshootStepsTitle)}
-          </h4>
-          <ol className="mt-2.5 list-decimal space-y-2 pl-5 text-sm text-gray-700">
-            {steps.map((step: string, index: number): ReactElement => {
-              return <li key={index}>{translate(step)}</li>;
-            })}
-          </ol>
-        </div>
+        {isProbeUpgradeView && props.item.probeRecord ? (
+          <div className="space-y-4" data-testid="fleet-probe-upgrade-panel">
+            <p className="text-sm text-gray-700">
+              {translate(FLEET_CONSOLE_COPY.probeUpgradeIntro)}
+            </p>
+            <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-3">
+              <ProbeVersionElement
+                probe={props.item.probeRecord}
+                variant="detail"
+              />
+            </div>
+            <div>
+              <h4 className="text-sm font-semibold text-gray-900">
+                {translate(FLEET_CONSOLE_COPY.probeUpgradeStepsTitle)}
+              </h4>
+              <ol className="mt-2.5 list-decimal space-y-2 pl-5 text-sm text-gray-700">
+                {FLEET_CONSOLE_COPY.probeUpgradeSteps.map(
+                  (step: string, index: number): ReactElement => {
+                    return <li key={index}>{translate(step)}</li>;
+                  },
+                )}
+              </ol>
+            </div>
+          </div>
+        ) : (
+          /* Troubleshooting checklist */
+          <div>
+            <h4 className="text-sm font-semibold text-gray-900">
+              {translate(FLEET_CONSOLE_COPY.troubleshootStepsTitle)}
+            </h4>
+            <ol className="mt-2.5 list-decimal space-y-2 pl-5 text-sm text-gray-700">
+              {steps.map((step: string, index: number): ReactElement => {
+                return <li key={index}>{translate(step)}</li>;
+              })}
+            </ol>
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex flex-wrap items-center gap-3 border-t border-gray-100 pt-4">
-          {canUpgradeAgent ? (
+          {canUpgrade && !isProbeUpgradeView ? (
             <Button
               title={FLEET_CONSOLE_COPY.troubleshootUpgradeInstead}
               buttonStyle={ButtonStyleType.PRIMARY}

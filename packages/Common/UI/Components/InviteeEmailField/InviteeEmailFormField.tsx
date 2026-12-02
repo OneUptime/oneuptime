@@ -4,6 +4,11 @@ import Email from "../../../Types/Email";
 import { InviteSuggestion } from "../../../Types/Team/InviteSuggestions";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  extractInviteTeamIds,
+  hasMultipleInviteTokens,
+  parseInviteEmails,
+} from "../../../Utils/BatchInviteEmails";
 import { CustomElementProps } from "../Forms/Types/Field";
 import FormValues from "../Forms/Types/FormValues";
 import { FormValidationMessage } from "../Forms/Utils/FormValidationMessages";
@@ -40,12 +45,44 @@ export const getInviteeEmailError: (
 };
 
 /*
+ * Multi-email validation for the batch invite dialog: accepts a single valid
+ * email or multiple comma/semicolon/newline-separated valid emails.
+ */
+export const getBatchInviteeEmailError: (
+  values: FormValues<TeamMember>,
+) => string | null = (values: FormValues<TeamMember>): string | null => {
+  const typed: unknown = (values as JSONObject)[INVITEE_EMAIL_KEY];
+
+  if (typeof typed !== "string" || !typed.trim()) {
+    return null;
+  }
+
+  if (!hasMultipleInviteTokens(typed)) {
+    return Email.isValid(typed.trim())
+      ? null
+      : translateValidationMessage(FormValidationMessage.InvalidEmail);
+  }
+
+  const parsed: ReturnType<typeof parseInviteEmails> = parseInviteEmails(typed);
+
+  if (parsed.invalidEmails.length > 0 || parsed.emails.length === 0) {
+    return translateValidationMessage(FormValidationMessage.InvalidEmail);
+  }
+
+  return null;
+};
+
+/*
  * The team a form's Team row holds, as an id: a dropdown keeps its pick as
  * an id, an ObjectID or the option's record. Null for none.
  */
 export const readFormTeamId: (value: unknown) => string | null = (
   value: unknown,
 ): string | null => {
+  if (Array.isArray(value)) {
+    return extractInviteTeamIds(value)[0] || null;
+  }
+
   if (!value) {
     return null;
   }
@@ -82,11 +119,13 @@ export const drawInviteeEmailField: (data: {
   projectId?: string | null | undefined;
   // A suggestion picked: someone with an account, whose name is known.
   onPick?: ((suggestion: InviteSuggestion) => void) | undefined;
+  allowMultiple?: boolean | undefined;
 }) => ReactElement = (data: {
   customProps: CustomElementProps;
   teamId: string | null;
   projectId?: string | null | undefined;
   onPick?: ((suggestion: InviteSuggestion) => void) | undefined;
+  allowMultiple?: boolean | undefined;
 }): ReactElement => {
   return (
     <InviteeEmailField
@@ -107,6 +146,7 @@ export const drawInviteeEmailField: (data: {
       teamId={data.teamId}
       projectId={data.projectId}
       onPick={data.onPick}
+      allowMultiple={data.allowMultiple}
       dataTestId="invitee-email"
     />
   );

@@ -4970,5 +4970,7 @@
   "Drop video to upload": "Suelta el vídeo para subirlo",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Consejo: pega, arrastra y suelta, o usa los botones de imagen y vídeo para subir archivos multimedia en línea.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Consejo: pega, arrastra y suelta, o haz clic en el botón de vídeo para subir vídeos en línea.",
-  "Click any image or video in the visual editor to resize it.": "Haz clic en cualquier imagen o vídeo del editor visual para cambiar su tamaño."
+  "Click any image or video in the visual editor to resize it.": "Haz clic en cualquier imagen o vídeo del editor visual para cambiar su tamaño.",
+  "Blocked": "Bloqueado",
+  "2FA": "2FA"
 }

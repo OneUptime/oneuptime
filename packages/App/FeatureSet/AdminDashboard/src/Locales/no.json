@@ -4970,5 +4970,7 @@
   "Drop video to upload": "Slipp videoen for å laste den opp",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tips: Lim inn, dra og slipp, eller bruk bilde- og videoknappene for å laste opp medier i teksten.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tips: Lim inn, dra og slipp, eller klikk på videoknappen for å laste opp videoer i teksten.",
-  "Click any image or video in the visual editor to resize it.": "Klikk på et bilde eller en video i den visuelle redigeringen for å endre størrelsen."
+  "Click any image or video in the visual editor to resize it.": "Klikk på et bilde eller en video i den visuelle redigeringen for å endre størrelsen.",
+  "Blocked": "Blokkert",
+  "2FA": "2FA"
 }

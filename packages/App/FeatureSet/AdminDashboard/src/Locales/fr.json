@@ -4970,5 +4970,7 @@
   "Drop video to upload": "Déposez la vidéo pour la téléverser",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Astuce : collez, glissez-déposez ou utilisez les boutons image et vidéo pour ajouter des médias dans le texte.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Astuce : collez, glissez-déposez ou cliquez sur le bouton vidéo pour ajouter des vidéos dans le texte.",
-  "Click any image or video in the visual editor to resize it.": "Cliquez sur une image ou une vidéo dans l'éditeur visuel pour la redimensionner."
+  "Click any image or video in the visual editor to resize it.": "Cliquez sur une image ou une vidéo dans l'éditeur visuel pour la redimensionner.",
+  "Blocked": "Bloqué",
+  "2FA": "A2F"
 }

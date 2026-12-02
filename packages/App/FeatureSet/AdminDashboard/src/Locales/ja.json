@@ -4970,5 +4970,7 @@
   "Drop video to upload": "動画をドロップしてアップロード",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "ヒント: 貼り付け、ドラッグ＆ドロップ、または画像・動画ボタンで、メディアをインラインでアップロードできます。",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "ヒント: 貼り付け、ドラッグ＆ドロップ、または動画ボタンのクリックで、動画をインラインでアップロードできます。",
-  "Click any image or video in the visual editor to resize it.": "ビジュアルエディターで画像や動画をクリックするとサイズを変更できます。"
+  "Click any image or video in the visual editor to resize it.": "ビジュアルエディターで画像や動画をクリックするとサイズを変更できます。",
+  "Blocked": "ブロック済み",
+  "2FA": "2FA"
 }

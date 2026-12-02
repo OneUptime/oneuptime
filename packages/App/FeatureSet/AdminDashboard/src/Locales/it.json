@@ -4970,5 +4970,7 @@
   "Drop video to upload": "Rilascia il video per caricarlo",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Suggerimento: incolla, trascina o usa i pulsanti immagine e video per caricare file multimediali nel testo.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Suggerimento: incolla, trascina o fai clic sul pulsante video per caricare video nel testo.",
-  "Click any image or video in the visual editor to resize it.": "Fai clic su qualsiasi immagine o video nell'editor visuale per ridimensionarlo."
+  "Click any image or video in the visual editor to resize it.": "Fai clic su qualsiasi immagine o video nell'editor visuale per ridimensionarlo.",
+  "Blocked": "Bloccato",
+  "2FA": "2FA"
 }

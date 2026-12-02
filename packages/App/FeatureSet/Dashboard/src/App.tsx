@@ -146,6 +146,9 @@ const UserPasskeys: LazyRoutes = lazy(() => {
 const UserTwoFactorAuth: LazyRoutes = lazy(() => {
   return import("./Pages/Global/UserProfile/TwoFactorAuth");
 });
+const UserActiveSessions: LazyRoutes = lazy(() => {
+  return import("./Pages/Global/UserProfile/ActiveSessions");
+});
 const UserProfileDelete: LazyRoutes = lazy(() => {
   return import("./Pages/Global/UserProfile/DeleteAccount");
 });
@@ -1329,6 +1332,20 @@ const App: () => JSX.Element = () => {
                       {...commonPageProps}
                       pageRoute={
                         RouteMap[PageMap.USER_TWO_FACTOR_AUTH] as Route
+                      }
+                    />
+                  }
+                />
+
+                <PageRoute
+                  path={
+                    RouteMap[PageMap.USER_ACTIVE_SESSIONS]?.toString() || ""
+                  }
+                  element={
+                    <UserActiveSessions
+                      {...commonPageProps}
+                      pageRoute={
+                        RouteMap[PageMap.USER_ACTIVE_SESSIONS] as Route
                       }
                     />
                   }
