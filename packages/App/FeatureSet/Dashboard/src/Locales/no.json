@@ -42926,6 +42926,7 @@
   "SNMP OID Rate (per second)": "SNMP OID-rate (per sekund)",
   "SNMP OID Value": "SNMP OID-verdi",
   "SNMP Port": "SNMP Port",
+  "SNMP Response Time": "SNMP-svartid",
   "SNMP Response Time (in ms)": "SNMP-svartid (i ms)",
   "SNMP Scan": "SNMP-skanning",
   "SNMP Table": "SNMP Table",

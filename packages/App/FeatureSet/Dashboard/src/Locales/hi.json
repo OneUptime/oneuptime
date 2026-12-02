@@ -42926,6 +42926,7 @@
   "SNMP OID Rate (per second)": "SNMP OID दर (प्रति सेकंड)",
   "SNMP OID Value": "SNMP OID मान",
   "SNMP Port": "SNMP Port",
+  "SNMP Response Time": "SNMP प्रतिक्रिया समय",
   "SNMP Response Time (in ms)": "SNMP प्रतिक्रिया समय (ms में)",
   "SNMP Scan": "SNMP स्कैन",
   "SNMP Table": "SNMP Table",

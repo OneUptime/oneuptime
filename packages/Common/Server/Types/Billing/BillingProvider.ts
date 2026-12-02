@@ -151,7 +151,21 @@ export default interface BillingProvider {
     trialEndsAt: Date | null;
   }>;
 
-  changeQuantity(subscriptionId: string, quantity: number): Promise<void>;
+  /*
+   * Puts the project's seat count on its flat-fee subscription.
+   *
+   * planPriceId is the plan price OneUptime put on that subscription - the
+   * project's paymentProviderPlanId. Only the item carrying it is billed per
+   * seat. A subscription whose price was replaced by hand (a negotiated deal)
+   * has no such item, and its quantity is left as it is: multiplying a
+   * hand-set price by the seat count is what once raised a renewal of 16
+   * times a customer's agreed annual price.
+   */
+  changeQuantity(
+    subscriptionId: string,
+    quantity: number,
+    planPriceId: string,
+  ): Promise<void>;
 
   addOrUpdateMeteredPricingOnSubscription(
     subscriptionId: string,

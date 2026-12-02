@@ -17,6 +17,11 @@ import { JSONObject } from "Common/Types/JSON";
 import API from "Common/Utils/API";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import metricsRouter from "../../API/Metrics";
+import {
+  DEVICE_POLLS_AT_ONCE,
+  getDevicePollSlots,
+  resetDevicePollRunInProgress,
+} from "../../Jobs/NetworkDevice/FetchList";
 
 /*
  * GET /queue-size is read by KEDA, and KEDA is the only consumer that will
@@ -341,6 +346,119 @@ describe("GET /queue-size", () => {
         .calls[0]![0] as unknown as Record<string, unknown>;
 
       expect(String(call["url"])).toContain("/monitor/pending-count");
+    });
+  });
+});
+
+describe("GET /network-device-poll", () => {
+  const getNetworkDevicePollHandler: GetQueueSizeHandlerFunction =
+    (): ExpressRouteHandler => {
+      const layers: Array<ExpressRouterLayer> = (
+        metricsRouter as unknown as { stack: Array<ExpressRouterLayer> }
+      ).stack;
+
+      const route: ExpressRouterLayer["route"] | undefined = layers.find(
+        (candidate: ExpressRouterLayer) => {
+          return (
+            candidate.route?.path === "/network-device-poll" &&
+            candidate.route?.methods["get"] === true
+          );
+        },
+      )?.route;
+
+      if (!route) {
+        throw new Error(
+          "GET /network-device-poll is not registered on the metrics router",
+        );
+      }
+
+      return route.stack[route.stack.length - 1]!.handle;
+    };
+
+  const callNetworkDevicePoll: CallQueueSizeFunction = async (): Promise<{
+    captured: CapturedResponse;
+    nextError: unknown;
+  }> => {
+    const captured: CapturedResponse = { body: null, statusCode: null };
+    let nextError: unknown = undefined;
+
+    const res: Record<string, unknown> = {
+      status: (code: number): unknown => {
+        captured.statusCode = code;
+        return res;
+      },
+      send: (body: JSONObject): unknown => {
+        captured.body = body;
+        return res;
+      },
+      json: (body: JSONObject): unknown => {
+        captured.body = body;
+        return res;
+      },
+      set: (): unknown => {
+        return res;
+      },
+      setHeader: (): unknown => {
+        return res;
+      },
+      removeHeader: (): unknown => {
+        return res;
+      },
+      end: (): unknown => {
+        return res;
+      },
+    };
+
+    await getNetworkDevicePollHandler()(
+      { headers: {}, body: {}, query: {}, params: {} },
+      res,
+      (err?: unknown): void => {
+        nextError = err;
+      },
+    );
+
+    return { captured, nextError };
+  };
+
+  afterEach(() => {
+    resetDevicePollRunInProgress();
+  });
+
+  test("returns idle network-device concurrency status when no polls are running", async () => {
+    resetDevicePollRunInProgress();
+
+    const result: { captured: CapturedResponse; nextError: unknown } =
+      await callNetworkDevicePoll();
+
+    expect(result.nextError).toBeUndefined();
+    expect(result.captured.body).toEqual({
+      inUse: 0,
+      capacity: DEVICE_POLLS_AT_ONCE,
+      free: DEVICE_POLLS_AT_ONCE,
+      waiting: 0,
+      utilization: 0,
+      isFetching: false,
+      saturatedForMs: 0,
+    });
+  });
+
+  test("reflects live in-use slots and utilization while device polls are active", async () => {
+    resetDevicePollRunInProgress();
+    const taken: number = await getDevicePollSlots().reserve(10, 10);
+    expect(taken).toBe(10);
+
+    const result: { captured: CapturedResponse; nextError: unknown } =
+      await callNetworkDevicePoll();
+
+    expect(result.nextError).toBeUndefined();
+    expect(result.captured.body).toEqual({
+      inUse: 10,
+      capacity: DEVICE_POLLS_AT_ONCE,
+      free: DEVICE_POLLS_AT_ONCE - 10,
+      waiting: 0,
+      utilization: Number((10 / DEVICE_POLLS_AT_ONCE).toFixed(4)),
+      isFetching: false,
+      saturatedForMs: 0,
     });
   });
 });

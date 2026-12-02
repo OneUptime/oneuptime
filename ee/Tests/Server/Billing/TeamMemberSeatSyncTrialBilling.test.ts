@@ -91,6 +91,22 @@ let stripeStatus: Stripe.Subscription.Status;
 let stripeTrialEnd: number | null;
 let stripeSeats: number;
 
+/*
+ * The price on the subscription's item: the plan's own, unless a test
+ * replaces it by hand the way a negotiated deal is entered in Stripe.
+ */
+let stripePriceId: string;
+
+/*
+ * Items standing before the plan's item - an add-on, say - so the plan's
+ * item is not the first one Stripe lists.
+ */
+let stripeItemsBeforePlanItem: Array<{
+  id: string;
+  price: { id: string };
+  quantity: number;
+}>;
+
 let memberCountSpy: jest.SpyInstance;
 
 interface SeatUpdate {
@@ -153,6 +169,8 @@ beforeEach(() => {
   stripeStatus = "trialing";
   stripeTrialEnd = daysFromNow(14);
   stripeSeats = 1;
+  stripePriceId = PLAN_ID;
+  stripeItemsBeforePlanItem = [];
 
   mockStripe.subscriptions.retrieve = getJestMockFunction().mockImplementation(
     async (): Promise<Stripe.Subscription> => {
@@ -161,7 +179,14 @@ beforeEach(() => {
         status: stripeStatus,
         trial_end: stripeTrialEnd,
         items: {
-          data: [{ id: ITEM_ID, quantity: stripeSeats }],
+          data: [
+            ...stripeItemsBeforePlanItem,
+            {
+              id: ITEM_ID,
+              price: { id: stripePriceId },
+              quantity: stripeSeats,
+            },
+          ],
         },
       } as unknown as Stripe.Subscription;
     },
@@ -172,7 +197,12 @@ beforeEach(() => {
       _subscriptionId: string,
       params: Stripe.SubscriptionUpdateParams,
     ): Promise<Record<string, unknown>> => {
-      stripeSeats = params.items?.[0]?.quantity ?? stripeSeats;
+      const planItem: Stripe.SubscriptionUpdateParams.Item | undefined =
+        params.items?.find((item: Stripe.SubscriptionUpdateParams.Item) => {
+          return item.id === ITEM_ID;
+        });
+
+      stripeSeats = planItem?.quantity ?? stripeSeats;
       return {};
     },
   );
@@ -355,5 +385,188 @@ describe("when the seats already match", () => {
 
     expect(updateCalls()).toHaveLength(0);
     expect(project.paymentProviderSubscriptionSeats).toBe(3);
+  });
+});
+
+describe("a subscription whose price was replaced by hand (a negotiated deal)", () => {
+  /*
+   * The reported case: Enterprise for "20 seats at $240 a seat per year",
+   * entered in Stripe as a $4,800 yearly price per unit. Seat sync then put
+   * the 16 people SCIM provisioned on that price, and the renewal came to
+   * 16 x $4,800 = $76,800. A price OneUptime did not put on the subscription
+   * is left alone: its quantity means whatever the deal says.
+   */
+  const HAND_SET_PRICE_ID: string = "price_hand_set_4800_per_year";
+
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    stripePriceId = HAND_SET_PRICE_ID;
+    stripeStatus = "active";
+    stripeTrialEnd = null;
+    stripeSeats = 16;
+    project.paymentProviderSubscriptionSeats = 16;
+
+    warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => {});
+  });
+
+  test("does not put a new person on the deal's quantity", async () => {
+    await inviteBringingTheProjectTo(17);
+
+    expect(updateCalls()).toHaveLength(0);
+    expect(wasAskedToInvoice()).toBe(false);
+    expect(stripeSeats).toBe(16);
+  });
+
+  test("does not credit the deal when someone leaves either", async () => {
+    await inviteBringingTheProjectTo(15);
+
+    expect(updateCalls()).toHaveLength(0);
+    expect(wasAskedToInvoice()).toBe(false);
+    expect(stripeSeats).toBe(16);
+  });
+
+  test("leaves the deal alone while it is still in its trial", async () => {
+    /*
+     * Last year's deal sat in a trial until its renewal, so every seat
+     * written onto it went unseen until the renewal invoice.
+     */
+    stripeStatus = "trialing";
+    stripeTrialEnd = daysFromNow(300);
+    stripeSeats = 1;
+    project.paymentProviderSubscriptionSeats = 1;
+
+    for (let people: number = 2; people <= 16; people++) {
+      await inviteBringingTheProjectTo(people);
+    }
+
+    expect(updateCalls()).toHaveLength(0);
+    expect(stripeSeats).toBe(1);
+    expect(project.paymentProviderSubscriptionSeats).toBe(16);
+  });
+
+  test("records the count, so the scheduled reconciliation does not ask Stripe again", async () => {
+    await inviteBringingTheProjectTo(17);
+
+    expect(project.paymentProviderSubscriptionSeats).toBe(17);
+
+    // The fifteen-minute sweep, with nobody added since.
+    await inviteBringingTheProjectTo(17);
+
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("looks again at the next change of people, and still leaves the deal alone", async () => {
+    await inviteBringingTheProjectTo(17);
+    await inviteBringingTheProjectTo(18);
+
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledTimes(2);
+    expect(updateCalls()).toHaveLength(0);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(project.paymentProviderSubscriptionSeats).toBe(18);
+  });
+
+  test("says what it left alone, so the deal can be changed by hand", async () => {
+    await inviteBringingTheProjectTo(17);
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    const [message, attributes] = warnSpy.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+
+    expect(message).toContain(SUBSCRIPTION_ID);
+    expect(message).toContain(PLAN_ID);
+    expect(message).toContain(`${HAND_SET_PRICE_ID} x 16`);
+    expect(message).toContain("17 seats");
+    expect(attributes).toEqual(
+      expect.objectContaining({
+        subscriptionId: SUBSCRIPTION_ID,
+        planPriceId: PLAN_ID,
+        seats: 17,
+      }),
+    );
+  });
+
+  test("goes all the way from the invitation hook without an error", async () => {
+    jest.spyOn(TeamMemberService, "refreshTokens").mockResolvedValue(undefined);
+    jest.spyOn(ProductAnalytics, "captureForUser").mockImplementation(() => {});
+    const errorSpy: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation(() => {});
+
+    memberCountSpy.mockResolvedValue(17);
+
+    const invited: TeamMember = new TeamMember(MEMBER_ID);
+    invited.projectId = PROJECT_ID;
+    invited.teamId = TEAM_ID;
+    invited.userId = ObjectID.generate();
+    invited.hasAcceptedInvitation = false;
+
+    const onCreate: OnCreate<TeamMember> = {
+      createBy: {
+        data: invited,
+        props: { isRoot: true, tenantId: PROJECT_ID },
+      },
+      carryForward: null,
+    };
+
+    await (
+      TeamMemberService as unknown as {
+        onCreateSuccess: (
+          onCreate: OnCreate<TeamMember>,
+          createdItem: TeamMember,
+        ) => Promise<TeamMember>;
+      }
+    ).onCreateSuccess(onCreate, invited);
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(updateCalls()).toHaveLength(0);
+    expect(wasAskedToInvoice()).toBe(false);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a subscription with another item ahead of the plan's", () => {
+  beforeEach(() => {
+    stripeItemsBeforePlanItem = [
+      { id: "si_addon_123", price: { id: "price_addon" }, quantity: 1 },
+    ];
+  });
+
+  test("puts the seats on the plan's item, not on the first item Stripe lists", async () => {
+    await inviteBringingTheProjectTo(2);
+
+    expect(updateCalls()).toEqual([
+      [
+        SUBSCRIPTION_ID,
+        {
+          items: [{ id: ITEM_ID, quantity: 2 }],
+          proration_behavior: "none",
+        },
+      ],
+    ]);
+    expect(stripeSeats).toBe(2);
+  });
+
+  test("never sends the other item's id", async () => {
+    stripeStatus = "active";
+    stripeTrialEnd = null;
+
+    await inviteBringingTheProjectTo(3);
+
+    const sentItemIds: Array<string | undefined> = updateCalls().flatMap(
+      (call: [string, Stripe.SubscriptionUpdateParams]) => {
+        return (call[1].items || []).map(
+          (item: Stripe.SubscriptionUpdateParams.Item) => {
+            return item.id;
+          },
+        );
+      },
+    );
+
+    expect(sentItemIds).toEqual([ITEM_ID]);
   });
 });

@@ -42926,6 +42926,7 @@
   "SNMP OID Rate (per second)": "SNMP OID 速率（每秒）",
   "SNMP OID Value": "SNMP OID 值",
   "SNMP Port": "SNMP Port",
+  "SNMP Response Time": "SNMP 回應時間",
   "SNMP Response Time (in ms)": "SNMP 回應時間（毫秒）",
   "SNMP Scan": "SNMP 掃描",
   "SNMP Table": "SNMP Table",
