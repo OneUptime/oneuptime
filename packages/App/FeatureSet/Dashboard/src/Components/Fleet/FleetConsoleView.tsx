@@ -43,6 +43,7 @@ import Dropdown, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import Toggle from "Common/UI/Components/Toggle/Toggle";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
@@ -360,27 +361,16 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
           <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
             {items.length > 0 ? (
               <>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoRefreshEnabled}
-                  data-testid="fleet-auto-refresh-toggle"
-                  onClick={() => {
-                    setAutoRefreshEnabled(!autoRefreshEnabled);
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                    autoRefreshEnabled
-                      ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                      : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      autoRefreshEnabled ? "bg-emerald-500" : "bg-gray-300"
-                    }`}
+                <div className="mr-1 flex items-center">
+                  <Toggle
+                    title={FLEET_CONSOLE_COPY.autoRefreshLabel}
+                    value={autoRefreshEnabled}
+                    dataTestId="fleet-auto-refresh-toggle"
+                    onChange={(value: boolean) => {
+                      setAutoRefreshEnabled(value);
+                    }}
                   />
-                  <span>{translate(FLEET_CONSOLE_COPY.autoRefreshLabel)}</span>
-                </button>
+                </div>
                 <Button
                   title={FLEET_CONSOLE_COPY.refreshButton}
                   buttonStyle={ButtonStyleType.OUTLINE}
