@@ -1,6 +1,6 @@
 # Following Up on a Submission
 
-With **Follow-Ups** on, the people who submit a form can follow what they sent. Each is emailed a private link to their request, where they see its state, read your team's replies, write back with files and add others who should follow it. Your team replies from the page of the incident, alert or maintenance event the form created.
+With **Follow-Ups** on, the people who submit a form can follow what they sent. Each is emailed a private link to their request, where they see its state, read your team's replies, write back with files and add others who should follow it. Every reply from your team, and every change of its state, reaches them by email. Your team replies from the page of the incident, alert or maintenance event the form created.
 
 ## Turn follow-ups on
 
@@ -10,6 +10,7 @@ Open the form's **On Submit** page and switch **Follow-Ups** on. Follow-ups are 
 
 - **An email with their link**, as soon as they submit: to the address they gave, or on a form that asks its visitors to sign in, the address they signed in with. A submission sent without an address has nobody to follow it.
 - **Their request**: its state and number, what they sent, the conversation with your team and the people following it. The thank-you page offers **Open your request** too.
+- **An email when its state changes**: each time your team moves the incident, alert or maintenance event into another state, such as acknowledged or resolved, everybody following is emailed the new state with their link, and the change shows in the conversation. Nothing is sent for the state it starts in.
 - **A way to write back**: a message, files, or both. Files are held to what the form's own file questions take, and each message counts against the form's [rate limits](/docs/forms/sharing-and-security).
 - **A way to add others**: each person added is emailed a link of their own. A request can have at most 20 people following it.
 - **Stop following**: their link stops working, and no more emails come.
@@ -21,13 +22,14 @@ A record a submission created shows a **Follow-Ups** card: the form it came thro
 - **Send Reply** emails your reply to everybody following, and keeps it as your private note on the record.
 - **Add Person** emails somebody a link of their own; **Remove** stops theirs working.
 - What the people following write arrives on the card and as a private note on the record, with their files, so the record's owners are told as they are of any private note.
+- **Changing the record's state** emails everybody following its new state, so a change needs no reply of its own. Write one when there is more to tell them.
 
 ## Who can open a request
 
 - **On a form anybody can open**, whoever holds a person's link. Treat it as you would a password.
 - **On a form that asks its visitors to sign in**, only a signed-in visitor whose address follows the request: a link alone is not enough. They also get **My requests**, every request of the form they follow.
 
-A request is held to the form's own protections: the form must be accepting submissions, on a plan that includes forms, and opened from inside its IP allowlist.
+A request is held to the form's own protections: the form must be accepting submissions, on a plan that includes forms, and opened from inside its IP allowlist. While the project is below that plan, nobody following is emailed when its state changes.
 
 ## Next steps
 

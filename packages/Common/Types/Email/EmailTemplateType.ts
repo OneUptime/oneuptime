@@ -126,6 +126,7 @@ enum EmailTemplateType {
   FormFollowUpStarted = "FormFollowUpStarted.hbs",
   FormFollowUpPersonAdded = "FormFollowUpPersonAdded.hbs",
   FormFollowUpMessage = "FormFollowUpMessage.hbs",
+  FormFollowUpStateChanged = "FormFollowUpStateChanged.hbs",
   SubscriberScheduledMaintenanceEventNoteCreated = "SubscriberScheduledMaintenanceEventNoteCreated.hbs",
   SubscriberScheduledMaintenanceEventNoteUpdated = "SubscriberScheduledMaintenanceEventNoteUpdated.hbs",
   SMTPTest = "SMTPTest.hbs",

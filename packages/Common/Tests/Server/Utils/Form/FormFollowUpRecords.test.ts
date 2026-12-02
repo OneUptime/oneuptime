@@ -1,15 +1,24 @@
 import AlertService from "../../../../Server/Services/AlertService";
 import AlertStateService from "../../../../Server/Services/AlertStateService";
+import AlertStateTimelineService from "../../../../Server/Services/AlertStateTimelineService";
 import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../../Server/Services/IncidentStateService";
+import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
 import ScheduledMaintenanceService from "../../../../Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../../../Server/Services/ScheduledMaintenanceStateService";
+import ScheduledMaintenanceStateTimelineService from "../../../../Server/Services/ScheduledMaintenanceStateTimelineService";
 import {
   FormFollowUpRecordFacts,
   getFormFollowUpRecordKind,
   isFormFollowUpRecordType,
 } from "../../../../Server/Utils/Form/FormFollowUpRecords";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import Color from "../../../../Types/Color";
+import {
+  FORM_FOLLOW_UP_STATE_CHANGE_LIMIT,
+  PublicFormRequestState,
+  PublicFormRequestStateChange,
+} from "../../../../Types/Form/FormFollowUp";
 import FormTargetType from "../../../../Types/Form/FormTargetType";
 import ObjectID from "../../../../Types/ObjectID";
 import { StateListType } from "../../../../Utils/StateListType";
@@ -342,6 +351,439 @@ describe("a state's colour", () => {
         .mockResolvedValue(false as never);
 
       expect((await readFacts(FormTargetType.Incident))?.state?.color).toBe(
+        drawn,
+      );
+    },
+  );
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * A state the record moved into (readState), which the people following are
+ * emailed, and every move the record made (readStateChanges), which their
+ * request's conversation shows - for each of the three records.
+ * ---------------------------------------------------------------------------
+ */
+
+interface RecordList {
+  type: FormTargetType;
+  list: StateListType;
+  // The service the list's states are read from.
+  stateService: unknown;
+  // The service the record's state timeline is read from.
+  timelineService: unknown;
+  // The timeline's column of the record, and of the state.
+  recordColumn: string;
+  stateColumn: string;
+  // Stands in for the list's own rule of a state that is over.
+  closeWhen: (isClosed: boolean) => unknown;
+  // What the rule was asked.
+  closedRuleAsked: (rule: unknown) => void;
+}
+
+const RECORD_LISTS: Array<RecordList> = [
+  {
+    type: FormTargetType.Incident,
+    list: StateListType.IncidentState,
+    stateService: IncidentStateService,
+    timelineService: IncidentStateTimelineService,
+    recordColumn: "incidentId",
+    stateColumn: "incidentState",
+    closeWhen: (isClosed: boolean): unknown => {
+      return jest
+        .spyOn(IncidentStateService, "isResolvedIncidentState")
+        .mockResolvedValue(isClosed as never);
+    },
+    closedRuleAsked: (rule: unknown): void => {
+      expect(rule).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        incidentStateId: STATE_ID,
+      });
+    },
+  },
+  {
+    type: FormTargetType.Alert,
+    list: StateListType.AlertState,
+    stateService: AlertStateService,
+    timelineService: AlertStateTimelineService,
+    recordColumn: "alertId",
+    stateColumn: "alertState",
+    closeWhen: (isClosed: boolean): unknown => {
+      return jest
+        .spyOn(AlertStateService, "isResolvedAlertState")
+        .mockResolvedValue(isClosed as never);
+    },
+    closedRuleAsked: (rule: unknown): void => {
+      expect(rule).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        alertStateId: STATE_ID,
+      });
+    },
+  },
+  {
+    type: FormTargetType.ScheduledMaintenance,
+    list: StateListType.ScheduledMaintenanceState,
+    stateService: ScheduledMaintenanceStateService,
+    timelineService: ScheduledMaintenanceStateTimelineService,
+    recordColumn: "scheduledMaintenanceId",
+    stateColumn: "scheduledMaintenanceState",
+    closeWhen: (isClosed: boolean): unknown => {
+      return jest
+        .spyOn(
+          ScheduledMaintenanceStateService,
+          "getOverScheduledMaintenanceStateIds",
+        )
+        .mockResolvedValue(
+          (isClosed
+            ? [OTHER_STATE_ID, new ObjectID(STATE_ID.toString())]
+            : [OTHER_STATE_ID]) as never,
+        );
+    },
+    closedRuleAsked: (rule: unknown): void => {
+      expect(rule).toHaveBeenCalledWith(PROJECT_ID);
+    },
+  },
+];
+
+type FindOneByArgs = {
+  query: Record<string, unknown>;
+  select: Record<string, unknown>;
+  props: Record<string, unknown>;
+};
+
+type FindByArgs = FindOneByArgs & {
+  sort: Record<string, unknown>;
+  limit: number;
+  skip: number;
+};
+
+const firstCall: <T>(spy: unknown) => T = <T>(spy: unknown): T => {
+  return (spy as { mock: { calls: Array<Array<unknown>> } }).mock
+    .calls[0]![0] as T;
+};
+
+const readState: (
+  type: FormTargetType,
+) => Promise<PublicFormRequestState | null> = (
+  type: FormTargetType,
+): Promise<PublicFormRequestState | null> => {
+  return getFormFollowUpRecordKind(type).readState({
+    projectId: PROJECT_ID,
+    stateId: STATE_ID,
+  });
+};
+
+const readStateChanges: (
+  type: FormTargetType,
+) => Promise<Array<PublicFormRequestStateChange>> = (
+  type: FormTargetType,
+): Promise<Array<PublicFormRequestStateChange>> => {
+  return getFormFollowUpRecordKind(type).readStateChanges(RECORD_ID);
+};
+
+describe.each(RECORD_LISTS)(
+  "the state a $type moved into",
+  (record: RecordList) => {
+    test("is read by its id, in the record's own project, as root - and named as its list's", async () => {
+      const find: unknown = jest
+        .spyOn(record.stateService as never, "findOneBy")
+        .mockResolvedValue({
+          name: "Resolved",
+          color: new Color("#16A34A"),
+        } as never);
+      const rule: unknown = record.closeWhen(true);
+
+      expect(await readState(record.type)).toEqual({
+        name: "Resolved",
+        list: record.list,
+        color: "#16a34a",
+        isClosed: true,
+      });
+
+      const call: FindOneByArgs = firstCall<FindOneByArgs>(find);
+
+      expect(call.query).toEqual({
+        _id: STATE_ID.toString(),
+        projectId: PROJECT_ID,
+      });
+      expect(call.select).toEqual({ name: true, color: true });
+      expect(call.props).toEqual({ isRoot: true });
+      record.closedRuleAsked(rule);
+    });
+
+    test("is open in a state its list's rule does not close", async () => {
+      jest
+        .spyOn(record.stateService as never, "findOneBy")
+        .mockResolvedValue({ name: "Investigating" } as never);
+      record.closeWhen(false);
+
+      expect(await readState(record.type)).toEqual({
+        name: "Investigating",
+        list: record.list,
+        isClosed: false,
+      });
+    });
+
+    test("is nothing once the state is gone - or of another project - and no rule is asked", async () => {
+      jest
+        .spyOn(record.stateService as never, "findOneBy")
+        .mockResolvedValue(null as never);
+      const rule: unknown = record.closeWhen(true);
+
+      expect(await readState(record.type)).toBeNull();
+      expect(rule).not.toHaveBeenCalled();
+    });
+
+    test("is nothing for a state with no name", async () => {
+      jest
+        .spyOn(record.stateService as never, "findOneBy")
+        .mockResolvedValue({ name: "   " } as never);
+      record.closeWhen(false);
+
+      expect(await readState(record.type)).toBeNull();
+    });
+  },
+);
+
+// A timeline row as its service hands it back.
+const rowOf: (data: {
+  stateColumn: string;
+  id?: string | undefined;
+  startsAt?: string | undefined;
+  name?: string | undefined;
+  color?: string | undefined;
+}) => Record<string, unknown> = (data: {
+  stateColumn: string;
+  id?: string | undefined;
+  startsAt?: string | undefined;
+  name?: string | undefined;
+  color?: string | undefined;
+}): Record<string, unknown> => {
+  return {
+    id: data.id ? new ObjectID(data.id) : undefined,
+    startsAt: data.startsAt ? new Date(data.startsAt) : undefined,
+    [data.stateColumn]:
+      data.name === undefined
+        ? undefined
+        : {
+            name: data.name,
+            color: data.color ? new Color(data.color) : undefined,
+          },
+  };
+};
+
+const ROW_IDS: Array<string> = [
+  "a1111111-1111-4111-8111-111111111111",
+  "a2222222-2222-4222-8222-222222222222",
+  "a3333333-3333-4333-8333-333333333333",
+  "a4444444-4444-4444-8444-444444444444",
+];
+
+describe.each(RECORD_LISTS)(
+  "the moves of a $type, from its state timeline",
+  (record: RecordList) => {
+    test("are every state after the one it was created in, oldest first", async () => {
+      // Newest first, as asked.
+      jest.spyOn(record.timelineService as never, "findBy").mockResolvedValue([
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[2],
+          startsAt: "2026-11-28T11:30:00.000Z",
+          name: "Resolved",
+          color: "#16A34A",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[1],
+          startsAt: "2026-11-28T10:05:00.000Z",
+          name: "Acknowledged",
+          color: "#D97706",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[0],
+          startsAt: "2026-11-28T10:00:00.000Z",
+          name: "Created",
+          color: "#DC2626",
+        }),
+      ] as never);
+
+      expect(await readStateChanges(record.type)).toEqual([
+        {
+          id: ROW_IDS[1],
+          changedAt: "2026-11-28T10:05:00.000Z",
+          name: "Acknowledged",
+          list: record.list,
+          color: "#d97706",
+        },
+        {
+          id: ROW_IDS[2],
+          changedAt: "2026-11-28T11:30:00.000Z",
+          name: "Resolved",
+          list: record.list,
+          color: "#16a34a",
+        },
+      ]);
+    });
+
+    test("read the record's own timeline as root, newest first, one row past the limit", async () => {
+      const find: unknown = jest
+        .spyOn(record.timelineService as never, "findBy")
+        .mockResolvedValue([] as never);
+
+      await readStateChanges(record.type);
+
+      const call: FindByArgs = firstCall<FindByArgs>(find);
+
+      expect(call.query).toEqual({ [record.recordColumn]: RECORD_ID });
+      expect(call.sort).toEqual({ startsAt: SortOrder.Descending });
+      expect(call.limit).toBe(FORM_FOLLOW_UP_STATE_CHANGE_LIMIT + 1);
+      expect(call.skip).toBe(0);
+      expect(call.props).toEqual({ isRoot: true });
+      expect(call.select).toEqual({
+        _id: true,
+        startsAt: true,
+        [record.stateColumn]: { name: true, color: true },
+      });
+    });
+
+    test("are none for a record still in the state it was created in, or with no timeline", async () => {
+      const find: unknown = jest
+        .spyOn(record.timelineService as never, "findBy")
+        .mockResolvedValueOnce([
+          rowOf({
+            stateColumn: record.stateColumn,
+            id: ROW_IDS[0],
+            startsAt: "2026-11-28T10:00:00.000Z",
+            name: "Created",
+          }),
+        ] as never)
+        .mockResolvedValueOnce([] as never);
+
+      expect(await readStateChanges(record.type)).toEqual([]);
+      expect(await readStateChanges(record.type)).toEqual([]);
+      expect(find).toHaveBeenCalledTimes(2);
+    });
+
+    test("leave out a row whose state is gone, or that has no time or id", async () => {
+      jest.spyOn(record.timelineService as never, "findBy").mockResolvedValue([
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[3],
+          startsAt: "2026-11-28T12:00:00.000Z",
+          name: "Resolved",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[2],
+          startsAt: "2026-11-28T11:00:00.000Z",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[1],
+          name: "Acknowledged",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          startsAt: "2026-11-28T10:30:00.000Z",
+          name: "Investigating",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[0],
+          startsAt: "2026-11-28T10:00:00.000Z",
+          name: "Created",
+        }),
+      ] as never);
+
+      expect(await readStateChanges(record.type)).toEqual([
+        {
+          id: ROW_IDS[3],
+          changedAt: "2026-11-28T12:00:00.000Z",
+          name: "Resolved",
+          list: record.list,
+        },
+      ]);
+    });
+  },
+);
+
+describe("a record with more moves than a request shows", () => {
+  test("shows the latest of them, oldest first", async () => {
+    const start: number = Date.parse("2026-11-01T00:00:00.000Z");
+
+    // One row past the limit, newest first: what the timeline is asked for.
+    const rows: Array<Record<string, unknown>> = Array.from(
+      { length: FORM_FOLLOW_UP_STATE_CHANGE_LIMIT + 1 },
+      (_value: unknown, index: number): Record<string, unknown> => {
+        const minute: number = FORM_FOLLOW_UP_STATE_CHANGE_LIMIT - index;
+
+        return {
+          id: ObjectID.generate(),
+          startsAt: new Date(start + minute * 60_000),
+          incidentState: { name: `State ${minute}` },
+        };
+      },
+    );
+
+    jest
+      .spyOn(IncidentStateTimelineService, "findBy")
+      .mockResolvedValue(rows as never);
+
+    const moves: Array<PublicFormRequestStateChange> = await readStateChanges(
+      FormTargetType.Incident,
+    );
+
+    expect(moves).toHaveLength(FORM_FOLLOW_UP_STATE_CHANGE_LIMIT);
+    // The oldest row read - one past the limit - is the one left out.
+    expect(moves[0]!.name).toBe("State 1");
+    expect(moves[moves.length - 1]!.name).toBe(
+      `State ${FORM_FOLLOW_UP_STATE_CHANGE_LIMIT}`,
+    );
+
+    const times: Array<number> = moves.map(
+      (move: PublicFormRequestStateChange): number => {
+        return Date.parse(move.changedAt);
+      },
+    );
+
+    expect(
+      [...times].sort((a: number, b: number): number => {
+        return a - b;
+      }),
+    ).toEqual(times);
+  });
+});
+
+describe("a move's colour", () => {
+  test.each([
+    ["a colour in capitals, lowered", "#16A34A", "#16a34a"],
+    ["something that is no colour", "red;background:url(x)", undefined],
+    ["a short colour", "#abc", undefined],
+  ])(
+    "is drawn for %s",
+    async (_name: string, stored: string, drawn: string | undefined) => {
+      jest.spyOn(AlertStateTimelineService, "findBy").mockResolvedValue([
+        {
+          id: new ObjectID(ROW_IDS[1]!),
+          startsAt: new Date("2026-11-28T10:05:00.000Z"),
+          alertState: {
+            name: "Acknowledged",
+            color: {
+              toString: (): string => {
+                return stored;
+              },
+            },
+          },
+        },
+        {
+          id: new ObjectID(ROW_IDS[0]!),
+          startsAt: new Date("2026-11-28T10:00:00.000Z"),
+          alertState: { name: "Created" },
+        },
+      ] as never);
+
+      expect((await readStateChanges(FormTargetType.Alert))[0]!.color).toBe(
         drawn,
       );
     },

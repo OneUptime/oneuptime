@@ -29,6 +29,8 @@ import {
   FormFollowUpAuthor,
   PublicFormMyRequests,
   PublicFormRequest,
+  PublicFormRequestMessage,
+  PublicFormRequestStateChange,
   formatFormFollowUpCredential,
 } from "../../../Types/Form/FormFollowUp";
 import {
@@ -39,8 +41,10 @@ import { JSONObject } from "../../../Types/JSON";
 import { StateListType } from "../../../Utils/StateListType";
 import {
   FormFollowUpView,
+  FormRequestConversationEntry,
   addPersonToFormRequest,
   getFormFollowUpUrl,
+  getFormRequestConversation,
   getFormRequestStateName,
   getSubmissionFollowUpView,
   keepFormFollowUpView,
@@ -533,6 +537,7 @@ describe("readPublicFormRequest", () => {
           files: [{ name: "steps.txt", size: 12 }],
         },
       ],
+      stateChanges: [],
       people: [
         {
           id: FOLLOWER_ID,
@@ -844,5 +849,225 @@ describe("getFormRequestStateName", () => {
         "Resolved",
       ),
     ).toBe("Resolved");
+  });
+});
+
+describe("readPublicFormRequest: the record's moves", () => {
+  test("reads each move into another state: its id, when, the state's name, its list and its colour", () => {
+    const request: PublicFormRequest = readPublicFormRequest(
+      aRequest({
+        stateChanges: [
+          {
+            id: "s1",
+            changedAt: "2026-11-20T10:06:00.000Z",
+            name: " Acknowledged ",
+            list: StateListType.IncidentState,
+            color: "#d97706",
+          },
+          {
+            id: "s2",
+            changedAt: "2026-11-20T11:30:00.000Z",
+            name: "Waiting for the vendor",
+          },
+        ],
+      }),
+    );
+
+    expect(request.stateChanges).toEqual([
+      {
+        id: "s1",
+        changedAt: "2026-11-20T10:06:00.000Z",
+        name: "Acknowledged",
+        list: StateListType.IncidentState,
+        color: "#d97706",
+      },
+      {
+        id: "s2",
+        changedAt: "2026-11-20T11:30:00.000Z",
+        name: "Waiting for the vendor",
+      },
+    ]);
+  });
+
+  test("drops the moves it cannot read, and keeps the rest", () => {
+    const request: PublicFormRequest = readPublicFormRequest(
+      aRequest({
+        stateChanges: [
+          null,
+          "Resolved",
+          ["s0"],
+          { changedAt: "2026-11-20T10:06:00.000Z", name: "No id" },
+          { id: "s1", name: "No date" },
+          { id: "s2", changedAt: "yesterday", name: "Not a date" },
+          { id: "s3", changedAt: "2026-11-20T10:06:00.000Z", name: "   " },
+          { id: "s4", changedAt: "2026-11-20T10:06:00.000Z" },
+          {
+            id: "s5",
+            changedAt: "2026-11-20T10:08:00.000Z",
+            name: "Resolved",
+          },
+        ],
+      }),
+    );
+
+    expect(
+      request.stateChanges.map((change: PublicFormRequestStateChange) => {
+        return change.id;
+      }),
+    ).toEqual(["s5"]);
+  });
+
+  test("draws a move's colour only when it is a colour, and reads only a list it knows", () => {
+    const request: PublicFormRequest = readPublicFormRequest(
+      aRequest({
+        stateChanges: [
+          {
+            id: "s1",
+            changedAt: "2026-11-20T10:06:00.000Z",
+            name: "Resolved",
+            list: "Monitor Status",
+            color: "red;background:url(https://tracker.example/x.png)",
+          },
+        ],
+      }),
+    );
+
+    expect(request.stateChanges).toEqual([
+      { id: "s1", changedAt: "2026-11-20T10:06:00.000Z", name: "Resolved" },
+    ]);
+  });
+
+  test.each([
+    ["no moves at all", undefined],
+    ["moves that are not a list", { s1: "Resolved" }],
+    ["text", "Resolved"],
+  ])("has no moves for %s", (_name: string, stateChanges: unknown) => {
+    expect(
+      readPublicFormRequest(
+        aRequest({ stateChanges: stateChanges as JSONObject }),
+      ).stateChanges,
+    ).toEqual([]);
+  });
+});
+
+describe("getFormRequestConversation", () => {
+  const message: (id: string, createdAt: string) => PublicFormRequestMessage = (
+    id: string,
+    createdAt: string,
+  ): PublicFormRequestMessage => {
+    return {
+      id: id,
+      createdAt: createdAt,
+      author: FormFollowUpAuthor.Team,
+      authorName: "Sam",
+      isYou: false,
+      text: id,
+      files: [],
+    };
+  };
+
+  const move: (
+    id: string,
+    changedAt: string,
+  ) => PublicFormRequestStateChange = (
+    id: string,
+    changedAt: string,
+  ): PublicFormRequestStateChange => {
+    return { id: id, changedAt: changedAt, name: "Resolved" };
+  };
+
+  const idsOf: (
+    entries: Array<FormRequestConversationEntry>,
+  ) => Array<string> = (
+    entries: Array<FormRequestConversationEntry>,
+  ): Array<string> => {
+    return entries.map((entry: FormRequestConversationEntry): string => {
+      return entry.kind === "message"
+        ? `message:${entry.message.id}`
+        : `move:${entry.change.id}`;
+    });
+  };
+
+  test("puts each move where it happened, between the messages, oldest first", () => {
+    expect(
+      idsOf(
+        getFormRequestConversation({
+          messages: [
+            message("m1", "2026-11-20T10:05:00.000Z"),
+            message("m2", "2026-11-20T10:07:00.000Z"),
+            message("m3", "2026-11-20T12:00:00.000Z"),
+          ],
+          stateChanges: [
+            move("s1", "2026-11-20T10:06:00.000Z"),
+            move("s2", "2026-11-20T11:30:00.000Z"),
+          ],
+        }),
+      ),
+    ).toEqual(["message:m1", "move:s1", "message:m2", "move:s2", "message:m3"]);
+  });
+
+  test("puts a move before a message written at the same moment: the reply that explains it comes after", () => {
+    expect(
+      idsOf(
+        getFormRequestConversation({
+          messages: [message("m1", "2026-11-20T10:06:00.000Z")],
+          stateChanges: [move("s1", "2026-11-20T10:06:00.000Z")],
+        }),
+      ),
+    ).toEqual(["move:s1", "message:m1"]);
+  });
+
+  test("keeps the server's order of entries written at the same moment", () => {
+    expect(
+      idsOf(
+        getFormRequestConversation({
+          messages: [
+            message("m1", "2026-11-20T10:06:00.000Z"),
+            message("m2", "2026-11-20T10:06:00.000Z"),
+          ],
+          stateChanges: [
+            move("s1", "2026-11-20T10:06:00.000Z"),
+            move("s2", "2026-11-20T10:06:00.000Z"),
+          ],
+        }),
+      ),
+    ).toEqual(["move:s1", "move:s2", "message:m1", "message:m2"]);
+  });
+
+  test("is the messages alone with no moves, the moves alone with no messages, and nothing with neither", () => {
+    expect(
+      idsOf(
+        getFormRequestConversation({
+          messages: [message("m1", "2026-11-20T10:05:00.000Z")],
+          stateChanges: [],
+        }),
+      ),
+    ).toEqual(["message:m1"]);
+    expect(
+      idsOf(
+        getFormRequestConversation({
+          messages: [],
+          stateChanges: [move("s1", "2026-11-20T10:06:00.000Z")],
+        }),
+      ),
+    ).toEqual(["move:s1"]);
+    expect(
+      getFormRequestConversation({ messages: [], stateChanges: [] }),
+    ).toEqual([]);
+  });
+
+  test("hands back each entry as the server sent it", () => {
+    const sent: PublicFormRequestStateChange = move(
+      "s1",
+      "2026-11-20T10:06:00.000Z",
+    );
+
+    const entries: Array<FormRequestConversationEntry> =
+      getFormRequestConversation({
+        messages: [],
+        stateChanges: [sent],
+      });
+
+    expect(entries).toEqual([{ kind: "stateChange", change: sent }]);
   });
 });

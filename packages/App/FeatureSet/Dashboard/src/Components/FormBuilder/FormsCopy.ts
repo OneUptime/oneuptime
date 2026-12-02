@@ -589,13 +589,13 @@ export const FormsCopy: {
     "Let the people who submit the form follow what they sent, write to your team and add others.",
   followUpsToggle: "Follow-Ups",
   followUpsOn:
-    "Submitters are emailed a private link to what they sent. Your team replies from the record's page.",
+    "Submitters are emailed a private link to what they sent, and are told whenever its state changes. Your team replies from the record's page.",
   followUpsOff:
     "Nothing is sent to the people who submit the form, and nobody can follow what they sent.",
 
   followUpRecordTitle: "Follow-Ups",
   followUpRecordDescription:
-    "The people following this form request are emailed every reply. What they write arrives here and as a private note.",
+    "The people following this form request are emailed every reply, and whenever its state changes. What they write arrives here and as a private note.",
   followUpRecordOff:
     "Follow-ups are off for this form, so nobody is emailed and nobody can write. Turn them on in the form's On Submit page.",
   followUpSubmittedThrough: "Submitted Through",

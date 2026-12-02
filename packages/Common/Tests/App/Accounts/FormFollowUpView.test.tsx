@@ -600,3 +600,170 @@ describe("My requests", () => {
     );
   });
 });
+
+describe("the record's moves in the conversation", () => {
+  const MOVES: Array<JSONObject> = [
+    {
+      id: "s1",
+      changedAt: "2026-11-20T10:06:00.000Z",
+      name: "Acknowledged",
+      list: StateListType.IncidentState,
+      color: "#d97706",
+    },
+    {
+      id: "s2",
+      changedAt: "2026-11-20T11:30:00.000Z",
+      name: "Resolved",
+      list: StateListType.IncidentState,
+      color: "#16a34a",
+    },
+  ];
+
+  // The conversation's entries, by their test ids, top to bottom.
+  function conversationOrder(): Array<string> {
+    return Array.from(screen.getByTestId("form-request-messages").children).map(
+      (entry: Element): string => {
+        return entry.getAttribute("data-testid") || "";
+      },
+    );
+  }
+
+  test("shows each move where it happened, between the messages", async () => {
+    await openRequest(aRequest({ stateChanges: MOVES }));
+
+    expect(conversationOrder()).toEqual([
+      "form-request-message-m1",
+      "form-request-state-change-s1",
+      "form-request-message-m2",
+      "form-request-state-change-s2",
+    ]);
+
+    expect(
+      screen.getByTestId("form-request-state-change-s1"),
+    ).toHaveTextContent("Status changed to Acknowledged");
+    expect(
+      screen.getByTestId("form-request-state-change-s2"),
+    ).toHaveTextContent("Status changed to Resolved");
+  });
+
+  test("dots each move in its state's colour, and a move with none in grey", async () => {
+    await openRequest(
+      aRequest({
+        stateChanges: [
+          MOVES[0]!,
+          {
+            id: "s3",
+            changedAt: "2026-11-20T12:00:00.000Z",
+            name: "Waiting for the vendor",
+          },
+        ],
+      }),
+    );
+
+    // The dot: drawn for the eye only, the words say the state.
+    const dotOf: (id: string) => Element = (id: string): Element => {
+      return screen
+        .getByTestId(`form-request-state-change-${id}`)
+        .querySelector('[aria-hidden="true"]')!;
+    };
+
+    expect(dotOf("s1")).toHaveStyle({ backgroundColor: "#d97706" });
+    expect(dotOf("s3")).not.toHaveAttribute("style");
+    expect(dotOf("s3")).toHaveClass("bg-gray-400");
+  });
+
+  test("names OneUptime's own state in the reader's language, and the project's own as written", async () => {
+    await i18n.changeLanguage("de");
+
+    await openRequest(
+      aRequest({
+        stateChanges: [
+          MOVES[1]!,
+          {
+            id: "s3",
+            changedAt: "2026-11-20T12:00:00.000Z",
+            name: "Waiting for the vendor",
+            list: StateListType.IncidentState,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      screen.getByTestId("form-request-state-change-s2"),
+    ).toHaveTextContent("Status auf Behoben geändert");
+    expect(
+      screen.getByTestId("form-request-state-change-s3"),
+    ).toHaveTextContent("Status auf Waiting for the vendor geändert");
+  });
+
+  test("a request that has only moved shows its moves, not the note that nobody has written", async () => {
+    await openRequest(aRequest({ messages: [], stateChanges: [MOVES[0]!] }));
+
+    expect(screen.queryByTestId("form-request-no-messages")).toBeNull();
+    expect(conversationOrder()).toEqual(["form-request-state-change-s1"]);
+  });
+
+  test("a request that has neither moved nor been written to says nobody has written yet", async () => {
+    await openRequest(aRequest({ messages: [], stateChanges: [] }));
+
+    expect(screen.getByTestId("form-request-no-messages")).toHaveTextContent(
+      "No messages yet.",
+    );
+  });
+
+  test("a move the page cannot read is left out, and the others are drawn", async () => {
+    await openRequest(
+      aRequest({
+        stateChanges: [{ id: "broken", name: "Resolved" }, MOVES[0]!],
+      }),
+    );
+
+    expect(screen.queryByTestId("form-request-state-change-broken")).toBeNull();
+    expect(
+      screen.getByTestId("form-request-state-change-s1"),
+    ).toBeInTheDocument();
+  });
+
+  test("tells the people following that they are emailed when the status changes too", async () => {
+    await openRequest();
+
+    expect(screen.getByText(/or its status changes\./)).toBeInTheDocument();
+  });
+
+  test("a reply keeps the moves the server answers with", async () => {
+    await openRequest(aRequest({ stateChanges: [MOVES[0]!] }));
+
+    server.on(HTTPMethod.POST, REPLY_URL, [
+      {
+        status: 200,
+        data: aRequest({
+          stateChanges: MOVES,
+          messages: [
+            {
+              id: "m3",
+              createdAt: "2026-11-20T12:00:00.000Z",
+              author: FormFollowUpAuthor.Requester,
+              authorName: "Jane",
+              isYou: true,
+              text: "It is back.",
+              files: [],
+            },
+          ],
+        }),
+      },
+    ]);
+
+    fireEvent.change(screen.getByTestId("form-request-reply-message"), {
+      target: { value: "It is back." },
+    });
+
+    await click(screen.getByRole("button", { name: "Send" }));
+
+    expect(conversationOrder()).toEqual([
+      "form-request-state-change-s1",
+      "form-request-state-change-s2",
+      "form-request-message-m3",
+    ]);
+  });
+});

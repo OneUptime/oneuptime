@@ -1,22 +1,34 @@
 import AlertInternalNoteService from "../../Services/AlertInternalNoteService";
 import AlertService from "../../Services/AlertService";
 import AlertStateService from "../../Services/AlertStateService";
+import AlertStateTimelineService from "../../Services/AlertStateTimelineService";
 import IncidentInternalNoteService from "../../Services/IncidentInternalNoteService";
 import IncidentService from "../../Services/IncidentService";
 import IncidentStateService from "../../Services/IncidentStateService";
+import IncidentStateTimelineService from "../../Services/IncidentStateTimelineService";
 import ScheduledMaintenanceInternalNoteService from "../../Services/ScheduledMaintenanceInternalNoteService";
 import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../Services/ScheduledMaintenanceStateService";
+import ScheduledMaintenanceStateTimelineService from "../../Services/ScheduledMaintenanceStateTimelineService";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertInternalNote from "../../../Models/DatabaseModels/AlertInternalNote";
+import AlertState from "../../../Models/DatabaseModels/AlertState";
+import AlertStateTimeline from "../../../Models/DatabaseModels/AlertStateTimeline";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentInternalNote from "../../../Models/DatabaseModels/IncidentInternalNote";
+import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceInternalNote from "../../../Models/DatabaseModels/ScheduledMaintenanceInternalNote";
+import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
+import ScheduledMaintenanceStateTimeline from "../../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import {
+  FORM_FOLLOW_UP_STATE_CHANGE_LIMIT,
   FormFollowUpStateList,
   PublicFormRequestState,
+  PublicFormRequestStateChange,
 } from "../../../Types/Form/FormFollowUp";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import ObjectID from "../../../Types/ObjectID";
@@ -39,6 +51,18 @@ import { StateListType } from "../../../Utils/StateListType";
  *  - readFacts reads, as root, what the people following the request are
  *    told about the record: its state's name and color, whether it is
  *    over, and its number - or null once the record is gone.
+ *  - readState reads, as root, one state of the record's list the way
+ *    readFacts reads the record's own: the state a change moved it into,
+ *    which the people following are emailed (FormFollowUp.
+ *    tellOfStateChange) - or null for a state that is gone.
+ *  - readStateChanges reads, as root, every state the record moved into
+ *    after the one it was created in, oldest first - the latest
+ *    FORM_FOLLOW_UP_STATE_CHANGE_LIMIT of them - from its state timeline,
+ *    the one record of its moves: a row filled in back in the timeline, or
+ *    deleted from it, reads as the timeline does.
+ *
+ * Whether a state is over is decided once for each list, by its own rule
+ * (isClosedState), for readFacts and readState alike.
  *
  * Keyed by FormTargetType, so a new target is a compile error here until it
  * says how its records are read.
@@ -64,6 +88,13 @@ export interface FormFollowUpRecordKind {
     props: DatabaseCommonInteractionProps;
   }) => Promise<void>;
   readFacts: (id: ObjectID) => Promise<FormFollowUpRecordFacts | null>;
+  readState: (data: {
+    projectId: ObjectID;
+    stateId: ObjectID;
+  }) => Promise<PublicFormRequestState | null>;
+  readStateChanges: (
+    id: ObjectID,
+  ) => Promise<Array<PublicFormRequestStateChange>>;
 }
 
 /*
@@ -129,6 +160,113 @@ const toRequestState: (data: {
   }
 
   return state;
+};
+
+// One row of a record's state timeline, as readStateChanges reads it.
+interface StateTimelineRow {
+  id?: ObjectID | null | undefined;
+  startsAt?: Date | undefined;
+  state?: StateLike | undefined;
+}
+
+/*
+ * A record's moves into another state, from its timeline read newest first
+ * and one row past FORM_FOLLOW_UP_STATE_CHANGE_LIMIT: oldest first, without
+ * the oldest row read. When the whole timeline was read, that row is the
+ * state the record was created in, which is no move; when it was not, it is
+ * the one past the limit. A row whose state or time cannot be read - its
+ * state deleted since - is left out.
+ */
+const toStateChanges: (data: {
+  rows: Array<StateTimelineRow>;
+  list: FormFollowUpStateList;
+}) => Array<PublicFormRequestStateChange> = (data: {
+  rows: Array<StateTimelineRow>;
+  list: FormFollowUpStateList;
+}): Array<PublicFormRequestStateChange> => {
+  const changes: Array<PublicFormRequestStateChange> = [];
+
+  for (const row of [...data.rows].reverse().slice(1)) {
+    const name: string = (row.state?.name || "").trim();
+    const id: string = row.id ? row.id.toString() : "";
+    const startsAt: Date | undefined = row.startsAt
+      ? new Date(row.startsAt)
+      : undefined;
+
+    if (!name || !id || !startsAt || Number.isNaN(startsAt.getTime())) {
+      continue;
+    }
+
+    const change: PublicFormRequestStateChange = {
+      id: id,
+      changedAt: startsAt.toISOString(),
+      name: name,
+      list: data.list,
+    };
+
+    const color: string = row.state?.color ? row.state.color.toString() : "";
+
+    if (STATE_COLOR.test(color)) {
+      change.color = color.toLowerCase();
+    }
+
+    changes.push(change);
+  }
+
+  return changes;
+};
+
+/*
+ * Whether a state is over, by each list's own rule - never by a flag read
+ * on its own:
+ *
+ *  - an incident's or an alert's when the project's rule says it is
+ *    resolved (Common/Utils/ResolvedState): a state of the project's own
+ *    placed after Resolved ("Closed") too;
+ *  - a maintenance event's when the project's events are over in it
+ *    (ScheduledMaintenanceStartUtil.hasEnded): ended, completed, or a state
+ *    of the project's own after Ended ("Reviewing").
+ */
+const isClosedIncidentState: (data: {
+  projectId: ObjectID;
+  stateId: ObjectID;
+}) => Promise<boolean> = async (data: {
+  projectId: ObjectID;
+  stateId: ObjectID;
+}): Promise<boolean> => {
+  return await IncidentStateService.isResolvedIncidentState({
+    projectId: data.projectId,
+    incidentStateId: data.stateId,
+  });
+};
+
+const isClosedAlertState: (data: {
+  projectId: ObjectID;
+  stateId: ObjectID;
+}) => Promise<boolean> = async (data: {
+  projectId: ObjectID;
+  stateId: ObjectID;
+}): Promise<boolean> => {
+  return await AlertStateService.isResolvedAlertState({
+    projectId: data.projectId,
+    alertStateId: data.stateId,
+  });
+};
+
+const isClosedScheduledMaintenanceState: (data: {
+  projectId: ObjectID;
+  stateId: ObjectID;
+}) => Promise<boolean> = async (data: {
+  projectId: ObjectID;
+  stateId: ObjectID;
+}): Promise<boolean> => {
+  return (
+    await ScheduledMaintenanceStateService.getOverScheduledMaintenanceStateIds(
+      data.projectId,
+    )
+  ).some((overId: ObjectID): boolean => {
+    return overId.toString() === data.stateId.toString();
+  });
 };
 
 const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
@@ -206,9 +344,9 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
       // Resolved by the project's own rule, a state placed after Resolved too.
       const isClosed: boolean =
         incident.projectId && incident.currentIncidentStateId
-          ? await IncidentStateService.isResolvedIncidentState({
+          ? await isClosedIncidentState({
               projectId: incident.projectId,
-              incidentStateId: incident.currentIncidentStateId,
+              stateId: incident.currentIncidentStateId,
             })
           : false;
 
@@ -223,6 +361,54 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
           number: incident.incidentNumber,
         }),
       };
+    },
+    readState: async (data: {
+      projectId: ObjectID;
+      stateId: ObjectID;
+    }): Promise<PublicFormRequestState | null> => {
+      const state: IncidentState | null = await IncidentStateService.findOneBy({
+        query: { _id: data.stateId.toString(), projectId: data.projectId },
+        select: { name: true, color: true },
+        props: { isRoot: true },
+      });
+
+      if (!state) {
+        return null;
+      }
+
+      return toRequestState({
+        state: state,
+        list: StateListType.IncidentState,
+        isClosed: await isClosedIncidentState(data),
+      });
+    },
+    readStateChanges: async (
+      id: ObjectID,
+    ): Promise<Array<PublicFormRequestStateChange>> => {
+      const rows: Array<IncidentStateTimeline> =
+        await IncidentStateTimelineService.findBy({
+          query: { incidentId: id },
+          select: {
+            _id: true,
+            startsAt: true,
+            incidentState: { name: true, color: true },
+          },
+          sort: { startsAt: SortOrder.Descending },
+          limit: FORM_FOLLOW_UP_STATE_CHANGE_LIMIT + 1,
+          skip: 0,
+          props: { isRoot: true },
+        });
+
+      return toStateChanges({
+        rows: rows.map((row: IncidentStateTimeline): StateTimelineRow => {
+          return {
+            id: row.id,
+            startsAt: row.startsAt,
+            state: row.incidentState,
+          };
+        }),
+        list: StateListType.IncidentState,
+      });
     },
   },
   [FormTargetType.Alert]: {
@@ -299,9 +485,9 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
       // Resolved by the project's own rule, a state placed after Resolved too.
       const isClosed: boolean =
         alert.projectId && alert.currentAlertStateId
-          ? await AlertStateService.isResolvedAlertState({
+          ? await isClosedAlertState({
               projectId: alert.projectId,
-              alertStateId: alert.currentAlertStateId,
+              stateId: alert.currentAlertStateId,
             })
           : false;
 
@@ -316,6 +502,54 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
           number: alert.alertNumber,
         }),
       };
+    },
+    readState: async (data: {
+      projectId: ObjectID;
+      stateId: ObjectID;
+    }): Promise<PublicFormRequestState | null> => {
+      const state: AlertState | null = await AlertStateService.findOneBy({
+        query: { _id: data.stateId.toString(), projectId: data.projectId },
+        select: { name: true, color: true },
+        props: { isRoot: true },
+      });
+
+      if (!state) {
+        return null;
+      }
+
+      return toRequestState({
+        state: state,
+        list: StateListType.AlertState,
+        isClosed: await isClosedAlertState(data),
+      });
+    },
+    readStateChanges: async (
+      id: ObjectID,
+    ): Promise<Array<PublicFormRequestStateChange>> => {
+      const rows: Array<AlertStateTimeline> =
+        await AlertStateTimelineService.findBy({
+          query: { alertId: id },
+          select: {
+            _id: true,
+            startsAt: true,
+            alertState: { name: true, color: true },
+          },
+          sort: { startsAt: SortOrder.Descending },
+          limit: FORM_FOLLOW_UP_STATE_CHANGE_LIMIT + 1,
+          skip: 0,
+          props: { isRoot: true },
+        });
+
+      return toStateChanges({
+        rows: rows.map((row: AlertStateTimeline): StateTimelineRow => {
+          return {
+            id: row.id,
+            startsAt: row.startsAt,
+            state: row.alertState,
+          };
+        }),
+        list: StateListType.AlertState,
+      });
     },
   },
   [FormTargetType.ScheduledMaintenance]: {
@@ -399,12 +633,9 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
         event.currentScheduledMaintenanceStateId;
       const isClosed: boolean =
         event.projectId && stateId
-          ? (
-              await ScheduledMaintenanceStateService.getOverScheduledMaintenanceStateIds(
-                event.projectId,
-              )
-            ).some((overId: ObjectID): boolean => {
-              return overId.toString() === stateId.toString();
+          ? await isClosedScheduledMaintenanceState({
+              projectId: event.projectId,
+              stateId: stateId,
             })
           : false;
 
@@ -419,6 +650,57 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
           number: event.scheduledMaintenanceNumber,
         }),
       };
+    },
+    readState: async (data: {
+      projectId: ObjectID;
+      stateId: ObjectID;
+    }): Promise<PublicFormRequestState | null> => {
+      const state: ScheduledMaintenanceState | null =
+        await ScheduledMaintenanceStateService.findOneBy({
+          query: { _id: data.stateId.toString(), projectId: data.projectId },
+          select: { name: true, color: true },
+          props: { isRoot: true },
+        });
+
+      if (!state) {
+        return null;
+      }
+
+      return toRequestState({
+        state: state,
+        list: StateListType.ScheduledMaintenanceState,
+        isClosed: await isClosedScheduledMaintenanceState(data),
+      });
+    },
+    readStateChanges: async (
+      id: ObjectID,
+    ): Promise<Array<PublicFormRequestStateChange>> => {
+      const rows: Array<ScheduledMaintenanceStateTimeline> =
+        await ScheduledMaintenanceStateTimelineService.findBy({
+          query: { scheduledMaintenanceId: id },
+          select: {
+            _id: true,
+            startsAt: true,
+            scheduledMaintenanceState: { name: true, color: true },
+          },
+          sort: { startsAt: SortOrder.Descending },
+          limit: FORM_FOLLOW_UP_STATE_CHANGE_LIMIT + 1,
+          skip: 0,
+          props: { isRoot: true },
+        });
+
+      return toStateChanges({
+        rows: rows.map(
+          (row: ScheduledMaintenanceStateTimeline): StateTimelineRow => {
+            return {
+              id: row.id,
+              startsAt: row.startsAt,
+              state: row.scheduledMaintenanceState,
+            };
+          },
+        ),
+        list: StateListType.ScheduledMaintenanceState,
+      });
     },
   },
 };

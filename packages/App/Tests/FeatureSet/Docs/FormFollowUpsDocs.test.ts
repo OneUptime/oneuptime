@@ -1,6 +1,7 @@
 import FormsCopy from "../../../FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import Form from "Common/Models/DatabaseModels/Form";
+import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { FORM_FOLLOW_UP_MAX_PEOPLE } from "Common/Types/Form/FormFollowUp";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -17,6 +18,9 @@ import path from "path";
  *   - on for every new form, off for a form made before follow-ups existed:
  *     the model's default, and what the migration does to the forms there;
  *   - the card on the page of each record a form can create;
+ *   - the email everybody following gets when the record's state changes:
+ *     the template the server sends, every state timeline of a record a
+ *     form can create sending it, and the card saying so too;
  *   - in every docs language, and linked from every other Forms page.
  *
  * The Dashboard's pages are React components, which App tests never
@@ -40,6 +44,12 @@ const RECORD_PAGES: Array<string> = [
   "Incidents/View/Index.tsx",
   "Alerts/View/Index.tsx",
   "ScheduledMaintenanceEvents/View/Index.tsx",
+];
+// The state timeline of each record a form can create.
+const STATE_TIMELINE_SERVICES: Array<string> = [
+  "IncidentStateTimelineService.ts",
+  "AlertStateTimelineService.ts",
+  "ScheduledMaintenanceStateTimelineService.ts",
 ];
 
 const PAGE: string = "forms/follow-ups";
@@ -164,6 +174,70 @@ describe("Following Up on a Submission", () => {
         mounted: source.includes("<FormFollowUpRecordCard"),
       }).toEqual({ page, mounted: true });
     }
+  });
+
+  it("says everybody following is emailed when the record's state changes, as the server does", () => {
+    const gets: string = sectionOf("What the person who submits gets");
+
+    expect(gets).toContain("**An email when its state changes**");
+    expect(gets).toContain("Nothing is sent for the state it starts in.");
+    expect(english).toContain(
+      "Every reply from your team, and every change of its state, reaches them by email.",
+    );
+
+    // The email the server sends for it.
+    expect(
+      fs.existsSync(
+        path.join(
+          PACKAGES_DIR,
+          "App/FeatureSet/Notification/Templates",
+          EmailTemplateType.FormFollowUpStateChanged,
+        ),
+      ),
+    ).toBe(true);
+
+    // Sent by the state timeline of every record a form can create.
+    for (const service of STATE_TIMELINE_SERVICES) {
+      const source: string = fs.readFileSync(
+        path.join(PACKAGES_DIR, "Common/Server/Services", service),
+        "utf8",
+      );
+
+      expect({
+        service,
+        tells: source.includes("FormFollowUp.tellOfStateChangeInBackground("),
+      }).toEqual({ service, tells: true });
+    }
+  });
+
+  it("tells the team a change of state reaches everybody following, as the card does", () => {
+    expect(sectionOf("Reply from the record's page")).toContain(
+      "**Changing the record's state** emails everybody following its new state",
+    );
+    expect(FormsCopy.followUpRecordDescription).toContain(
+      "whenever its state changes",
+    );
+    expect(FormsCopy.followUpsOn).toContain("whenever its state changes");
+  });
+
+  it("says nobody is emailed of a change while the project is below the plan, as the server reads it", () => {
+    expect(sectionOf("Who can open a request")).toContain(
+      "While the project is below that plan, nobody following is emailed when its state changes.",
+    );
+
+    const source: string = fs.readFileSync(
+      path.join(PACKAGES_DIR, "Common/Server/Utils/Form/FormFollowUp.ts"),
+      "utf8",
+    );
+    const tell: string = source.slice(
+      source.indexOf("public static async tellOfStateChange("),
+    );
+
+    expect(tell).toContain("FormService.isProjectOnPlan(data.projectId)");
+    // A form that takes no new requests still tells how the ones it took end.
+    expect(tell.slice(0, tell.indexOf("let emailed"))).not.toContain(
+      "isEnabled",
+    );
   });
 
   it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
