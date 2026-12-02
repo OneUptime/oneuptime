@@ -34,7 +34,7 @@ interface SwipeableCardProps {
 }
 
 const SWIPE_THRESHOLD: number = 80;
-const MAX_SWIPE: number = 120;
+const MAX_SWIPE: number = 148;
 
 export default function SwipeableCard({
   children,
@@ -84,6 +84,15 @@ export default function SwipeableCard({
         _: GestureResponderEvent,
         gestureState: PanResponderGestureState,
       ) => {
+        if (!leftActionRef.current && !rightActionRef.current) {
+          return false;
+        }
+        if (gestureState.dx < 0 && !rightActionRef.current) {
+          return false;
+        }
+        if (gestureState.dx > 0 && !leftActionRef.current) {
+          return false;
+        }
         return Math.abs(gestureState.dx) > 10 && Math.abs(gestureState.dy) < 20;
       },
       onPanResponderMove: (
@@ -204,7 +213,7 @@ export default function SwipeableCard({
   };
 
   return (
-    <View style={{ overflow: "hidden" }}>
+    <View style={{ overflow: "visible" }}>
       {/* Background actions */}
       {leftAction ? renderAction(leftAction, "left") : null}
       {rightAction ? renderAction(rightAction, "right") : null}
