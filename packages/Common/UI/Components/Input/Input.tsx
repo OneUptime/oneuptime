@@ -836,7 +836,13 @@ const Input: FunctionComponent<ComponentProps> = (
                     return;
                   }
 
-                  if (event.key === "Enter") {
+                  if (
+                    event.key === "Enter" &&
+                    !event.metaKey &&
+                    !event.ctrlKey &&
+                    !event.altKey &&
+                    !event.nativeEvent?.isComposing
+                  ) {
                     props.onEnterPress?.();
                   }
                 }
