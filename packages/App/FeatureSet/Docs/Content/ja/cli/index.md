@@ -124,8 +124,9 @@ oneuptime resources
 | `--api-key <key>` | このコマンドで使う API キー(保存したキーの代わり) |
 | `--url <url>` | このコマンドで使う OneUptime のアドレス |
 | `--context <name>` | このコマンドで使う保存済みコンテキスト(現在のコンテキストの代わり) |
-| `-o, --output <format>` | `table`、`json`、`wide`: [出力形式](/docs/cli/output-formats)を参照 |
+| `-o, --output <format>` | `table`、`json`、`wide`, `yaml`: [出力形式](/docs/cli/output-formats)を参照 |
 | `--json` | `-o json` と同じです |
+| `-q, --quiet` | 各行にリソース ID のみを出力します |
 | `--no-color` | 色なしで出力します |
 | `-V, --version` | CLI のバージョンを表示します |
 | `-h, --help` | コマンドのヘルプを表示します |

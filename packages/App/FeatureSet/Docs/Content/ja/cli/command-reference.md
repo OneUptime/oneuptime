@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | このコマンドで使う API キー | `ONEUPTIME_API_KEY`、次にコンテキストのキー |
 | `--url <url>` | このコマンドで使う OneUptime のアドレス | `ONEUPTIME_URL`、次にコンテキストの URL |
 | `--context <name>` | このコマンドで使う保存済みコンテキスト | 現在のコンテキスト |
-| `-o, --output <format>` | `json`、`table`、`wide` | ターミナルでは `table`、パイプでは `json` |
+| `-o, --output <format>` | `json`、`table`、`wide`、または `yaml` | ターミナルでは `table`、パイプでは `json` |
 | `--json` | `-o json` と同じです | |
+| `-q, --quiet` | 各行にリソース ID のみを出力します | |
 | `--no-color` | 色なしで出力します | 色あり(`NO_COLOR` が設定されていない場合) |
 | `-V, --version` | CLI のバージョンを表示します | |
 | `-h, --help` | コマンドのヘルプを表示します | |

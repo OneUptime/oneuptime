@@ -24,11 +24,12 @@ flowchart TB
 | `table` | En tabell med upp till sex kolumner; en post som en rad per fält | Att läsa i en terminal |
 | `json` | Svaret som OneUptime skickade det, indraget med två mellanslag | Skript, `jq` och filer |
 | `wide` | En tabell med en kolumn för varje fält | Att jämföra många fält på en gång |
+| `yaml` | Svaret som YAML | Konfigurationsfiler och läsbar automatisering |
 
 `-o` och `--json` fungerar på varje kommando, var som helst på kommandoraden. Ett kommando som skriver ut poster väljer sitt format som diagrammet visar. Ett kommando vars svar är en mening, till exempel `delete` eller `acknowledge`, skriver ut meningen, både i en terminal och i en pipe, om inte `-o json` eller `--json` ber om JSON. Alla andra värden för `-o` avvisas innan en begäran skickas:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Tabell

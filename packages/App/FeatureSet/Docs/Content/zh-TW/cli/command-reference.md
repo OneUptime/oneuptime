@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | 此命令使用的 API 金鑰 | `ONEUPTIME_API_KEY`，然後是情境的金鑰 |
 | `--url <url>` | 此命令使用的 OneUptime 位址 | `ONEUPTIME_URL`，然後是情境的 URL |
 | `--context <name>` | 此命令使用的已儲存情境 | 目前情境 |
-| `-o, --output <format>` | `json`、`table` 或 `wide` | 終端機中為 `table`，管道中為 `json` |
+| `-o, --output <format>` | `json`、`table`、`wide` 或 `yaml` | 終端機中為 `table`，管道中為 `json` |
 | `--json` | 等同於 `-o json` | |
+| `-q, --quiet` | 僅輸出資源 ID，每行一個 | |
 | `--no-color` | 不帶顏色地印出 | 帶顏色，除非設定了 `NO_COLOR` |
 | `-V, --version` | 印出 CLI 的版本 | |
 | `-h, --help` | 顯示命令的說明 | |

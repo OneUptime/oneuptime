@@ -923,12 +923,12 @@ describe("ResourceCommands", () => {
       });
 
       it.each([
-        { argv: ["-o", "yaml", "incident", "list"] },
-        { argv: ["incident", "list", "-o", "yaml"] },
-        { argv: ["incident", "get", "test-id-123", "--output", "yaml"] },
-        { argv: ["incident", "count", "--output=yaml"] },
-        { argv: ["resources", "-o", "yaml"] },
-        { argv: ["context", "list", "-o", "yaml"] },
+        { argv: ["-o", "xml", "incident", "list"] },
+        { argv: ["incident", "list", "-o", "xml"] },
+        { argv: ["incident", "get", "test-id-123", "--output", "xml"] },
+        { argv: ["incident", "count", "--output=xml"] },
+        { argv: ["resources", "-o", "xml"] },
+        { argv: ["context", "list", "-o", "xml"] },
       ])(
         "rejects an unknown output format for $argv",
         async ({ argv }: { argv: string[] }) => {
@@ -945,12 +945,124 @@ describe("ResourceCommands", () => {
             program.parseAsync(["node", "test", ...argv]),
           ).rejects.toMatchObject({ code: "commander.invalidArgument" });
           expect(errors.join("")).toContain(
-            "Allowed choices are json, table, wide.",
+            "Allowed choices are json, table, wide, yaml.",
           );
           expect(mockExecuteApiRequest).not.toHaveBeenCalled();
           expect(consoleLogSpy).not.toHaveBeenCalled();
         },
       );
+
+      it("prints YAML output when -o yaml is specified on list", async () => {
+        setStdoutIsTTY(true);
+        mockExecuteApiRequest.mockResolvedValue({
+          data: [{ _id: "inc-1", title: "Latency spike" }],
+        });
+
+        await buildProgram().parseAsync([
+          "node",
+          "test",
+          "incident",
+          "list",
+          "-o",
+          "yaml",
+        ]);
+
+        const out: string = String(consoleLogSpy.mock.calls[0][0]);
+        expect(out).toContain("- _id: inc-1");
+        expect(out).toContain("  title: Latency spike");
+      });
+
+      it("prints newline-delimited IDs with -q / --quiet on list and nothing on empty list", async () => {
+        setStdoutIsTTY(true);
+        mockExecuteApiRequest.mockResolvedValueOnce({
+          data: [
+            { _id: "inc-1", title: "One" },
+            { _id: "inc-2", title: "Two" },
+          ],
+        });
+
+        await buildProgram().parseAsync([
+          "node",
+          "test",
+          "incident",
+          "list",
+          "-q",
+        ]);
+
+        expect(consoleLogSpy).toHaveBeenCalledWith("inc-1\ninc-2");
+
+        consoleLogSpy.mockClear();
+        mockExecuteApiRequest.mockResolvedValueOnce({ data: [] });
+
+        await buildProgram().parseAsync([
+          "node",
+          "test",
+          "incident",
+          "list",
+          "--quiet",
+        ]);
+
+        expect(consoleLogSpy).not.toHaveBeenCalled();
+      });
+
+      it("updates a stderr TTY spinner with live fetched count during list --all", async () => {
+        const originalStderrTTY: boolean | undefined = process.stderr.isTTY;
+        const originalNoColor: string | undefined = process.env["NO_COLOR"];
+        delete process.env["NO_COLOR"];
+        Object.defineProperty(process.stderr, "isTTY", {
+          value: true,
+          writable: true,
+          configurable: true,
+        });
+        const stderrWriteSpy: jest.SpyInstance = jest
+          .spyOn(process.stderr, "write")
+          .mockImplementation(() => {
+            return true;
+          });
+
+        try {
+          setStdoutIsTTY(true);
+          const pageOne: Array<{ _id: string; title: string }> = Array.from(
+            { length: 100 },
+            (_unused: unknown, i: number) => {
+              return { _id: `inc-${i}`, title: `Incident ${i}` };
+            },
+          );
+          const pageTwo: Array<{ _id: string; title: string }> = [
+            { _id: "inc-100", title: "Incident 100" },
+          ];
+
+          mockExecuteApiRequest
+            .mockResolvedValueOnce({ data: pageOne })
+            .mockResolvedValueOnce({ data: pageTwo });
+
+          await buildProgram().parseAsync([
+            "node",
+            "test",
+            "incident",
+            "list",
+            "--all",
+          ]);
+
+          const written: string = stderrWriteSpy.mock.calls
+            .map((c: Array<unknown>): string => {
+              return String(c[0]);
+            })
+            .join("");
+          expect(written).toContain("100 fetched");
+          expect(written).toContain("101 fetched");
+        } finally {
+          stderrWriteSpy.mockRestore();
+          Object.defineProperty(process.stderr, "isTTY", {
+            value: originalStderrTTY,
+            writable: true,
+            configurable: true,
+          });
+          if (originalNoColor !== undefined) {
+            process.env["NO_COLOR"] = originalNoColor;
+          }
+        }
+      });
     });
 
     describe("credential resolution in commands", () => {

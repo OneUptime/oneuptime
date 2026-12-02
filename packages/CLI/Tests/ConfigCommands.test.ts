@@ -238,6 +238,15 @@ describe("ConfigCommands", () => {
         apiUrl: "https://interactive.example.com",
         apiKey: "prompted-secret-key",
       });
+      // Prints verified connection details after interactive login
+      const printed: Array<string> = consoleLogSpy.mock.calls.map(
+        (call: Array<unknown>): string => {
+          return String(call[0]);
+        },
+      );
+      expect(printed).toContain("Context: default");
+      expect(printed).toContain("Host:    https://interactive.example.com");
+      expect(printed).toContain("Project: Acme (proj-1)");
     });
 
     it("uses ONEUPTIME_API_KEY and ONEUPTIME_URL without positional arguments", async () => {
@@ -437,11 +446,39 @@ describe("ConfigCommands", () => {
       expect(current!.name).toBe("b");
     });
 
-    it("should handle non-existent context", async () => {
+    it("should handle non-existent context with hint and JSON error envelope", async () => {
       const program: Command = createProgram();
       await program.parseAsync(["node", "test", "context", "use", "nope"]);
 
       expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(
+        consoleErrorSpy.mock.calls.some((call: Array<unknown>): boolean => {
+          return String(call[0]).includes("oneuptime context list");
+        }),
+      ).toBe(true);
+
+      consoleErrorSpy.mockClear();
+      exitSpy.mockClear();
+      const origArgv: Array<string> = [...process.argv];
+      process.argv = ["node", "test", "context", "use", "nope", "--json"];
+
+      try {
+        await createProgram().parseAsync([
+          "node",
+          "test",
+          "context",
+          "use",
+          "nope",
+          "--json",
+        ]);
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        const envelope: { error: { message: string; hint: string } } =
+          JSON.parse(String(consoleErrorSpy.mock.calls[0][0]));
+        expect(envelope.error.message).toBe('Context "nope" does not exist.');
+        expect(envelope.error.hint).toContain("oneuptime context list");
+      } finally {
+        process.argv = origArgv;
+      }
     });
   });
 
@@ -507,7 +544,7 @@ describe("ConfigCommands", () => {
       expect(contexts).toHaveLength(0);
     });
 
-    it("should handle deletion of non-existent context", async () => {
+    it("should handle deletion of non-existent context with hint and JSON error envelope", async () => {
       const program: Command = createProgram();
       await program.parseAsync([
         "node",
@@ -518,6 +555,43 @@ describe("ConfigCommands", () => {
       ]);
 
       expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(
+        consoleErrorSpy.mock.calls.some((call: Array<unknown>): boolean => {
+          return String(call[0]).includes("oneuptime context list");
+        }),
+      ).toBe(true);
+
+      consoleErrorSpy.mockClear();
+      exitSpy.mockClear();
+      const origArgv: Array<string> = [...process.argv];
+      process.argv = [
+        "node",
+        "test",
+        "context",
+        "delete",
+        "nonexistent",
+        "--json",
+      ];
+
+      try {
+        await createProgram().parseAsync([
+          "node",
+          "test",
+          "context",
+          "delete",
+          "nonexistent",
+          "--json",
+        ]);
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        const envelope: { error: { message: string; hint: string } } =
+          JSON.parse(String(consoleErrorSpy.mock.calls[0][0]));
+        expect(envelope.error.message).toBe(
+          'Context "nonexistent" does not exist.',
+        );
+        expect(envelope.error.hint).toContain("oneuptime context list");
+      } finally {
+        process.argv = origArgv;
+      }
     });
   });
 });
