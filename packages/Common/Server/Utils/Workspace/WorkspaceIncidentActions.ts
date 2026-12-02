@@ -194,6 +194,12 @@ export const WORKSPACE_INCIDENT_FORM_TEXT: {
 
 export type { WorkspaceIncidentNumberWord };
 
+// Current lifecycle state used to highlight the next action and hide stale ones.
+export interface WorkspaceRecordActionState {
+  isAcknowledged?: boolean | undefined;
+  isResolved?: boolean | undefined;
+}
+
 // The incident, with its buttons and menu, as a command answers it.
 export interface WorkspaceIncidentCard {
   messageBlocks: Array<WorkspaceMessageBlock>;
@@ -294,38 +300,63 @@ export default class WorkspaceIncidentActions {
     incidentId: ObjectID;
     incidentLink: URL;
     actions: WorkspaceIncidentActionIds;
+    state?: WorkspaceRecordActionState | undefined;
   }): WorkspacePayloadButtons {
     const value: string = data.incidentId.toString();
+    const isResolved: boolean = Boolean(data.state?.isResolved);
+    const isAcknowledged: boolean = Boolean(data.state?.isAcknowledged);
 
     const button: (
       title: string,
       actionId: string,
+      isPrimary?: boolean | undefined,
     ) => WorkspaceMessagePayloadButton = (
       title: string,
       actionId: string,
+      isPrimary?: boolean | undefined,
     ): WorkspaceMessagePayloadButton => {
       return {
         _type: "WorkspaceMessagePayloadButton",
         title: title,
         value: value,
         actionId: actionId,
+        ...(isPrimary ? { isPrimary: true } : {}),
       };
     };
 
-    return {
-      _type: "WorkspacePayloadButtons",
-      buttons: [
+    const buttons: Array<WorkspaceMessagePayloadButton> = [];
+
+    if (!isResolved && !isAcknowledged) {
+      buttons.push(
         button(
           WORKSPACE_INCIDENT_BUTTONS.acknowledge,
           data.actions.acknowledge,
+          true,
         ),
-        button(WORKSPACE_INCIDENT_BUTTONS.resolve, data.actions.resolve),
-        button(WORKSPACE_INCIDENT_BUTTONS.addNote, data.actions.addNote),
-        {
-          ...button(WORKSPACE_INCIDENT_BUTTONS.view, data.actions.view),
-          url: data.incidentLink,
-        },
-      ],
+      );
+    }
+
+    if (!isResolved) {
+      buttons.push(
+        button(
+          WORKSPACE_INCIDENT_BUTTONS.resolve,
+          data.actions.resolve,
+          isAcknowledged,
+        ),
+      );
+    }
+
+    buttons.push(
+      button(WORKSPACE_INCIDENT_BUTTONS.addNote, data.actions.addNote),
+    );
+    buttons.push({
+      ...button(WORKSPACE_INCIDENT_BUTTONS.view, data.actions.view),
+      url: data.incidentLink,
+    });
+
+    return {
+      _type: "WorkspacePayloadButtons",
+      buttons: buttons,
       menuButtons: [
         button(
           WORKSPACE_INCIDENT_BUTTONS.changeSeverity,
@@ -592,6 +623,8 @@ export default class WorkspaceIncidentActions {
           createdAt: true,
           currentIncidentState: {
             name: true,
+            isAcknowledgedState: true,
+            isResolvedState: true,
           },
           incidentSeverity: {
             name: true,
@@ -669,6 +702,12 @@ export default class WorkspaceIncidentActions {
         incidentId: incident.id,
         incidentLink: link,
         actions: data.actions,
+        state: {
+          isAcknowledged: Boolean(
+            incident.currentIncidentState?.isAcknowledgedState,
+          ),
+          isResolved: Boolean(incident.currentIncidentState?.isResolvedState),
+        },
       }),
     );
 

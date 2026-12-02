@@ -7,7 +7,9 @@ import WorkspaceNotificationRuleService, {
   WorkspaceChannelsCreated,
 } from "../../../Services/WorkspaceNotificationRuleService";
 import logger from "../../Logger";
-import SlackScheduledMaintenanceMessages from "../Slack/Messages/ScheduledMaintenance";
+import SlackScheduledMaintenanceMessages, {
+  WorkspaceScheduledMaintenanceActionState,
+} from "../Slack/Messages/ScheduledMaintenance";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import WorkspaceChannelName from "../../../../Utils/Workspace/WorkspaceChannelName";
 
@@ -47,14 +49,16 @@ export default class ScheduledMaintenanceWorkspaceMessages {
   public static async getScheduledMaintenanceCreateMessageBlocks(data: {
     scheduledMaintenanceId: ObjectID;
     projectId: ObjectID;
+    state?: WorkspaceScheduledMaintenanceActionState | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
-    const { scheduledMaintenanceId, projectId } = data;
+    const { scheduledMaintenanceId, projectId, state } = data;
 
     const slackBlocks: WorkspaceMessageBlock[] =
       await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
         {
           scheduledMaintenanceId: scheduledMaintenanceId,
           projectId: projectId!,
+          state: state,
         },
       );
 
@@ -63,6 +67,7 @@ export default class ScheduledMaintenanceWorkspaceMessages {
         {
           scheduledMaintenanceId: scheduledMaintenanceId,
           projectId: projectId!,
+          state: state,
         },
       );
 
@@ -71,6 +76,7 @@ export default class ScheduledMaintenanceWorkspaceMessages {
         {
           scheduledMaintenanceId: scheduledMaintenanceId,
           projectId: projectId!,
+          state: state,
         },
       );
 

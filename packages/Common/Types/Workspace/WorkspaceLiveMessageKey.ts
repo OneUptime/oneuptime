@@ -42,6 +42,14 @@ export enum WorkspaceLiveMessageKind {
    * (WorkspaceSecurityPlaybookApprovalMessages).
    */
   SecurityPlaybookApproval = "SecurityPlaybookApproval",
+  /*
+   * A record's initial announcement card (incident, alert, episode or
+   * scheduled maintenance) posted when the record is created: edited in place
+   * as the record's state moves (acknowledged, resolved, ongoing, completed)
+   * so the primary action button and state context always reflect reality
+   * (WorkspaceRecordAnnouncementCard).
+   */
+  RecordAnnouncement = "RecordAnnouncement",
 }
 
 // How an on-call policy run's message told the run's ending, the first time.
@@ -108,6 +116,15 @@ export enum WorkspaceLiveMessagePageRecordType {
   Alert = "alert",
 }
 
+// The kinds of record whose created announcement card updates in place.
+export enum WorkspaceLiveMessageAnnouncementRecordType {
+  Incident = "incident",
+  Alert = "alert",
+  IncidentEpisode = "incident-episode",
+  AlertEpisode = "alert-episode",
+  ScheduledMaintenance = "scheduled-maintenance",
+}
+
 export default class WorkspaceLiveMessageKey {
   public static forOnCallPolicyRun(executionLogId: ObjectID): string {
     return `${WorkspaceLiveMessageKind.OnCallPolicyRun}:${executionLogId.toString()}`;
@@ -142,5 +159,16 @@ export default class WorkspaceLiveMessageKey {
     stepIndex: number,
   ): string {
     return `${WorkspaceLiveMessageKind.SecurityPlaybookApproval}:${runId.toString().toLowerCase()}:${stepIndex}`;
+  }
+
+  /*
+   * The initial announcement cards posted when a record is created: one key
+   * per record so subsequent state changes update every channel copy in place.
+   */
+  public static forRecordAnnouncement(
+    recordType: WorkspaceLiveMessageAnnouncementRecordType,
+    recordId: ObjectID,
+  ): string {
+    return `${WorkspaceLiveMessageKind.RecordAnnouncement}:${recordType}:${recordId.toString().toLowerCase()}`;
   }
 }

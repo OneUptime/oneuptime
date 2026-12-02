@@ -9,6 +9,7 @@ import SlackActionType from "../../../../Utils/Workspace/Slack/Actions/ActionTyp
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import WorkspaceIncidentActions, {
   WorkspaceIncidentActionIds,
+  WorkspaceRecordActionState,
 } from "../../WorkspaceIncidentActions";
 
 /*
@@ -41,6 +42,7 @@ export default class SlackIncidentMessages {
   public static async getIncidentCreateMessageBlocks(data: {
     incidentId: ObjectID;
     projectId: ObjectID;
+    state?: WorkspaceRecordActionState | undefined;
   }): Promise<Array<WorkspaceMessageBlock>> {
     if (!data.incidentId) {
       throw new BadDataException("Incident ID is required");
@@ -59,6 +61,7 @@ export default class SlackIncidentMessages {
           data.incidentId!,
         ),
         actions: SLACK_INCIDENT_ACTION_IDS,
+        state: data.state,
       }),
     ];
   }

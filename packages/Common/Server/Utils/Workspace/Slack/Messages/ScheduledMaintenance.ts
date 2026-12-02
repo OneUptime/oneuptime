@@ -1,3 +1,4 @@
+import URL from "../../../../../Types/API/URL";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../../Types/ObjectID";
 import {
@@ -10,102 +11,94 @@ import ScheduledMaintenanceService from "../../../../Services/ScheduledMaintenan
 import SlackActionType from "../../../../Utils/Workspace/Slack/Actions/ActionTypes";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 
+export interface WorkspaceScheduledMaintenanceActionState {
+  isOngoing?: boolean | undefined;
+  isEnded?: boolean | undefined;
+}
+
 export default class SlackScheduledMaintenanceMessages {
+  /*
+   * What follows a scheduled maintenance event's created message in a
+   * channel: a divider, then the primary lifecycle actions - Mark as Ongoing,
+   * Mark as Completed, View Event - and a two-item overflow menu (⋯) for
+   * Add Note and Change State (Slack requires at least two options in an
+   * overflow element).
+   */
   @CaptureSpan()
   public static async getScheduledMaintenanceCreateMessageBlocks(data: {
     scheduledMaintenanceId: ObjectID;
     projectId: ObjectID;
+    state?: WorkspaceScheduledMaintenanceActionState | undefined;
   }): Promise<Array<WorkspaceMessageBlock>> {
     if (!data.scheduledMaintenanceId) {
       throw new BadDataException("ScheduledMaintenance ID is required");
     }
 
-    // Slack.
+    const value: string = data.scheduledMaintenanceId.toString();
+    const isEnded: boolean = Boolean(data.state?.isEnded);
+    const isOngoing: boolean = Boolean(data.state?.isOngoing);
 
-    const blockSlack: Array<WorkspaceMessageBlock> = [];
-
-    // add divider.
+    const eventLink: URL =
+      await ScheduledMaintenanceService.getScheduledMaintenanceLinkInDashboard(
+        data.projectId!,
+        data.scheduledMaintenanceId!,
+      );
 
     const dividerBlock: WorkspacePayloadDivider = {
       _type: "WorkspacePayloadDivider",
     };
 
-    blockSlack.push(dividerBlock);
-
-    /*
-     * now add buttons.
-     * View Event.
-     * Mark as Ongoing.
-     * Mark as Completed.
-     * Change State.
-     * Add Note.
-     */
-
     const buttons: Array<WorkspaceMessagePayloadButton> = [];
 
-    // view data.
-    const viewScheduledMaintenanceButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "🔗 View Event",
-      url: await ScheduledMaintenanceService.getScheduledMaintenanceLinkInDashboard(
-        data.projectId!,
-        data.scheduledMaintenanceId!,
-      ),
-      value: data.scheduledMaintenanceId?.toString() || "",
-      actionId: SlackActionType.ViewScheduledMaintenance,
-    };
-
-    buttons.push(viewScheduledMaintenanceButton);
-
-    // acknowledge data.
-    const acknowledgeScheduledMaintenanceButton: WorkspaceMessagePayloadButton =
-      {
+    if (!isEnded && !isOngoing) {
+      buttons.push({
         _type: "WorkspaceMessagePayloadButton",
         title: "⌛ Mark as Ongoing",
-        value: data.scheduledMaintenanceId?.toString() || "",
+        value: value,
         actionId: SlackActionType.MarkScheduledMaintenanceAsOngoing,
-      };
+        isPrimary: true,
+      });
+    }
 
-    buttons.push(acknowledgeScheduledMaintenanceButton);
+    if (!isEnded) {
+      buttons.push({
+        _type: "WorkspaceMessagePayloadButton",
+        title: "✅ Mark as Completed",
+        value: value,
+        actionId: SlackActionType.MarkScheduledMaintenanceAsComplete,
+        ...(isOngoing ? { isPrimary: true } : {}),
+      });
+    }
 
-    // resolve data.
-    const resolveScheduledMaintenanceButton: WorkspaceMessagePayloadButton = {
+    buttons.push({
       _type: "WorkspaceMessagePayloadButton",
-      title: "✅ Mark as Completed",
-      value: data.scheduledMaintenanceId?.toString() || "",
-      actionId: SlackActionType.MarkScheduledMaintenanceAsComplete,
-    };
+      title: "🔗 View Event",
+      url: eventLink,
+      value: value,
+      actionId: SlackActionType.ViewScheduledMaintenance,
+    });
 
-    buttons.push(resolveScheduledMaintenanceButton);
-
-    // change scheduledMaintenance state.
-    const changeScheduledMaintenanceStateButton: WorkspaceMessagePayloadButton =
+    const menuButtons: Array<WorkspaceMessagePayloadButton> = [
+      {
+        _type: "WorkspaceMessagePayloadButton",
+        title: "📄 Add Note",
+        value: value,
+        actionId: SlackActionType.ViewAddScheduledMaintenanceNote,
+      },
       {
         _type: "WorkspaceMessagePayloadButton",
         title: "➡️ Change State",
-        value: data.scheduledMaintenanceId?.toString() || "",
+        value: value,
         actionId: SlackActionType.ViewChangeScheduledMaintenanceState,
-      };
-
-    buttons.push(changeScheduledMaintenanceStateButton);
-
-    // add note.
-    const addNoteButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "📄 Add Note",
-      value: data.scheduledMaintenanceId?.toString() || "",
-      actionId: SlackActionType.ViewAddScheduledMaintenanceNote,
-    };
-
-    buttons.push(addNoteButton);
+      },
+    ];
 
     const workspacePayloadButtons: WorkspacePayloadButtons = {
-      buttons: buttons,
       _type: "WorkspacePayloadButtons",
+      buttons: buttons,
+      menuButtons: menuButtons,
     };
 
-    blockSlack.push(workspacePayloadButtons);
-
-    return blockSlack;
+    return [dividerBlock, workspacePayloadButtons];
   }
 }

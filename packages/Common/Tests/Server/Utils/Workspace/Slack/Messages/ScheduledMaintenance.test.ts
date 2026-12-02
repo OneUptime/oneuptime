@@ -8,6 +8,7 @@ import Protocol from "../../../../../../Types/API/Protocol";
 import BadDataException from "../../../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../../../Types/ObjectID";
 import {
+  SLACK_OVERFLOW_MENU_MAX_ITEMS,
   WorkspaceMessageBlock,
   WorkspaceMessagePayloadButton,
   WorkspacePayloadButtons,
@@ -19,6 +20,14 @@ const getButtons: (
   blocks: Array<WorkspaceMessageBlock>,
 ): Array<WorkspaceMessagePayloadButton> => {
   return (blocks[1] as WorkspacePayloadButtons).buttons;
+};
+
+const getMenu: (
+  blocks: Array<WorkspaceMessageBlock>,
+) => Array<WorkspaceMessagePayloadButton> = (
+  blocks: Array<WorkspaceMessageBlock>,
+): Array<WorkspaceMessagePayloadButton> => {
+  return (blocks[1] as WorkspacePayloadButtons).menuButtons || [];
 };
 
 describe("SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks", () => {
@@ -52,54 +61,99 @@ describe("SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessage
     expect(blocks[1]!._type).toBe("WorkspacePayloadButtons");
   });
 
-  test("emits the 5 buttons in order with the expected action ids and titles", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+  test("puts primary lifecycle actions first with Mark as Ongoing primary and secondary actions in a valid overflow menu", async () => {
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
         {
           scheduledMaintenanceId,
           projectId,
         },
-      ),
-    );
+      );
+    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(blocks);
+    const menu: Array<WorkspaceMessagePayloadButton> = getMenu(blocks);
 
     expect(
       buttons.map((button: WorkspaceMessagePayloadButton) => {
-        return button.actionId;
+        return [button.actionId, button.title, Boolean(button.isPrimary)];
       }),
     ).toEqual([
-      SlackActionType.ViewScheduledMaintenance,
-      SlackActionType.MarkScheduledMaintenanceAsOngoing,
-      SlackActionType.MarkScheduledMaintenanceAsComplete,
-      SlackActionType.ViewChangeScheduledMaintenanceState,
-      SlackActionType.ViewAddScheduledMaintenanceNote,
+      [
+        SlackActionType.MarkScheduledMaintenanceAsOngoing,
+        "⌛ Mark as Ongoing",
+        true,
+      ],
+      [
+        SlackActionType.MarkScheduledMaintenanceAsComplete,
+        "✅ Mark as Completed",
+        false,
+      ],
+      [SlackActionType.ViewScheduledMaintenance, "🔗 View Event", false],
     ]);
 
     expect(
-      buttons.map((button: WorkspaceMessagePayloadButton) => {
-        return button.title;
+      menu.map((item: WorkspaceMessagePayloadButton) => {
+        return [item.actionId, item.title];
       }),
     ).toEqual([
-      "🔗 View Event",
-      "⌛ Mark as Ongoing",
-      "✅ Mark as Completed",
-      "➡️ Change State",
-      "📄 Add Note",
+      [SlackActionType.ViewAddScheduledMaintenanceNote, "📄 Add Note"],
+      [SlackActionType.ViewChangeScheduledMaintenanceState, "➡️ Change State"],
     ]);
+
+    expect(menu.length).toBeGreaterThanOrEqual(2);
+    expect(menu.length).toBeLessThanOrEqual(SLACK_OVERFLOW_MENU_MAX_ITEMS);
   });
 
-  test("every button carries the scheduled maintenance id as its value", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+  test("promotes Mark as Completed to primary when ongoing and hides lifecycle buttons when ended", async () => {
+    const ongoingBlocks: Array<WorkspaceMessageBlock> =
+      await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
+        {
+          scheduledMaintenanceId,
+          projectId,
+          state: { isOngoing: true, isEnded: false },
+        },
+      );
+
+    expect(
+      getButtons(ongoingBlocks).map((button: WorkspaceMessagePayloadButton) => {
+        return [button.actionId, Boolean(button.isPrimary)];
+      }),
+    ).toEqual([
+      [SlackActionType.MarkScheduledMaintenanceAsComplete, true],
+      [SlackActionType.ViewScheduledMaintenance, false],
+    ]);
+
+    const endedBlocks: Array<WorkspaceMessageBlock> =
+      await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
+        {
+          scheduledMaintenanceId,
+          projectId,
+          state: { isOngoing: false, isEnded: true },
+        },
+      );
+
+    expect(
+      getButtons(endedBlocks).map((button: WorkspaceMessagePayloadButton) => {
+        return [button.actionId, Boolean(button.isPrimary)];
+      }),
+    ).toEqual([[SlackActionType.ViewScheduledMaintenance, false]]);
+  });
+
+  test("every button and menu item carries the scheduled maintenance id as its value", async () => {
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
         {
           scheduledMaintenanceId,
           projectId,
         },
-      ),
-    );
+      );
+    const allButtons: Array<WorkspaceMessagePayloadButton> = [
+      ...getButtons(blocks),
+      ...getMenu(blocks),
+    ];
 
-    expect(buttons).toHaveLength(5);
+    expect(allButtons).toHaveLength(5);
 
-    for (const button of buttons) {
+    for (const button of allButtons) {
       expect(button._type).toBe("WorkspaceMessagePayloadButton");
       expect(button.value).toBe(scheduledMaintenanceId.toString());
       expect(button.value).not.toBe(projectId.toString());
@@ -107,21 +161,31 @@ describe("SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessage
   });
 
   test("only the view button links to the scheduled maintenance page in the dashboard", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
         {
           scheduledMaintenanceId,
           projectId,
         },
-      ),
+      );
+    const allButtons: Array<WorkspaceMessagePayloadButton> = [
+      ...getButtons(blocks),
+      ...getMenu(blocks),
+    ];
+    const view: WorkspaceMessagePayloadButton | undefined = allButtons.find(
+      (button: WorkspaceMessagePayloadButton) => {
+        return button.actionId === SlackActionType.ViewScheduledMaintenance;
+      },
     );
 
-    expect(buttons[0]!.url?.toString()).toBe(
+    expect(view?.url?.toString()).toBe(
       `https://oneuptime.test/dashboard/${projectId.toString()}/scheduled-maintenance-events/${scheduledMaintenanceId.toString()}`,
     );
 
-    for (const button of buttons.slice(1)) {
-      expect(button.url).toBeUndefined();
+    for (const button of allButtons) {
+      if (button.actionId !== SlackActionType.ViewScheduledMaintenance) {
+        expect(button.url).toBeUndefined();
+      }
     }
   });
 
@@ -216,26 +280,26 @@ describe("SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessage
     expect(first).not.toBe(second);
     expect(getButtons(first)[0]!.value).toBe(scheduledMaintenanceId.toString());
     expect(getButtons(second)[0]!.value).toBe(otherId.toString());
-    expect(getButtons(second)[0]!.url?.toString()).toContain(
+    expect(getButtons(second)[2]!.url?.toString()).toContain(
       `/scheduled-maintenance-events/${otherId.toString()}`,
     );
   });
 
   test("does not offer on-call execution or acknowledge buttons", async () => {
-    const buttons: Array<WorkspaceMessagePayloadButton> = getButtons(
+    const blocks: Array<WorkspaceMessageBlock> =
       await SlackScheduledMaintenanceMessages.getScheduledMaintenanceCreateMessageBlocks(
         {
           scheduledMaintenanceId,
           projectId,
         },
-      ),
-    );
+      );
 
-    const titles: Array<string> = buttons.map(
-      (button: WorkspaceMessagePayloadButton) => {
-        return button.title;
-      },
-    );
+    const titles: Array<string> = [
+      ...getButtons(blocks),
+      ...getMenu(blocks),
+    ].map((button: WorkspaceMessagePayloadButton) => {
+      return button.title;
+    });
 
     expect(
       titles.some((title: string) => {
