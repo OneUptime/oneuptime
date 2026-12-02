@@ -1,7 +1,14 @@
 import { splitCapitalRunsBeforeWords } from "Common/Utils/CapitalRuns";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
-import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import SideOver, { SideOverSize } from "Common/UI/Components/SideOver/SideOver";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
+import Route from "Common/Types/API/Route";
+import AppLink from "@oneuptime/dashboard/Components/AppLink/AppLink";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon, { SizeProp, ThickProp } from "Common/UI/Components/Icon/Icon";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -41,6 +48,7 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useEffect,
   useMemo,
 } from "react";
 
@@ -66,7 +74,39 @@ export interface ComponentProps {
   auditLogId?: string | undefined;
   // How those names are read: the server's, unless a test hands one.
   loadRelatedRecords?: AuditLogRelatedRecordsLoader | undefined;
+  // Investigation metadata shown in the drawer header.
+  actorLabel?: string | undefined;
+  actorSubLabel?: string | undefined;
+  actorRoute?: Route | undefined;
+  timestamp?: Date | string | undefined;
+  resourceRoute?: Route | undefined;
+  rawEntry?: JSONObject | undefined;
+  // Stepping across rows without closing the drawer.
+  currentIndex?: number | undefined;
+  totalCount?: number | undefined;
+  hasPrevious?: boolean | undefined;
+  hasNext?: boolean | undefined;
+  onPrevious?: (() => void) | undefined;
+  onNext?: (() => void) | undefined;
 }
+
+export const AUDIT_LOG_DRAWER_WORDS: Readonly<{
+  actor: string;
+  when: string;
+  resource: string;
+  copyJson: string;
+  previous: string;
+  next: string;
+  positionTemplate: string;
+}> = {
+  actor: translationKey("Actor"),
+  when: translationKey("When"),
+  resource: translationKey("Resource"),
+  copyJson: translationKey("Copy JSON"),
+  previous: translationKey("Previous"),
+  next: translationKey("Next"),
+  positionTemplate: translationKey("{{current}} / {{total}}"),
+};
 
 export interface ChangeRow {
   field: string;
@@ -561,9 +601,257 @@ const AuditLogChangesModal: FunctionComponent<ComponentProps> = (
     load: props.loadRelatedRecords,
   });
 
+  useEffect(() => {
+    if (!props.isOpen || (!props.onPrevious && !props.onNext)) {
+      return undefined;
+    }
+
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      const target: EventTarget | null = event.target;
+      if (target instanceof HTMLElement) {
+        const tagName: string = target.tagName;
+        if (
+          tagName === "INPUT" ||
+          tagName === "TEXTAREA" ||
+          tagName === "SELECT" ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if (
+        (event.key === "ArrowUp" || event.key === "k") &&
+        props.hasPrevious &&
+        props.onPrevious
+      ) {
+        event.preventDefault();
+        props.onPrevious();
+      } else if (
+        (event.key === "ArrowDown" || event.key === "j") &&
+        props.hasNext &&
+        props.onNext
+      ) {
+        event.preventDefault();
+        props.onNext();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [
+    props.isOpen,
+    props.hasPrevious,
+    props.hasNext,
+    props.onPrevious,
+    props.onNext,
+  ]);
+
+  const jsonToCopy: string = useMemo((): string => {
+    if (props.rawEntry) {
+      return JSON.stringify(props.rawEntry, null, 2);
+    }
+
+    return JSON.stringify(
+      {
+        id: props.auditLogId || null,
+        action: props.action,
+        resourceType: props.storedResourceType || props.resourceType || null,
+        resourceName: getShownResourceName(props.resourceName) || null,
+        actor: props.actorLabel || null,
+        timestamp: props.timestamp
+          ? OneUptimeDate.toString(new Date(props.timestamp))
+          : null,
+        changes: props.changes || [],
+      },
+      null,
+      2,
+    );
+  }, [
+    props.rawEntry,
+    props.auditLogId,
+    props.action,
+    props.storedResourceType,
+    props.resourceType,
+    props.resourceName,
+    props.actorLabel,
+    props.timestamp,
+    props.changes,
+  ]);
+
   if (!props.isOpen) {
     return null;
   }
+
+  const translate: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
+
+  const shownResourceName: string | undefined = getShownResourceName(
+    props.resourceName,
+  );
+
+  const formattedTimestamp: string | null = props.timestamp
+    ? OneUptimeDate.getDateAsLocalFormattedString(new Date(props.timestamp))
+    : null;
+
+  const relativeTimestamp: string | null = props.timestamp
+    ? OneUptimeDate.fromNow(new Date(props.timestamp))
+    : null;
+
+  const hasMetadata: boolean = Boolean(
+    props.actorLabel || formattedTimestamp || props.resourceRoute,
+  );
+
+  const metadataHeader: ReactElement = (
+    <div
+      className="mb-4 rounded-lg border border-gray-200 bg-gray-50 p-3.5"
+      data-testid="audit-log-drawer-metadata"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        {hasMetadata ? (
+          <dl className="grid min-w-0 flex-1 grid-cols-1 gap-x-5 gap-y-2.5 sm:grid-cols-2">
+            {props.actorLabel ? (
+              <div className="min-w-0">
+                <dt className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                  {translate(AUDIT_LOG_DRAWER_WORDS.actor)}
+                </dt>
+                <dd className="mt-0.5 text-sm text-gray-900">
+                  {props.actorRoute ? (
+                    <AppLink
+                      to={props.actorRoute}
+                      className="font-medium text-indigo-600 hover:text-indigo-800 hover:underline break-words"
+                    >
+                      {props.actorLabel}
+                    </AppLink>
+                  ) : (
+                    <span className="font-medium break-words">
+                      {props.actorLabel}
+                    </span>
+                  )}
+                  {props.actorSubLabel ? (
+                    <div className="text-xs text-gray-500 break-words">
+                      {props.actorSubLabel}
+                    </div>
+                  ) : (
+                    <Fragment />
+                  )}
+                </dd>
+              </div>
+            ) : (
+              <Fragment />
+            )}
+
+            {formattedTimestamp ? (
+              <div className="min-w-0">
+                <dt className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                  {translate(AUDIT_LOG_DRAWER_WORDS.when)}
+                </dt>
+                <dd className="mt-0.5 text-sm text-gray-900">
+                  <div className="font-medium">{formattedTimestamp}</div>
+                  {relativeTimestamp ? (
+                    <div className="text-xs text-gray-500">
+                      {relativeTimestamp}
+                    </div>
+                  ) : (
+                    <Fragment />
+                  )}
+                </dd>
+              </div>
+            ) : (
+              <Fragment />
+            )}
+
+            {props.resourceRoute && shownResourceName ? (
+              <div className="min-w-0 sm:col-span-2">
+                <dt className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                  {translate(AUDIT_LOG_DRAWER_WORDS.resource)}
+                </dt>
+                <dd className="mt-0.5 text-sm">
+                  <AppLink
+                    to={props.resourceRoute}
+                    className="font-medium text-indigo-600 hover:text-indigo-800 hover:underline break-words"
+                  >
+                    {shownResourceName}
+                  </AppLink>
+                </dd>
+              </div>
+            ) : (
+              <Fragment />
+            )}
+          </dl>
+        ) : (
+          <div className="flex-1" />
+        )}
+
+        <div className="flex-shrink-0">
+          <CopyTextButton
+            textToBeCopied={jsonToCopy}
+            label={AUDIT_LOG_DRAWER_WORDS.copyJson}
+            title={AUDIT_LOG_DRAWER_WORDS.copyJson}
+            size="sm"
+            variant="soft"
+            iconOnly={false}
+          />
+        </div>
+      </div>
+    </div>
+  );
+
+  const showStepper: boolean = Boolean(props.onPrevious || props.onNext);
+  const stepperFooter: ReactElement | undefined = showStepper ? (
+    <div
+      className="flex items-center gap-2"
+      data-testid="audit-log-drawer-stepper"
+    >
+      <Button
+        title={AUDIT_LOG_DRAWER_WORDS.previous}
+        icon={IconProp.ChevronUp}
+        buttonStyle={ButtonStyleType.OUTLINE}
+        buttonSize={ButtonSize.Small}
+        disabled={!props.hasPrevious}
+        onClick={() => {
+          props.onPrevious?.();
+        }}
+      />
+      <Button
+        title={AUDIT_LOG_DRAWER_WORDS.next}
+        icon={IconProp.ChevronDown}
+        buttonStyle={ButtonStyleType.OUTLINE}
+        buttonSize={ButtonSize.Small}
+        disabled={!props.hasNext}
+        onClick={() => {
+          props.onNext?.();
+        }}
+      />
+      {props.currentIndex !== undefined &&
+      props.totalCount !== undefined &&
+      props.totalCount > 0 ? (
+        <span
+          className="text-xs font-medium text-gray-500 tabular-nums"
+          data-testid="audit-log-drawer-position"
+        >
+          {translator.translateTemplate(
+            AUDIT_LOG_DRAWER_WORDS.positionTemplate,
+            {
+              current: props.currentIndex + 1,
+              total: props.totalCount,
+            },
+          )}
+        </span>
+      ) : (
+        <Fragment />
+      )}
+    </div>
+  ) : undefined;
 
   // A value that names records reads by their names; any other as it always did.
   const renderChangeValue: (
@@ -601,15 +889,24 @@ const AuditLogChangesModal: FunctionComponent<ComponentProps> = (
       props.action,
     );
 
+    const sessionDescription: string = getSessionDetailsDescription(
+      props.action,
+    );
+
     return (
-      <Modal
+      <SideOver
         title={title}
-        description={getSessionDetailsDescription(props.action)}
+        isTitleTranslated={true}
+        description={
+          translator.translateText(sessionDescription) || sessionDescription
+        }
+        isDescriptionTranslated={true}
         onClose={props.onClose}
-        closeButtonText="Close"
-        modalWidth={ModalWidth.Medium}
+        size={SideOverSize.Small}
+        leftFooterElement={stepperFooter}
       >
-        <div className="mt-4">
+        <div className="pt-4">
+          {metadataHeader}
           {sessionRows.length === 0 ? (
             <div className="rounded-md border border-dashed border-gray-200 bg-gray-50 px-4 py-8 text-center text-sm text-gray-500">
               {translator.translateText(AUDIT_LOG_NO_SESSION_DETAILS) ||
@@ -638,26 +935,18 @@ const AuditLogChangesModal: FunctionComponent<ComponentProps> = (
             </dl>
           )}
         </div>
-      </Modal>
+      </SideOver>
     );
   }
 
   const isDelete: boolean = props.action === "Delete";
   const isUpdate: boolean = props.action === "Update";
 
-  /*
-   * Already in the reader's language, so handed over as drawn: Modal looks a
-   * string description up again, and a translation can itself be a key.
-   */
-  const description: ReactElement = (
-    <Fragment>
-      {getAuditLogChangesDescription({
-        action: props.action,
-        fieldCount: rows.length,
-        translator: translator,
-      })}
-    </Fragment>
-  );
+  const description: string = getAuditLogChangesDescription({
+    action: props.action,
+    fieldCount: rows.length,
+    translator: translator,
+  });
 
   const valueLabel: string = translator.translateText("Value") || "Value";
 
@@ -671,14 +960,17 @@ const AuditLogChangesModal: FunctionComponent<ComponentProps> = (
     AUDIT_LOG_HIDDEN_WORDS.valueHidden;
 
   return (
-    <Modal
+    <SideOver
       title={title}
+      isTitleTranslated={true}
       description={description}
+      isDescriptionTranslated={true}
       onClose={props.onClose}
-      closeButtonText="Close"
-      modalWidth={ModalWidth.Medium}
+      size={SideOverSize.Small}
+      leftFooterElement={stepperFooter}
     >
-      <div className="mt-4">
+      <div className="pt-4">
+        {metadataHeader}
         {hasHiddenValues ? (
           <div
             data-testid="audit-log-hidden-values-note"
@@ -834,7 +1126,7 @@ const AuditLogChangesModal: FunctionComponent<ComponentProps> = (
           </div>
         )}
       </div>
-    </Modal>
+    </SideOver>
   );
 };
 

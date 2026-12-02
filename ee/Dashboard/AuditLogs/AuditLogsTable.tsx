@@ -14,6 +14,10 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon, { SizeProp, ThickProp } from "Common/UI/Components/Icon/Icon";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import OneUptimeDate from "Common/Types/Date";
 import Route from "Common/Types/API/Route";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -38,11 +42,21 @@ import {
 } from "../Identity/License/EnterpriseLicenseMode";
 import useEnterpriseLicenseMode from "../Identity/License/UseEnterpriseLicenseMode";
 import {
+  AUDIT_LOG_USER_TYPE_FILTER_OPTIONS,
   AUDIT_LOG_WORKFLOW_RAN_AS_FILTER_OPTIONS,
+  ActorLink,
+  AuditLogActorFilter,
+  AuditLogQuickPreset,
   ResourceLink,
   ResourceMeta,
+  applyAuditLogPresetAndActorFilter,
+  buildActorFilterFromEntry,
+  formatAuditLogsAsCsv,
+  formatAuditLogsAsJson,
   getActorCredentialLabel,
+  getActorCredentialLink,
   getActorInitials,
+  getActorLink,
   getActorTypeLabel,
   getAuditLogWorkflowRanAs,
   getAuditLogsQuery,
@@ -50,6 +64,7 @@ import {
   getResourceMeta,
   getResourceTypeFilterOptions,
   getResourceTypeLabel,
+  serializeAuditLogEntry,
 } from "@oneuptime/dashboard/Components/AuditLogs/AuditLogsTableUtils";
 import {
   WorkflowRunRanAs,
@@ -134,6 +149,17 @@ export const AUDIT_LOGS_TABLE_WORDS: Readonly<{
   noFieldsRecorded: string;
   viewSessionDetails: string;
   viewSignInAttemptDetails: string;
+  presetAll: string;
+  presetAuthAndSessions: string;
+  presetDeletes: string;
+  presetApiAndAutomation: string;
+  presetLast24h: string;
+  filterByActor: string;
+  filteredByActorTemplate: string;
+  clearActorFilter: string;
+  downloadCsv: string;
+  downloadJson: string;
+  noRowsToExport: string;
 }> = {
   notRecordingNotIncluded: translationKey(
     "Audit logging is not recording: not included in your Enterprise license",
@@ -168,6 +194,54 @@ export const AUDIT_LOGS_TABLE_WORDS: Readonly<{
   viewSignInAttemptDetails: translationKey(
     "{{summary}} - view sign-in attempt details",
   ),
+  presetAll: translationKey("All"),
+  presetAuthAndSessions: translationKey("Auth & Sessions"),
+  presetDeletes: translationKey("Deletes"),
+  presetApiAndAutomation: translationKey("API & Automation"),
+  presetLast24h: translationKey("Last 24h"),
+  filterByActor: translationKey("Filter by this actor"),
+  filteredByActorTemplate: translationKey("Actor: {{actor}}"),
+  clearActorFilter: translationKey("Clear actor filter"),
+  downloadCsv: translationKey("Download CSV"),
+  downloadJson: translationKey("Download JSON"),
+  noRowsToExport: translationKey("No audit log entries to download"),
+};
+
+const triggerFileDownload: (data: {
+  filename: string;
+  content: string;
+  mimeType: string;
+}) => void = (data: {
+  filename: string;
+  content: string;
+  mimeType: string;
+}): void => {
+  if (typeof document === "undefined" || typeof URL === "undefined") {
+    return;
+  }
+
+  const blob: Blob = new Blob([data.content], { type: data.mimeType });
+  const objectUrl: string = URL.createObjectURL(blob);
+  const anchor: HTMLAnchorElement = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = data.filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(objectUrl);
+};
+
+const resolveActorRoute: (link: ActorLink | null) => Route | undefined = (
+  link: ActorLink | null,
+): Route | undefined => {
+  if (!link || !RouteMap[link.page]) {
+    return undefined;
+  }
+
+  return RouteUtil.populateRouteParams(
+    RouteMap[link.page] as Route,
+    link.modelId ? { modelId: link.modelId } : undefined,
+  );
 };
 
 /*
@@ -333,6 +407,12 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [detailItem, setDetailItem] = useState<AuditLog | null>(null);
+  const [loadedItems, setLoadedItems] = useState<Array<AuditLog>>([]);
+  const [quickPreset, setQuickPreset] = useState<AuditLogQuickPreset>("all");
+  const [presetSince, setPresetSince] = useState<Date | undefined>(undefined);
+  const [actorFilter, setActorFilter] = useState<AuditLogActorFilter | null>(
+    null,
+  );
 
   /*
    * Whether this project records audit logs at all. Recording is off by
@@ -380,7 +460,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
     };
   }, []);
 
-  const computedQuery: Query<AuditLog> = useMemo(() => {
+  const baseQuery: Query<AuditLog> = useMemo(() => {
     return getAuditLogsQuery({
       projectId: ProjectUtil.getCurrentProjectId(),
       resourceType: props.resourceType,
@@ -395,6 +475,15 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
     props.resourceId,
     props.rootResourceId,
   ]);
+
+  const computedQuery: Query<AuditLog> = useMemo(() => {
+    return applyAuditLogPresetAndActorFilter({
+      baseQuery: baseQuery,
+      preset: quickPreset,
+      presetSince: presetSince,
+      actorFilter: actorFilter,
+    });
+  }, [baseQuery, quickPreset, presetSince, actorFilter]);
 
   const extraSelect: Select<AuditLog> = {
     resourceName: true,
@@ -557,6 +646,227 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
     </div>
   );
 
+  const presetOptions: Array<{
+    id: AuditLogQuickPreset;
+    label: string;
+  }> = [
+    { id: "all", label: words.presetAll },
+    { id: "auth", label: words.presetAuthAndSessions },
+    { id: "deletes", label: words.presetDeletes },
+    { id: "api-automation", label: words.presetApiAndAutomation },
+    { id: "last-24h", label: words.presetLast24h },
+  ];
+
+  const handleSelectPreset: (nextPreset: AuditLogQuickPreset) => void = (
+    nextPreset: AuditLogQuickPreset,
+  ): void => {
+    setQuickPreset(nextPreset);
+    if (nextPreset === "last-24h") {
+      setPresetSince(OneUptimeDate.addRemoveHours(new Date(), -24));
+    } else {
+      setPresetSince(undefined);
+    }
+  };
+
+  const handleDownloadCsv: () => void = (): void => {
+    if (loadedItems.length === 0) {
+      return;
+    }
+
+    const timestamp: string = new Date().toISOString().slice(0, 10);
+    triggerFileDownload({
+      filename: `audit-logs-${timestamp}.csv`,
+      content: formatAuditLogsAsCsv(loadedItems),
+      mimeType: "text/csv;charset=utf-8",
+    });
+  };
+
+  const handleDownloadJson: () => void = (): void => {
+    if (loadedItems.length === 0) {
+      return;
+    }
+
+    const timestamp: string = new Date().toISOString().slice(0, 10);
+    triggerFileDownload({
+      filename: `audit-logs-${timestamp}.json`,
+      content: formatAuditLogsAsJson(loadedItems),
+      mimeType: "application/json;charset=utf-8",
+    });
+  };
+
+  const toolbarContent: ReactElement = (
+    <div
+      className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3"
+      data-testid="audit-logs-investigation-bar"
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        {presetOptions.map(
+          (option: { id: AuditLogQuickPreset; label: string }) => {
+            const isActive: boolean = quickPreset === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={isActive}
+                data-testid={`audit-log-preset-${option.id}`}
+                onClick={() => {
+                  handleSelectPreset(option.id);
+                }}
+                className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  isActive
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                }`}
+              >
+                {translate(option.label)}
+              </button>
+            );
+          },
+        )}
+
+        {actorFilter ? (
+          <button
+            type="button"
+            data-testid="audit-log-active-actor-filter"
+            onClick={() => {
+              setActorFilter(null);
+            }}
+            title={translate(words.clearActorFilter)}
+            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <span>
+              {translator.translateTemplate(words.filteredByActorTemplate, {
+                actor: actorFilter.label,
+              })}
+            </span>
+            <Icon
+              icon={IconProp.Close}
+              size={SizeProp.Small}
+              thick={ThickProp.Thick}
+              className="h-3 w-3"
+            />
+          </button>
+        ) : (
+          <Fragment />
+        )}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <Button
+          title={words.downloadCsv}
+          icon={IconProp.Download}
+          buttonStyle={ButtonStyleType.OUTLINE}
+          buttonSize={ButtonSize.Small}
+          disabled={loadedItems.length === 0}
+          tooltip={
+            loadedItems.length === 0
+              ? translate(words.noRowsToExport)
+              : undefined
+          }
+          onClick={handleDownloadCsv}
+        />
+        <Button
+          title={words.downloadJson}
+          icon={IconProp.Download}
+          buttonStyle={ButtonStyleType.OUTLINE}
+          buttonSize={ButtonSize.Small}
+          disabled={loadedItems.length === 0}
+          tooltip={
+            loadedItems.length === 0
+              ? translate(words.noRowsToExport)
+              : undefined
+          }
+          onClick={handleDownloadJson}
+        />
+      </div>
+    </div>
+  );
+
+  const detailIndex: number = useMemo((): number => {
+    if (!detailItem) {
+      return -1;
+    }
+
+    const detailId: string | undefined = detailItem.id?.toString();
+    return loadedItems.findIndex((candidate: AuditLog): boolean => {
+      if (candidate === detailItem) {
+        return true;
+      }
+      const candidateId: string | undefined = candidate.id?.toString();
+      return Boolean(detailId && candidateId && detailId === candidateId);
+    });
+  }, [detailItem, loadedItems]);
+
+  const detailMeta: {
+    actorLabel?: string | undefined;
+    actorSubLabel?: string | undefined;
+    actorRoute?: Route | undefined;
+    resourceRoute?: Route | undefined;
+  } = useMemo(() => {
+    if (!detailItem) {
+      return {};
+    }
+
+    const userType: string = detailItem.userType || "System";
+    let actorLabel: string;
+    let actorSubLabel: string | undefined;
+
+    if (userType === "API") {
+      actorLabel = detailItem.apiKeyName || translate(words.apiKey);
+      actorSubLabel = translate(words.apiRequest);
+    } else if (userType === "Workflow") {
+      actorLabel = detailItem.workflowName || translate(words.workflow);
+      actorSubLabel = translate(words.workflow);
+    } else if (
+      userType === "System" &&
+      !detailItem.userEmail &&
+      !detailItem.userName &&
+      !detailItem.apiKeyName
+    ) {
+      actorLabel = translate(words.system);
+      actorSubLabel = translate(words.automatedChange);
+    } else {
+      actorLabel =
+        detailItem.userName ||
+        detailItem.userEmail ||
+        translate(words.unknownUser);
+      actorSubLabel =
+        detailItem.userEmail && detailItem.userName
+          ? detailItem.userEmail
+          : translate(getActorTypeLabel(userType));
+    }
+
+    const actorRoute: Route | undefined = resolveActorRoute(
+      getActorLink(detailItem),
+    );
+
+    const isNameHidden: boolean = isAuditLogNameHidden(detailItem.resourceName);
+    const resourceLink: ResourceLink | null = isNameHidden
+      ? null
+      : getResourceLink({
+          meta: getResourceMeta(detailItem.resourceType),
+          action: detailItem.action,
+          resourceId: detailItem.resourceId,
+          rootResourceId: detailItem.rootResourceId,
+          rootMeta: getResourceMeta(detailItem.rootResourceType),
+        });
+
+    const resourceRoute: Route | undefined =
+      resourceLink && RouteMap[resourceLink.page]
+        ? RouteUtil.populateRouteParams(RouteMap[resourceLink.page] as Route, {
+            modelId: resourceLink.modelId,
+            subModelId: resourceLink.subModelId,
+          })
+        : undefined;
+
+    return {
+      actorLabel,
+      actorSubLabel,
+      actorRoute,
+      resourceRoute,
+    };
+  }, [detailItem, translator]);
+
   return (
     <Fragment>
       <AnalyticsModelTable<AuditLog>
@@ -574,6 +884,10 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
           title: props.title,
           description: props.description,
           rightElement: licenseNotRecordingNotice || auditLoggingOffNotice,
+        }}
+        topContent={toolbarContent}
+        onFetchSuccess={(items: Array<AuditLog>) => {
+          setLoadedItems(items);
         }}
         query={computedQuery}
         sortBy="createdAt"
@@ -600,7 +914,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
             },
             fetchFilterDropdownOptions: (): Promise<Array<DropdownOption>> => {
               return fetchResourceTypeFilterOptions({
-                query: computedQuery,
+                query: baseQuery,
                 translator: translator,
               });
             },
@@ -620,6 +934,12 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
             field: { userEmail: true },
             type: FieldType.Text,
             title: "User Email",
+          },
+          {
+            field: { userType: true },
+            type: FieldType.Dropdown,
+            title: "User Type",
+            filterDropdownOptions: AUDIT_LOG_USER_TYPE_FILTER_OPTIONS,
           },
           {
             /*
@@ -803,6 +1123,36 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                 !item.userName &&
                 !item.apiKeyName;
 
+              const actorRoute: Route | undefined = resolveActorRoute(
+                getActorLink(item),
+              );
+
+              const renderFilterByActorButton: (
+                fallbackLabel: string,
+              ) => ReactElement = (fallbackLabel: string): ReactElement => {
+                return (
+                  <button
+                    type="button"
+                    data-testid="audit-log-filter-by-actor"
+                    aria-label={translate(words.filterByActor)}
+                    title={translate(words.filterByActor)}
+                    onClick={() => {
+                      setActorFilter(
+                        buildActorFilterFromEntry(item, fallbackLabel),
+                      );
+                    }}
+                    className="ml-auto inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <Icon
+                      icon={IconProp.Filter}
+                      size={SizeProp.Small}
+                      thick={ThickProp.Thick}
+                      className="h-3.5 w-3.5"
+                    />
+                  </button>
+                );
+              };
+
               if (isApi) {
                 const apiName: string =
                   item.apiKeyName || translate(words.apiKey);
@@ -817,13 +1167,23 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                       />
                     </div>
                     <div className="flex flex-col min-w-0">
-                      <span className="text-sm font-medium text-gray-900 truncate">
-                        {apiName}
-                      </span>
+                      {actorRoute ? (
+                        <AppLink
+                          to={actorRoute}
+                          className="text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline truncate"
+                        >
+                          {apiName}
+                        </AppLink>
+                      ) : (
+                        <span className="text-sm font-medium text-gray-900 truncate">
+                          {apiName}
+                        </span>
+                      )}
                       <span className="text-xs text-gray-500">
                         {translate(words.apiRequest)}
                       </span>
                     </div>
+                    {renderFilterByActorButton(translate(words.apiKey))}
                   </div>
                 );
               }
@@ -853,9 +1213,18 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                       />
                     </div>
                     <div className="flex flex-col min-w-0">
-                      <span className="text-sm font-medium text-gray-900 truncate">
-                        {workflowName}
-                      </span>
+                      {actorRoute ? (
+                        <AppLink
+                          to={actorRoute}
+                          className="text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline truncate"
+                        >
+                          {workflowName}
+                        </AppLink>
+                      ) : (
+                        <span className="text-sm font-medium text-gray-900 truncate">
+                          {workflowName}
+                        </span>
+                      )}
                       <span className="text-xs text-gray-500">
                         {translate(words.workflow)}
                       </span>
@@ -870,6 +1239,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                         <Fragment />
                       )}
                     </div>
+                    {renderFilterByActorButton(translate(words.workflow))}
                   </div>
                 );
               }
@@ -893,6 +1263,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                         {translate(words.automatedChange)}
                       </span>
                     </div>
+                    {renderFilterByActorButton(translate(words.system))}
                   </div>
                 );
               }
@@ -914,15 +1285,27 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                 },
                 translator,
               );
+              const credentialRoute: Route | undefined = resolveActorRoute(
+                getActorCredentialLink(item),
+              );
               return (
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
                     {initials}
                   </div>
                   <div className="flex flex-col min-w-0">
-                    <span className="text-sm font-medium text-gray-900 truncate">
-                      {displayName}
-                    </span>
+                    {actorRoute ? (
+                      <AppLink
+                        to={actorRoute}
+                        className="text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline truncate"
+                      >
+                        {displayName}
+                      </AppLink>
+                    ) : (
+                      <span className="text-sm font-medium text-gray-900 truncate">
+                        {displayName}
+                      </span>
+                    )}
                     {item.userEmail && item.userName ? (
                       <span className="text-xs text-gray-500 truncate">
                         {item.userEmail}
@@ -933,16 +1316,27 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                       </span>
                     )}
                     {credentialLabel ? (
-                      <span
-                        className="text-xs text-violet-700 truncate"
-                        data-testid="audit-actor-credential"
-                      >
-                        {credentialLabel}
-                      </span>
+                      credentialRoute ? (
+                        <AppLink
+                          to={credentialRoute}
+                          className="text-xs text-violet-700 hover:text-violet-900 hover:underline truncate"
+                          dataTestId="audit-actor-credential"
+                        >
+                          {credentialLabel}
+                        </AppLink>
+                      ) : (
+                        <span
+                          className="text-xs text-violet-700 truncate"
+                          data-testid="audit-actor-credential"
+                        >
+                          {credentialLabel}
+                        </span>
+                      )
                     ) : (
                       <Fragment />
                     )}
                   </div>
+                  {renderFilterByActorButton(translate(words.unknownUser))}
                 </div>
               );
             },
@@ -1074,6 +1468,34 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
         resourceName={detailItem?.resourceName}
         changes={detailItem?.changes}
         auditLogId={detailItem?.id?.toString()}
+        actorLabel={detailMeta.actorLabel}
+        actorSubLabel={detailMeta.actorSubLabel}
+        actorRoute={detailMeta.actorRoute}
+        timestamp={detailItem?.createdAt}
+        resourceRoute={detailMeta.resourceRoute}
+        rawEntry={detailItem ? serializeAuditLogEntry(detailItem) : undefined}
+        currentIndex={detailIndex >= 0 ? detailIndex : undefined}
+        totalCount={loadedItems.length > 0 ? loadedItems.length : undefined}
+        hasPrevious={detailIndex > 0}
+        hasNext={detailIndex >= 0 && detailIndex < loadedItems.length - 1}
+        onPrevious={
+          loadedItems.length > 1
+            ? () => {
+                if (detailIndex > 0) {
+                  setDetailItem(loadedItems[detailIndex - 1] || null);
+                }
+              }
+            : undefined
+        }
+        onNext={
+          loadedItems.length > 1
+            ? () => {
+                if (detailIndex >= 0 && detailIndex < loadedItems.length - 1) {
+                  setDetailItem(loadedItems[detailIndex + 1] || null);
+                }
+              }
+            : undefined
+        }
       />
     </Fragment>
   );
