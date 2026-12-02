@@ -98,12 +98,26 @@ export default function RosterScheduleCard({
   return (
     <Card
       testID={`roster-card-${schedule._id}`}
-      style={
+      style={[
+        { overflow: "hidden" },
         isCovered
-          ? undefined
-          : { borderColor: withAlpha(colors.statusWarning, 0.45) }
-      }
+          ? null
+          : { borderColor: withAlpha(colors.statusWarning, 0.45) },
+      ]}
     >
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 3.5,
+          backgroundColor: isCovered
+            ? colors.oncallActive
+            : colors.statusWarning,
+        }}
+      />
       <View
         style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}
       >
