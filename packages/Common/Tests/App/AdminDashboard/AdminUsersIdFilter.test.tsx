@@ -232,6 +232,9 @@ describe("Admin > Users page", () => {
         "Full Name",
         "Email",
         "Phone",
+        "Blocked",
+        "Master Admin",
+        "Two Factor Auth Enabled",
         "Email Verified",
         "Last Active At",
       ]);

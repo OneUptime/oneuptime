@@ -89,27 +89,44 @@ import {
   getSetupGuideWords,
   translateSetupGuideContent,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuideTranslation";
-import { getDockerSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/Docker/Utils/DocumentationMarkdown";
+import {
+  DOCKER_EXAMPLE_HOST_NAME,
+  getDockerSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Docker/Utils/DocumentationMarkdown";
 import { DOCKER_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/Docker/Utils/DocumentationTranslations";
-import { getPodmanSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/Podman/Utils/DocumentationMarkdown";
+import {
+  PODMAN_EXAMPLE_HOST_NAME,
+  getPodmanSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Podman/Utils/DocumentationMarkdown";
 import { PODMAN_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/Podman/Utils/DocumentationTranslations";
-import { getDockerSwarmSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/Utils/DocumentationMarkdown";
+import {
+  DOCKER_SWARM_EXAMPLE_CLUSTER_NAME,
+  getDockerSwarmSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/Utils/DocumentationMarkdown";
 import { DOCKER_SWARM_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/Utils/DocumentationTranslations";
-import { getCephSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/Ceph/Utils/DocumentationMarkdown";
+import {
+  CEPH_EXAMPLE_CLUSTER_NAME,
+  getCephSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Ceph/Utils/DocumentationMarkdown";
 import { CEPH_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/Ceph/Utils/DocumentationTranslations";
 import { getIoTSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/IoT/Utils/DocumentationMarkdown";
 import { IOT_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/IoT/Utils/DocumentationTranslations";
 import {
+  OPENSTACK_EXAMPLE_CLOUD_NAME,
   OpenStackConnectMethod,
   getOpenStackSetupGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/Utils/DocumentationMarkdown";
 import { OpenStackDeploymentTool } from "../../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/Utils/OpenStackDeploymentGuides";
 import { OPENSTACK_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/Utils/DocumentationTranslations";
-import { getKubernetesSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
+import {
+  KUBERNETES_EXAMPLE_CLUSTER_NAME,
+  getKubernetesSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
 import { KUBERNETES_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationTranslations";
 import { getStorageArraySetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/DocumentationMarkdown";
 import { STORAGE_ARRAY_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/DocumentationTranslations";
 import {
+  PROXMOX_EXAMPLE_CLUSTER_NAME,
   ProxmoxConnectMethod,
   getProxmoxSetupGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Proxmox/Utils/DocumentationMarkdown";
@@ -120,6 +137,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationMarkdown";
 import { XCP_NG_DOCUMENTATION_TRANSLATIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationTranslations";
 import {
+  VMWARE_EXAMPLE_VCENTER_NAME,
   VMwareInstallMethod,
   getVMwareSetupGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/DocumentationMarkdown";
@@ -184,7 +202,9 @@ const WORDS: Record<string, Record<string, SetupGuideTranslation>> = {
  * The guide the page opens on, before a key is picked: the first way of
  * running the agent, the placeholders in its commands.
  */
-function dockerGuide(hostName?: string): SetupGuideContent {
+function dockerGuide(
+  hostName: string = DOCKER_EXAMPLE_HOST_NAME,
+): SetupGuideContent {
   return getDockerSetupGuide({
     oneuptimeUrl: READER_URL,
     apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
@@ -193,11 +213,14 @@ function dockerGuide(hostName?: string): SetupGuideContent {
   });
 }
 
-function dockerSwarmGuide(): SetupGuideContent {
+function dockerSwarmGuide(
+  clusterName: string = DOCKER_SWARM_EXAMPLE_CLUSTER_NAME,
+): SetupGuideContent {
   return getDockerSwarmSetupGuide({
     oneuptimeUrl: READER_URL,
     apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     method: "install-script",
+    clusterName: clusterName,
   });
 }
 
@@ -213,12 +236,14 @@ function storageArrayGuide(): SetupGuideContent {
 // The Proxmox guide before a key is picked: the install script unless another way is.
 function proxmoxGuide(
   method: ProxmoxConnectMethod = "install-script",
+  clusterName: string = PROXMOX_EXAMPLE_CLUSTER_NAME,
 ): SetupGuideContent {
   return getProxmoxSetupGuide({
     oneuptimeUrl: READER_URL,
     apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     hasApiKey: false,
     method: method,
+    clusterName: clusterName,
   });
 }
 
@@ -240,11 +265,14 @@ function xcpNgGuide(
   });
 }
 
-function kubernetesGuide(): SetupGuideContent {
+function kubernetesGuide(
+  clusterName: string = KUBERNETES_EXAMPLE_CLUSTER_NAME,
+): SetupGuideContent {
   return getKubernetesSetupGuide({
     oneuptimeUrl: READER_URL,
     apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     platform: "standard",
+    clusterName: clusterName,
   });
 }
 
@@ -256,12 +284,15 @@ function iotGuide(): SetupGuideContent {
   });
 }
 
-function cephGuide(): SetupGuideContent {
+function cephGuide(
+  clusterName: string = CEPH_EXAMPLE_CLUSTER_NAME,
+): SetupGuideContent {
   return getCephSetupGuide({
     oneuptimeUrl: READER_URL,
     apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     hasApiKey: false,
     method: "install-script",
+    clusterName: clusterName,
   });
 }
 
@@ -273,6 +304,7 @@ function cephGuide(): SetupGuideContent {
 function openStackGuide(
   tool: OpenStackDeploymentTool = "not-sure",
   method: OpenStackConnectMethod = "install-script",
+  cloudName: string = OPENSTACK_EXAMPLE_CLOUD_NAME,
 ): SetupGuideContent {
   return getOpenStackSetupGuide({
     oneuptimeUrl: READER_URL,
@@ -280,6 +312,7 @@ function openStackGuide(
     hasApiKey: false,
     method: method,
     tool: tool,
+    cloudName: cloudName,
   });
 }
 
@@ -290,7 +323,7 @@ function openStackGuide(
  */
 function vmwareGuide(
   method: VMwareInstallMethod = "install-script",
-  vcenterName?: string,
+  vcenterName: string = VMWARE_EXAMPLE_VCENTER_NAME,
 ): SetupGuideContent {
   return getVMwareSetupGuide({
     oneuptimeUrl: READER_URL,
@@ -392,11 +425,14 @@ function databaseRowGuide(
   });
 }
 
-function podmanGuide(): SetupGuideContent {
+function podmanGuide(
+  hostName: string = PODMAN_EXAMPLE_HOST_NAME,
+): SetupGuideContent {
   return getPodmanSetupGuide({
     oneuptimeUrl: READER_URL,
     apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     method: "podman-cli",
+    hostName: hostName,
   });
 }
 
@@ -655,7 +691,7 @@ describe("Docker > Help > Documentation", () => {
     }
 
     expect(drawn).toContain(
-      "Ersetzen Sie `my-docker-host` durch einen Namen für diesen Host",
+      "Dies installiert den Agenten für **`my-docker-host`**",
     );
     // The command is the English's, with the placeholder key in it.
     expect(drawn).toContain("docker run");
@@ -708,7 +744,7 @@ describe("Docker > Help > Documentation", () => {
       .replace(/^\s*```[^\n]*\n[\s\S]*?^\s*```[ \t]*$/gm, "")
       .replace(/`[^`\n]*`/g, "`");
 
-    expect(drawn).toContain("Remplacez `my-docker-host`");
+    expect(drawn).toContain("Ceci installe l'agent pour **`my-docker-host`**");
     expect(prose).not.toMatch(/[\p{L}\p{N}»)*`] [:;?!]/u);
     expect(drawn).toContain(SETUP_GUIDE_API_KEY_PLACEHOLDER);
   });
@@ -2168,7 +2204,9 @@ describe("the card while the reader's words are fetched", () => {
   test("switching language fetches the new language's words", async () => {
     await drawIn("de", <DockerDocumentationPage {...PAGE_PROPS} />);
 
-    expect(drawnTexts().join("\n")).toContain("Ersetzen Sie `my-docker-host`");
+    expect(drawnTexts().join("\n")).toContain(
+      "Dies installiert den Agenten für **`my-docker-host`**",
+    );
 
     mockDrawnMarkdown.length = 0;
     await act(async () => {

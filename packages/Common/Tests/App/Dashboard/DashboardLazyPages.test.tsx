@@ -279,6 +279,10 @@ const secondaryPages: Array<PageCase> = [
     module: "Global/UserProfile/TwoFactorAuth",
   },
   {
+    page: PageMap.USER_ACTIVE_SESSIONS,
+    module: "Global/UserProfile/ActiveSessions",
+  },
+  {
     page: PageMap.USER_PROFILE_DELETE,
     module: "Global/UserProfile/DeleteAccount",
   },

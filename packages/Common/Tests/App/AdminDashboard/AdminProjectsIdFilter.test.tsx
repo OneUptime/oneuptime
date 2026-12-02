@@ -198,7 +198,7 @@ describe("Admin > Projects page", () => {
         (capturedTableProps!.filters || []).map((filter: Filter<Project>) => {
           return filter.title;
         }),
-      ).toEqual(["Project ID", "Name", "Created At"]);
+      ).toEqual(["Project ID", "Name", "Blocked", "Created At"]);
     });
 
     /*

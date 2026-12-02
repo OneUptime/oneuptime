@@ -110,6 +110,7 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "internal-probe": "an example probe name, typed over",
   "0 USD": "an amount in a currency's code, typed over",
   "OpenID Connect (OIDC)": "a protocol's name",
+  "2FA": "a security abbreviation (two-factor authentication)",
 };
 
 /*
@@ -180,6 +181,7 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "**Variables ({{count}})**",
     // What Give feedback was about (#8893): Spanish says "Idea" too.
     "Idea",
+    "Plan",
   ],
   it: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -260,6 +262,7 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     "Shard",
     "Shard {{shard}}",
+    "Plan",
   ],
   no: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -291,6 +294,7 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     "Shard",
     "Shard {{shard}}",
+    "Plan",
   ],
   ru: [
     "Twilio Account SID",

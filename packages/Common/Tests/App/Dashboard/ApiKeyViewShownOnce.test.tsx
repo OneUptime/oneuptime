@@ -537,8 +537,20 @@ describe("Reset API Key", () => {
     await renderPage();
     await resetAndConfirm();
 
+    // First click warns when the user has not copied the secret yet.
     await press(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Done" }),
+    );
+    expect(
+      screen.getByTestId("shown-once-uncopied-warning"),
+    ).toBeInTheDocument();
+    expect(shownKey()).toBe(NEW_KEY);
+
+    // Confirming dismissal closes the dialog and clears the secret.
+    await press(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Done anyway",
+      }),
     );
 
     expect(shownKey()).toBeNull();
@@ -558,6 +570,11 @@ describe("Reset API Key", () => {
     await resetAndConfirm();
     await press(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Done" }),
+    );
+    await press(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Done anyway",
+      }),
     );
     await resetAndConfirm();
 
