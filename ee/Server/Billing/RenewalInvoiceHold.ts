@@ -71,9 +71,10 @@ export interface RenewalDraft {
  * and a message to the operator's subscription-update Slack channel
  * (NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE) when one is set.
  *
- * Why: on 19 Nov 2026 a renewal agreed at $4,800 was raised at $76,800 - a
- * hand-set price per seat multiplied by the seats a seat sync had written
- * onto the subscription - and Stripe finalized and charged it an hour later.
+ * Why: a customer's annual renewal was drafted at $76,800 instead of the
+ * agreed $4,800 - a hand-set price per seat multiplied by the seats a seat
+ * sync had written onto the subscription - and Stripe finalized and charged
+ * it an hour later.
  *
  * The rule, all of it:
  *

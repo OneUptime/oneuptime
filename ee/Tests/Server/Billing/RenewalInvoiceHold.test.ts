@@ -91,8 +91,8 @@ const LAST_RENEWAL_INVOICE_ID: string = "in_renewal_2025_001";
 
 const DAY_IN_SECONDS: number = 24 * 60 * 60;
 
-// 2026-11-19T20:43:00Z, when Stripe drafted the renewal.
-const RENEWAL_CREATED_AT: number = Date.UTC(2026, 10, 19, 20, 43, 0) / 1000;
+// When Stripe drafted the renewal.
+const RENEWAL_CREATED_AT: number = Date.UTC(2026, 10, 1, 12, 0, 0) / 1000;
 
 // The year that is ending began with last year's renewal.
 const PERIOD_START: number = RENEWAL_CREATED_AT - 365 * DAY_IN_SECONDS;
