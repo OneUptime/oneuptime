@@ -60,13 +60,14 @@ Escolha **Foto do perfil**, clique em **Update Profile Picture** e envie uma ima
 
 ## Entrar com segurança
 
-Expanda **Segurança** no menu lateral de **Perfil do usuário**. Ela tem três páginas.
+Expanda **Segurança** no menu lateral de **Perfil do usuário**. Ela tem quatro páginas.
 
 | Página | Para que serve |
 | --- | --- |
 | **Gerenciamento de senhas** | Definir uma senha nova. |
 | **Chaves de acesso** | Entrar sem senha, com sua digital, seu rosto, o bloqueio de tela ou uma chave de segurança. |
 | **Autenticação de dois fatores** | Pedir uma segunda etapa depois da senha ou de um link enviado por e-mail: um código de um app, ou uma chave de segurança. |
+| **Sessões ativas** | Revisar os navegadores e dispositivos conectados à sua conta no momento, revogar uma sessão individual ou encerrar todas as outras sessões. |
 
 ### Mudar sua senha
 

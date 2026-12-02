@@ -60,13 +60,14 @@ Velg **Profilbilde**, klikk på **Update Profile Picture**, og last opp et bilde
 
 ## Logg inn trygt
 
-Utvid **Sikkerhet** i sidemenyen til **Brukerprofil**. Delen har tre sider.
+Utvid **Sikkerhet** i sidemenyen til **Brukerprofil**. Delen har fire sider.
 
 | Side | Hva den brukes til |
 | --- | --- |
 | **Passordadministrasjon** | Angi et nytt passord. |
 | **Passnøkler** | Logg inn uten passord, med fingeravtrykk, ansikt, skjermlås eller en sikkerhetsnøkkel. |
 | **Tofaktorautentisering** | Be om et andre steg etter passordet eller en lenke på e-post: en kode fra en app, eller en sikkerhetsnøkkel. |
+| **Aktive økter** | Se gjennom nettleserne og enhetene som er logget inn på kontoen din nå, tilbakekall en enkelt økt eller logg ut alle andre økter. |
 
 ### Bytt passord
 

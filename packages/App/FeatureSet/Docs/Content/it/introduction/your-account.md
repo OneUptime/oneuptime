@@ -60,13 +60,14 @@ Scegli **Immagine del profilo**, fai clic su **Update Profile Picture** e carica
 
 ## Accedere in sicurezza
 
-Espandi **Sicurezza** nel menu laterale di **Profilo utente**. Contiene tre pagine.
+Espandi **Sicurezza** nel menu laterale di **Profilo utente**. Contiene quattro pagine.
 
 | Pagina | A cosa serve |
 | --- | --- |
 | **Gestione password** | Impostare una nuova password. |
 | **Passkey** | Accedere senza password, con impronta digitale, volto, blocco schermo o una chiave di sicurezza. |
 | **Autenticazione a due fattori** | Chiedere un secondo passaggio dopo la password o un link inviato via e-mail: un codice da un'app, o una chiave di sicurezza. |
+| **Sessioni attive** | Controllare i browser e i dispositivi attualmente connessi al tuo account, revocare una singola sessione o disconnettere tutte le altre sessioni. |
 
 ### Cambiare la password
 

@@ -207,6 +207,7 @@ Press `g`, then a letter, to go straight to a product. Press the letter within 1
 | `g` then `d` | Dashboards |
 | `g` then `l` | Logs |
 | `g` then `t` | Traces |
+| `g` then `p` | Project Settings |
 
 The shortcuts stay out of your way. `?`, `/` and `g` do nothing while you type in a field, and nothing navigates away while a dialog is open, so a stray key cannot lose a half-filled form. Every other product is a search away with `Mod` + `K`.
 

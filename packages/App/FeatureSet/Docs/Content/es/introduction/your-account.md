@@ -60,13 +60,14 @@ Elige **Foto de perfil**, haz clic en **Actualizar foto de perfil** y sube una i
 
 ## Iniciar sesión de forma segura
 
-Despliega **Seguridad** en el menú lateral de **Perfil de usuario**. Tiene tres páginas.
+Despliega **Seguridad** en el menú lateral de **Perfil de usuario**. Tiene cuatro páginas.
 
 | Página | Para qué sirve |
 | --- | --- |
 | **Gestión de contraseñas** | Establecer una contraseña nueva. |
 | **Llaves de acceso** | Iniciar sesión sin contraseña, con tu huella, tu cara, el bloqueo de pantalla o una llave de seguridad. |
 | **Autenticación de dos factores** | Pedir un segundo paso después de tu contraseña o de un enlace enviado por correo: un código de una aplicación, o una llave de seguridad. |
+| **Sesiones activas** | Revisar los navegadores y dispositivos con sesión iniciada en tu cuenta, revocar una sesión individual o cerrar sesión en el resto. |
 
 ### Cambiar tu contraseña
 

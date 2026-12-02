@@ -60,13 +60,14 @@ Vælg **Profilbillede**, klik på **Update Profile Picture**, og upload et bille
 
 ## Log sikkert ind
 
-Fold **Sikkerhed** ud i sidemenuen i **Brugerprofil**. Afsnittet har tre sider.
+Fold **Sikkerhed** ud i sidemenuen i **Brugerprofil**. Afsnittet har fire sider.
 
 | Side | Hvad den bruges til |
 | --- | --- |
 | **Adgangskodeadministration** | Sæt en ny adgangskode. |
 | **Adgangsnøgler** | Log ind uden adgangskode, med dit fingeraftryk, dit ansigt, din skærmlås eller en sikkerhedsnøgle. |
 | **Tofaktorgodkendelse** | Bed om et andet trin efter din adgangskode eller et link sendt på e-mail: en kode fra en app eller en sikkerhedsnøgle. |
+| **Aktive sessioner** | Gennemgå de browsere og enheder, der i øjeblikket er logget ind på din konto, tilbagekald en enkelt session, eller log ud af alle andre sessioner. |
 
 ### Skift din adgangskode
 
