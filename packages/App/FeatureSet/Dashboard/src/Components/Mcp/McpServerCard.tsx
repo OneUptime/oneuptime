@@ -33,6 +33,7 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
 import Input from "Common/UI/Components/Input/Input";
 import Link from "Common/UI/Components/Link/Link";
@@ -186,7 +187,7 @@ const McpServerCard: FunctionComponent<ComponentProps> = (
   const [isCreatingKey, setIsCreatingKey] = useState<boolean>(false);
   const [createKeyError, setCreateKeyError] = useState<string | null>(null);
   const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
-  const [createdKeyWarning, setCreatedKeyWarning] = useState<string | null>(
+  const [createdKeyRoleError, setCreatedKeyRoleError] = useState<string | null>(
     null,
   );
   const [copiedSecret, setCopiedSecret] = useState<boolean>(false);
@@ -308,7 +309,7 @@ const McpServerCard: FunctionComponent<ComponentProps> = (
 
       setIsCreatingKey(true);
       setCreateKeyError(null);
-      setCreatedKeyWarning(null);
+      setCreatedKeyRoleError(null);
 
       try {
         const model: ApiKey = new ApiKey();
@@ -349,11 +350,7 @@ const McpServerCard: FunctionComponent<ComponentProps> = (
               role,
             });
           } catch (roleError) {
-            setCreatedKeyWarning(
-              translator.translateTemplate(MCP_KEY_ROLE_WARNING_TEMPLATE, {
-                error: API.getFriendlyMessage(roleError),
-              }),
-            );
+            setCreatedKeyRoleError(API.getFriendlyMessage(roleError));
           }
         }
 
@@ -630,9 +627,15 @@ const McpServerCard: FunctionComponent<ComponentProps> = (
                   <p className="text-sm font-medium text-gray-900">
                     {translator.translateText(MCP_KEY_CREATED_NOTICE)}
                   </p>
-                  {createdKeyWarning ? (
-                    <p className="text-xs text-amber-700">
-                      {createdKeyWarning}
+                  {createdKeyRoleError ? (
+                    <p
+                      className="text-xs text-amber-700"
+                      data-testid="mcp-created-api-key-role-warning"
+                    >
+                      <ErrorSentence
+                        template={MCP_KEY_ROLE_WARNING_TEMPLATE}
+                        error={createdKeyRoleError}
+                      />
                     </p>
                   ) : (
                     <></>
@@ -654,7 +657,7 @@ const McpServerCard: FunctionComponent<ComponentProps> = (
                       buttonSize={ButtonSize.Small}
                       onClick={() => {
                         setCreatedKeySecret(null);
-                        setCreatedKeyWarning(null);
+                        setCreatedKeyRoleError(null);
                         setCopiedSecret(false);
                       }}
                       dataTestId="mcp-hide-created-key-btn"

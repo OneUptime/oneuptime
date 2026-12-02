@@ -1618,6 +1618,43 @@ describe("a client's setup", () => {
     expect(snippets(setup())[0]).toContain("your-api-key-here");
     expect(snippets(setup())[0]).not.toContain("ou-created-secret-98765");
   });
+
+  test("inline Create MCP API Key shows role assignment errors through ErrorSentence while still revealing the key", async () => {
+    const createdKey: ApiKey = new ApiKey();
+    createdKey._id = ObjectID.generate().toString();
+    createdKey.name = "MCP Agent Key";
+    createdKey.apiKey = new HashedString("ou-created-secret-role-warn");
+
+    jest.spyOn(ModelAPI, "create").mockResolvedValue({
+      data: createdKey,
+    } as never);
+    jest
+      .spyOn(RoleAccess, "giveRoleAccess")
+      .mockRejectedValue(new Error("Missing permission to assign roles"));
+
+    renderPage();
+    pickSignIn("API key");
+
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-toggle"));
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-submit"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("mcp-created-api-key-banner"),
+      ).toBeInTheDocument();
+    });
+
+    const warning: HTMLElement = screen.getByTestId(
+      "mcp-created-api-key-role-warning",
+    );
+    expect(warning).toHaveTextContent(
+      "The key was created, but its role could not be added (Missing permission to assign roles). Add permissions on the API Keys page.",
+    );
+    expect(snippets(setup())[0]).toContain("ou-created-secret-role-warn");
+
+    fireEvent.click(screen.getByTestId("mcp-hide-created-key-btn"));
+    expect(screen.queryByTestId("mcp-created-api-key-role-warning")).toBeNull();
+  });
 });
 
 describe("the page's other cards", () => {
